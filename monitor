@@ -90,8 +90,19 @@ sub snapshot {
 }
 $|=1;
 while (1) {
-    print "\e[H\e[2J" if $watch && -t STDOUT;
-    snapshot();
+    if ($watch && -t STDOUT) {
+        my $frame = '';
+        {
+            local *STDOUT;
+            open STDOUT, '>:encoding(UTF-8)', \$frame or die "Buffer snapshot: $!";
+            snapshot();
+            close STDOUT or die "Finish snapshot: $!";
+        }
+        $frame =~ s/\n/\e[K\n/g;
+        print "\e[H", Encode::decode_utf8($frame), "\e[J";
+    } else {
+        snapshot();
+    }
     last unless $watch;
     sleep 2;
 }
