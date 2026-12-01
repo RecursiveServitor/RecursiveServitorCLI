@@ -64,6 +64,17 @@ RECURSIVE_SERVITOR_CLI_GENERATION=$generation
 RECURSIVE_SERVITOR_CLI_COUNTDOWN=$countdown
 scheduler=$(realpath -- "$0")
 RECURSIVE_SERVITOR_CLI_WORKER=${scheduler%/*}/providers/$provider
+case $provider in
+  codex) fallback=${RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK:-} ;;
+  copilot) fallback=${RECURSIVE_SERVITOR_CLI_COPILOT_FALLBACK:-} ;;
+esac
+case $fallback in
+  '') ;;
+  "$provider") fail 'Fallback must be a different provider.' ;;
+  codex|copilot) ;;
+  *) fail 'Expected codex or copilot as fallback.' ;;
+esac
+export RECURSIVE_SERVITOR_CLI_FALLBACK=$fallback
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
@@ -91,16 +102,61 @@ printf '\n\n[RecursiveServitorCLI]\nGeneration: %s\nCountdown: %s\n%s\n' \
   "$generation" "$countdown" "$delegation" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer"
 
 unset RECURSIVE_SERVITOR_CLI_TASK RECURSIVE_SERVITOR_CLI_CALLER_PROMPT
-export RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN RECURSIVE_SERVITOR_CLI_WORKER RECURSIVE_SERVITOR_CLI_RUN_DIR
-at -- "$at_time" <<'JOB'
-set -e
+export RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN RECURSIVE_SERVITOR_CLI_WORKER
+
+# Finish the script before submitting it so a failed snapshot cannot be queued.
+{
+  cat <<'JOB'
+set -eu
+RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT
+JOB
+  for input in prompt footer job; do
+    [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/$input" ] || continue
+    printf 'base64 -d > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/%s" <<_PAYLOAD_\n' "$input"
+    base64 -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR/$input"
+    printf '_PAYLOAD_\n'
+  done
+  cat <<'JOB'
 export RECURSIVE_SERVITOR_CLI_CALLER_PROMPT="$RECURSIVE_SERVITOR_CLI_RUN_DIR/prompt"
 if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" ]; then
   status=0
   bash -c 'mapfile -d "" -t argv < "$1" && exec -- "${argv[@]}"' bash "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" </dev/null >> "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" 2>&1 || status=$?
   printf '\nExit status: %s\n' "$status" >> "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"
 fi
-cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer" | "$RECURSIVE_SERVITOR_CLI_WORKER"
+worker=$RECURSIVE_SERVITOR_CLI_WORKER
+fallback=$RECURSIVE_SERVITOR_CLI_FALLBACK
+input=$RECURSIVE_SERVITOR_CLI_RUN_DIR/input
+output=$RECURSIVE_SERVITOR_CLI_RUN_DIR/output
+while :; do
+  cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer" > "$input"
+  if "$worker" < "$input" > "$output" 2>&1; then
+    cat -- "$output"
+    exit 0
+  else
+    status=$?
+  fi
+  {
+    printf '\n\n[Provider failure: %s, exit status: %s]\n' "${worker##*/}" "$status"
+    cat -- "$output"
+    printf '\nThe provider may have completed actions or queued children. Check existing work before continuing.\n'
+  } >> "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"
+  if [ -n "$fallback" ]; then
+    worker=${worker%/*}/$fallback
+    fallback=
+    continue
+  fi
+  # Keep the working copy if persisting the recovery file fails.
+  trap - EXIT
+  printf 'Recovery inputs in %s until saved.\n' "$RECURSIVE_SERVITOR_CLI_RUN_DIR" >&2
+  recovery_dir=${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/failures
+  mkdir -p -- "$recovery_dir"
+  recovery=$(mktemp -- "$recovery_dir/run.XXXXXXXXXX")
+  cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer" > "$recovery"
+  printf 'Provider failed. Recovery file: %s\n' "$recovery" >&2
+  rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"
+  exit "$status"
+done
 JOB
-trap - EXIT
+} > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission"
+at -- "$at_time" < "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission"

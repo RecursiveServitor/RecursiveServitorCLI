@@ -35,6 +35,14 @@ The command runs in the submitting directory at the requested time. When it exit
 
 `job` writes the command and its arguments as a NUL-delimited stream. `schedule` queues them for later execution. Shell quoting preserves argument boundaries, including spaces and empty arguments. Each submission takes its own prompt snapshot so the caller can exit or schedule other jobs. A continuation counts as one child. A leaf cannot submit a job.
 
+## Provider failures
+
+Set a fallback for either provider before scheduling. For example, `export RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK=copilot` sends failed Codex turns to Copilot. Set `RECURSIVE_SERVITOR_CLI_COPILOT_FALLBACK=codex` for the reverse direction.
+
+Any nonzero provider exit triggers this handling. The fallback runs once in the same generation with the task, attachments, prior job results, failed provider’s combined output, and exit status. The job itself runs only once. The previous provider may already have changed files or queued children.
+
+If no fallback is configured or the fallback also fails, the runner prints a recovery file path and exits with the last provider’s status. Files are stored under `${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/failures/` and include the full handoff prompt. Successful runs print the provider’s combined output on completion.
+
 ## Copilot permissions
 
 Scheduled Copilot sessions run unattended. To approve all tools for jobs submitted from your current shell, export the setting before you schedule them:
