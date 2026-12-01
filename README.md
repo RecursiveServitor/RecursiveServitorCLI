@@ -20,3 +20,18 @@ schedule --file TASK.md codex "Implement the next step" 1 2
 This queues generation 1 with two generations of descendants allowed. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Use `copilot` to select the other provider. Repeat `--file PATH` before the provider to include more text files. Relative paths resolve from your current directory, and contents are captured when queued.
 
 Each executor can schedule multiple children with `schedule copilot "Review the changes"`. Children inherit the next generation and the remaining countdown. At zero the executor runs as a leaf.
+
+## Copilot permissions
+
+Scheduled Copilot sessions run unattended. To approve all tools for jobs submitted from your current shell, export the setting before you schedule them:
+
+```sh
+export COPILOT_ALLOW_ALL=1
+schedule copilot "Review the changes" 1 0
+```
+
+For a single job, prefix the `schedule` command with `COPILOT_ALLOW_ALL=1`. The queued job inherits the setting, and descendants can inherit it too. The value `1` auto-approves tools. The literal value `true` also trusts the working directory and loads its configured extensions and hooks.
+
+For narrower permissions, open Copilot interactively in the target project and choose **don't ask again in this repo** when approving a tool. Copilot saves location-specific approvals in `~/.copilot/permissions-config.json` by default. To allow a command for one Copilot invocation, use `--allow-tool` with its shell command pattern.
+
+[Copilot CLI permission guide](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/allowing-tools) · [CLI environment variables](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
