@@ -1,0 +1,4 @@
+#!/bin/bash
+set -eu
+[ -n "${1:-}" ] || { echo 'Usage: job command [arg ...]' >&2; exit 2; }
+printf '%s\0' "$@"

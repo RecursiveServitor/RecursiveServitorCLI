@@ -10,11 +10,10 @@ natural() {
 job=()
 if [ "${1:-}" = job ]; then
   [ "$#" -ge 4 ] && [ "$3" = -- ] || fail 'Usage: schedule job {codex|copilot} -- command [arg ...]'
-  [ -r "${SIMPLEORC_CALLER_PROMPT:-}" ] && [[ -v SIMPLEORC_GENERATION ]] || fail 'Jobs must be submitted by a SimpleOrc executor.'
   continuation=$2
   shift 3
   job=("$@")
-  set -- "$continuation"
+  set -- "$continuation" --continue
 fi
 
 files=()
@@ -26,7 +25,17 @@ while [ "${1:-}" = --file ]; do
 done
 
 case ${1:-} in codex|copilot) provider=$1 ;; *) fail 'Usage: schedule [--file path]... {codex|copilot} "prompt" [generation [countdown]]' ;; esac
-if [ "${#job[@]}" -eq 0 ]; then
+if [ "${2:-}" = --continue ]; then
+  [ -r "${SIMPLEORC_CALLER_PROMPT:-}" ] && [[ -v SIMPLEORC_GENERATION ]] || fail 'Jobs must be submitted by a SimpleOrc executor.'
+  [ "$#" -eq 2 ] && [ "${#files[@]}" -eq 0 ] || fail 'Usage: job command [arg ...] | schedule PROVIDER --continue'
+  if [ "${#job[@]}" -eq 0 ]; then
+    while IFS= read -r -d '' arg; do
+      job+=("$arg")
+    done
+    [ -z "$arg" ] || fail 'Incomplete job argument.'
+  fi
+  [ -n "${job[0]:-}" ] || fail 'Expected a job command on stdin.'
+else
   task=${2:?Supply a prompt}
 fi
 if [[ -v SIMPLEORC_GENERATION || -v SIMPLEORC_COUNTDOWN ]]; then
@@ -59,7 +68,7 @@ SIMPLEORC_WORKER=${scheduler%/*}/providers/$provider
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
-  printf -v delegation 'To delegate, run %q codex "task" once per child. Use copilot to select Copilot. Add --file path before the provider to include a text file; repeat for more files. To schedule a job, run %q job PROVIDER -- command [arg ...]. Choose codex or copilot for the continuation. You can also finish the task yourself.' "$scheduler" "$scheduler"
+  printf -v delegation 'To delegate, run %q codex "task" once per child. Use copilot to select Copilot. Add --file path before the provider to include a text file; repeat for more files. To schedule a job, run %q command [arg ...] | %q PROVIDER --continue. Choose codex or copilot for the continuation. You can also finish the task yourself.' "$scheduler" "${scheduler%/*}/job" "$scheduler"
 fi
 SIMPLEORC_RUN_DIR=$(mktemp -d --tmpdir simpleorc.XXXXXXXXXX)
 trap 'rm -rf -- "$SIMPLEORC_RUN_DIR"' EXIT
@@ -69,11 +78,7 @@ if [ "${#job[@]}" -gt 0 ]; then
   printf '\n\n[Job]\nCommand:' >> "$prompt"
   printf ' %q' "${job[@]}" >> "$prompt"
   printf '\nOutput:\n' >> "$prompt"
-  {
-    printf 'exec --'
-    printf ' %q' "${job[@]}"
-    printf '\n'
-  } > "$SIMPLEORC_RUN_DIR/job"
+  printf '%s\0' "${job[@]}" > "$SIMPLEORC_RUN_DIR/job"
 else
   {
     printf '%s' "$task"
@@ -94,7 +99,7 @@ trap 'rm -rf -- "$SIMPLEORC_RUN_DIR"' EXIT
 export SIMPLEORC_CALLER_PROMPT="$SIMPLEORC_RUN_DIR/prompt"
 if [ -f "$SIMPLEORC_RUN_DIR/job" ]; then
   status=0
-  bash "$SIMPLEORC_RUN_DIR/job" </dev/null >> "$SIMPLEORC_CALLER_PROMPT" 2>&1 || status=$?
+  bash -c 'mapfile -d "" -t argv < "$1" && exec -- "${argv[@]}"' bash "$SIMPLEORC_RUN_DIR/job" </dev/null >> "$SIMPLEORC_CALLER_PROMPT" 2>&1 || status=$?
   printf '\nExit status: %s\n' "$status" >> "$SIMPLEORC_CALLER_PROMPT"
 fi
 cat -- "$SIMPLEORC_CALLER_PROMPT" "$SIMPLEORC_RUN_DIR/footer" | "$SIMPLEORC_WORKER"

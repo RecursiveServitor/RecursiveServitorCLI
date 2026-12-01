@@ -26,12 +26,12 @@ Each executor can schedule multiple children with `schedule copilot "Review the 
 A running executor can submit a command and choose which provider handles its result.
 
 ```sh
-schedule job copilot -- dotnet build -c Release
+job dotnet build -c Release | schedule copilot --continue
 ```
 
 The command runs in the submitting directory after the usual one-minute delay. When it exits, the selected provider starts immediately, including on failure. Its prompt contains the caller’s original task and attached files, then the command, combined stdout and stderr, exit status, and a fresh SimpleOrc footer. Further jobs carry earlier results forward.
 
-Arguments after `--` are passed literally. Each submission takes its own prompt snapshot so the caller can exit or schedule other jobs. A continuation counts as one child. A leaf cannot submit a job.
+`job` writes the command and its arguments as a NUL-delimited stream. `schedule` queues them for later execution. Shell quoting preserves argument boundaries, including spaces and empty arguments. Each submission takes its own prompt snapshot so the caller can exit or schedule other jobs. A continuation counts as one child. A leaf cannot submit a job.
 
 ## Copilot permissions
 
