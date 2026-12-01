@@ -1,6 +1,8 @@
 # RecursiveServitorCLI
 
-Schedule a Codex or Copilot CLI executor to run at a chosen time in the current directory. On Linux, install `at` and `sqlite3`, start `atd`, and make sure your chosen CLI is on PATH and signed in.
+RecursiveServitorCLI (RSCLI) is a tiny Linux orchestration framework for recursively scheduling tasks with CLI providers. Each run can delegate work, queue a command, and choose a provider to continue from its result. Codex and GitHub Copilot are the bundled providers.
+
+On Linux, install `at` and `sqlite3`, start `atd`, and make sure the CLI used by your provider is on PATH and configured for unattended use.
 
 ## Setup
 
@@ -13,6 +15,12 @@ If you previously added the repository root to `PATH`, replace that entry with i
 
 Add the export line to your shell configuration to keep it across sessions. Update with `git -C "$HOME/RecursiveServitorCLI" pull --ff-only`.
 
+## Providers
+
+A provider is an executable adapter in `providers/`. The scheduler runs it in the submitting directory and sends the assembled prompt on standard input. It captures stdout and stderr together and uses the adapter’s exit status to decide whether to invoke a fallback.
+
+To integrate another CLI today, add an executable adapter that reads the prompt and invokes the CLI, preserving its exit status. Register its name in `schedule` for primary and fallback selection, and update the generated delegation instructions so executors know they can choose it. The current scheduler uses explicit provider names, so adding the adapter file alone is insufficient.
+
 ## Use from any project
 
 ```sh
@@ -21,7 +29,7 @@ recursive-servitor schedule codex "Summarize this directory" 1 0
 
 Add `--name "Review migrations"` before the provider to label an invocation in the monitor. The label stays with the run through fallback. Each successful submission prints `recursive-servitor monitor` with its full run ID alongside the `at` receipt.
 
-This queues a single generation-1 leaf. Set the countdown to 2 to allow two generations of descendants. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Use `copilot` to select the other provider. Repeat `--file PATH` before the provider to include more text files. Relative paths resolve from your current directory, and contents are captured when queued.
+This queues a single generation-1 leaf. Set the countdown to 2 to allow two generations of descendants. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Replace `codex` with the name of the provider you want to run. Repeat `--file PATH` before the provider to include more text files. Relative paths resolve from your current directory, and contents are captured when queued.
 
 Set the start time for an individual submission with `--at` before the provider. It accepts a quoted Linux `at` expression such as `"now + 5 minutes"` or `"09:30 tomorrow"`. The default is `"now + 1 minute"`.
 
@@ -53,7 +61,7 @@ New submissions write local metadata to `${XDG_STATE_HOME:-$HOME/.local/state}/r
 
 ## Provider failures
 
-Set a fallback for either provider before scheduling. For example, `export RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK=copilot` sends failed Codex turns to Copilot. Set `RECURSIVE_SERVITOR_CLI_COPILOT_FALLBACK=codex` for the reverse direction.
+The bundled adapters support per-provider fallback settings. For example, `export RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK=copilot` sends failed Codex turns to Copilot. Set `RECURSIVE_SERVITOR_CLI_COPILOT_FALLBACK=codex` for the reverse direction.
 
 Any nonzero provider exit triggers this handling. The fallback runs once in the same generation with the task, attachments, prior job results, failed provider’s combined output, and exit status. The job itself runs only once. The previous provider may already have changed files or queued children.
 
