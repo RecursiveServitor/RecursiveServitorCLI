@@ -1,5 +1,11 @@
 #!/bin/sh
 set -eu
+if [ -n "${RECURSIVE_SERVITOR_CLI_COPILOT_ADD_DIR:-}" ]; then
+  if [ "$#" -gt 0 ]; then
+    exec copilot --add-dir "$RECURSIVE_SERVITOR_CLI_COPILOT_ADD_DIR" -p "$1"
+  fi
+  exec copilot --add-dir "$RECURSIVE_SERVITOR_CLI_COPILOT_ADD_DIR"
+fi
 if [ "$#" -gt 0 ]; then
   exec copilot -p "$1"
 fi

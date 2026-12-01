@@ -66,6 +66,11 @@ schedule copilot "Review the changes" 1 0
 
 For a single job, prefix the `schedule` command with `COPILOT_ALLOW_ALL=1`. The queued job inherits the setting, and descendants can inherit it too. The value `1` auto-approves tools. The literal value `true` also trusts the working directory and loads its configured extensions and hooks.
 
+To grant Copilot access to an additional directory, set
+`RECURSIVE_SERVITOR_CLI_COPILOT_ADD_DIR` to its absolute path before scheduling.
+The provider passes it as `--add-dir`; Copilot also trusts that directory's
+`.github/skills` and `.github/agents`. The setting is inherited by descendants.
+
 For narrower permissions, open Copilot interactively in the target project and choose **don't ask again in this repo** when approving a tool. Copilot saves location-specific approvals in `~/.copilot/permissions-config.json` by default. To allow a command for one Copilot invocation, use `--allow-tool` with its shell command pattern.
 
 [Copilot CLI permission guide](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/allowing-tools) · [CLI environment variables](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
