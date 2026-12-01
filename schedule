@@ -1,0 +1,72 @@
+#!/bin/bash
+set -eu
+
+fail() { echo "$*" >&2; exit 2; }
+natural() {
+  case "$1" in 0) return 0 ;; ''|0*|*[!0-9]*) return 1 ;; esac
+  [ "$1" -gt 0 ] 2>/dev/null
+}
+
+files=()
+while [ "${1:-}" = --file ]; do
+  [ "$#" -ge 2 ] || fail 'Expected a path after --file.'
+  [ -f "$2" ] || fail "Expected a regular text file: $2"
+  files+=("$2")
+  shift 2
+done
+
+case ${1:-} in codex|copilot) provider=$1 ;; *) fail 'Usage: schedule [--file path]... {codex|copilot} "prompt" [generation [countdown]]' ;; esac
+task=${2:?Supply a prompt}
+if [[ -v SIMPLEORC_GENERATION || -v SIMPLEORC_COUNTDOWN ]]; then
+  [ "$#" -eq 2 ] || fail 'Child calls take only a provider and prompt.'
+  natural "${SIMPLEORC_GENERATION:-}" || fail 'Invalid parent generation.'
+  generation=$((SIMPLEORC_GENERATION + 1))
+  [ "$generation" -gt "$SIMPLEORC_GENERATION" ] || fail 'Generation overflow.'
+  countdown=${SIMPLEORC_COUNTDOWN:?Missing parent countdown}
+  if [ "$countdown" != unbounded ]; then
+    natural "$countdown" || fail 'Invalid parent countdown.'
+    [ "$countdown" -gt 0 ] || fail 'Countdown reached zero.'
+    countdown=$((countdown - 1))
+  fi
+else
+  [ "$#" -le 4 ] || fail 'Too many arguments.'
+  generation=${3:-}
+  if [ -z "$generation" ]; then
+    printf 'Generation: ' >&2
+    IFS= read -r generation
+  fi
+  countdown=${4:-unbounded}
+  natural "$generation" || fail 'Expected a nonnegative generation.'
+  [ "$countdown" = unbounded ] || natural "$countdown" || fail 'Expected a nonnegative countdown.'
+fi
+
+SIMPLEORC_GENERATION=$generation
+SIMPLEORC_COUNTDOWN=$countdown
+scheduler=$(realpath -- "$0")
+SIMPLEORC_WORKER=${scheduler%/*}/providers/$provider
+if [ "$countdown" = 0 ]; then
+  delegation='This is a leaf. Finish the task yourself.'
+else
+  printf -v delegation 'To delegate, run %q codex "task" once per child. Use copilot to select Copilot. Add --file path before the provider to include a text file; repeat for more files. You can also finish the task yourself.' "$scheduler"
+fi
+SIMPLEORC_PROMPT_FILE=$(mktemp --tmpdir simpleorc.XXXXXXXXXX)
+trap 'rm -f -- "$SIMPLEORC_PROMPT_FILE"' EXIT
+{
+  printf '%s' "$task"
+  for path in "${files[@]}"; do
+    printf '\n\n[File: %s]\n' "$path"
+    cat < "$path"
+  done
+  printf '\n\n[SimpleOrc]\nGeneration: %s\nCountdown: %s\n%s' \
+    "$generation" "$countdown" "$delegation"
+} > "$SIMPLEORC_PROMPT_FILE"
+
+unset SIMPLEORC_TASK
+export SIMPLEORC_GENERATION SIMPLEORC_COUNTDOWN SIMPLEORC_WORKER SIMPLEORC_PROMPT_FILE
+at now + 1 minute <<'JOB'
+set -e
+exec < "$SIMPLEORC_PROMPT_FILE"
+rm -- "$SIMPLEORC_PROMPT_FILE"
+exec "$SIMPLEORC_WORKER"
+JOB
+trap - EXIT
