@@ -24,11 +24,11 @@ while :; do
   shift 2
 done
 
-case ${1:-} in codex|copilot) provider=$1 ;; *) fail 'Usage: schedule [--at "time"] [--file path]... {codex|copilot} "prompt" [generation [countdown]]' ;; esac
+case ${1:-} in codex|copilot) provider=$1 ;; *) fail 'Usage: recursive-servitor schedule [--at "time"] [--file path]... {codex|copilot} "prompt" [generation [countdown]]' ;; esac
 job=()
 if [ "${2:-}" = --continue ]; then
   [ -r "${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT:-}" ] && [[ -v RECURSIVE_SERVITOR_CLI_GENERATION ]] || fail 'Jobs must be submitted by a RecursiveServitorCLI executor.'
-  [ "$#" -eq 2 ] && [ "${#files[@]}" -eq 0 ] || fail 'Usage: job command [arg ...] | schedule [--at "time"] PROVIDER --continue'
+  [ "$#" -eq 2 ] && [ "${#files[@]}" -eq 0 ] || fail 'Usage: recursive-servitor job command [arg ...] | recursive-servitor schedule [--at "time"] PROVIDER --continue'
   while IFS= read -r -d '' arg; do
     job+=("$arg")
   done
@@ -63,6 +63,7 @@ fi
 RECURSIVE_SERVITOR_CLI_GENERATION=$generation
 RECURSIVE_SERVITOR_CLI_COUNTDOWN=$countdown
 scheduler=$(realpath -- "$0")
+cli=${scheduler%/*}/bin/recursive-servitor
 RECURSIVE_SERVITOR_CLI_WORKER=${scheduler%/*}/providers/$provider
 case $provider in
   codex) fallback=${RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK:-} ;;
@@ -78,7 +79,7 @@ export RECURSIVE_SERVITOR_CLI_FALLBACK=$fallback
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
-  printf -v delegation 'To delegate, run %q codex "task" once per child. Use copilot to select Copilot. Set the start time with --at "now + 5 minutes" before the provider; the default is one minute from now. Add --file path before the provider to include a text file; repeat for more files. To schedule a job, run %q command [arg ...] | %q PROVIDER --continue. Choose codex or copilot for the continuation. You can also finish the task yourself.' "$scheduler" "${scheduler%/*}/job" "$scheduler"
+  printf -v delegation 'To delegate, run %q schedule codex "task" once per child. Use copilot to select Copilot. Set the start time with --at "now + 5 minutes" before the provider; the default is one minute from now. Add --file path before the provider to include a text file; repeat for more files. To schedule a job, run %q job command [arg ...] | %q schedule PROVIDER --continue. Choose codex or copilot for the continuation. You can also finish the task yourself.' "$cli" "$cli" "$cli"
 fi
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT

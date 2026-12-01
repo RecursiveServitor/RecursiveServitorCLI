@@ -9,7 +9,7 @@ use POSIX qw(strftime);
 use Encode qw(encode_utf8);
 binmode STDOUT, ':encoding(UTF-8)';
 my ($watch,$all,$help);
-my $usage = "Usage: monitor [--watch] [--all] [RUN_ID]\n";
+my $usage = "Usage: recursive-servitor monitor [--watch] [--all] [RUN_ID]\n";
 GetOptions('watch'=>\$watch,'all'=>\$all,'help'=>\$help) or die $usage;
 if ($help) { print $usage; exit }
 my ($prefix) = @ARGV;

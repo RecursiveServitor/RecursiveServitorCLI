@@ -6,44 +6,46 @@ Schedule a Codex or Copilot CLI executor to run at a chosen time in the current 
 
 ```sh
 git clone https://github.com/RecursiveServitor/RecursiveServitorCLI.git "$HOME/RecursiveServitorCLI"
-export PATH="$HOME/RecursiveServitorCLI:$PATH"
+export PATH="$HOME/RecursiveServitorCLI/bin:$PATH"
 ```
+
+If you previously added the repository root to `PATH`, replace that entry with its `bin` directory and start a fresh shell.
 
 Add the export line to your shell configuration to keep it across sessions. Update with `git -C "$HOME/RecursiveServitorCLI" pull --ff-only`.
 
 ## Use from any project
 
 ```sh
-schedule codex "Summarize this directory" 1 0
+recursive-servitor schedule codex "Summarize this directory" 1 0
 ```
 
 This queues a single generation-1 leaf. Set the countdown to 2 to allow two generations of descendants. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Use `copilot` to select the other provider. Repeat `--file PATH` before the provider to include more text files. Relative paths resolve from your current directory, and contents are captured when queued.
 
 Set the start time for an individual submission with `--at` before the provider. It accepts a quoted Linux `at` expression such as `"now + 5 minutes"` or `"09:30 tomorrow"`. The default is `"now + 1 minute"`.
 
-Each executor can schedule multiple children with `schedule copilot "Review the changes"`. Children inherit the next generation and the remaining countdown. At zero the executor runs as a leaf.
+Each executor can schedule multiple children with `recursive-servitor schedule copilot "Review the changes"`. Children inherit the next generation and the remaining countdown. At zero the executor runs as a leaf.
 
 ## Jobs and continuations
 
 A running executor can submit a command and choose which provider handles its result.
 
 ```sh
-job dotnet build -c Release | schedule --at "now + 5 minutes" copilot --continue
+recursive-servitor job dotnet build -c Release | recursive-servitor schedule --at "now + 5 minutes" copilot --continue
 ```
 
 The command runs in the submitting directory at the requested time. When it exits, the selected provider starts immediately, including on failure. Its prompt contains the caller’s original task and attached files, then the command, combined stdout and stderr, exit status, and a fresh RecursiveServitorCLI footer. Further jobs carry earlier results forward.
 
-`job` writes the command and its arguments as a NUL-delimited stream. `schedule` queues them for later execution. Shell quoting preserves argument boundaries, including spaces and empty arguments. Each submission takes its own prompt snapshot so the caller can exit or schedule other jobs. A continuation counts as one child. A leaf cannot submit a job.
+`recursive-servitor job` writes the command and its arguments as a NUL-delimited stream. `recursive-servitor schedule` queues them for later execution. Shell quoting preserves argument boundaries, including spaces and empty arguments. Each submission takes its own prompt snapshot so the caller can exit or schedule other jobs. A continuation counts as one child. A leaf cannot submit a job.
 
 ## Monitor runs
 
-The optional `monitor` command also requires Perl with its standard modules.
+The optional `recursive-servitor monitor` command also requires Perl with its standard modules.
 
-Run `monitor` in the same Git worktree (or the same submission directory outside Git). It groups queued and running invocations and unresolved outcomes under their root. Completed intermediate generations stay collapsed. Siblings have separate run IDs. Children inherit the root's project even if they change directories.
+Run `recursive-servitor monitor` in the same Git worktree (or the same submission directory outside Git). It groups queued and running invocations and unresolved outcomes under their root. Completed intermediate generations stay collapsed. Siblings have separate run IDs. Children inherit the root's project even if they change directories.
 
-- `monitor --watch` refreshes every two seconds.
-- `monitor --all` includes completed roots.
-- `monitor RUN_ID` shows an invocation's timeline, its parent and root, the last 8 KiB of available live output, and any recovery path. IDs accept a unique prefix. Combine with `--watch` to follow it.
+- `recursive-servitor monitor --watch` refreshes every two seconds.
+- `recursive-servitor monitor --all` includes completed roots.
+- `recursive-servitor monitor RUN_ID` shows an invocation's timeline, its parent and root, the last 8 KiB of available live output, and any recovery path. IDs accept a unique prefix. Combine with `--watch` to follow it.
 
 New submissions write local metadata to `${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/runs.sqlite3`. The monitor reads it on demand. A missing runner or queued job is shown with an unknown outcome. Runs submitted before this feature have no record. SQLite retains metadata after completion. Successful provider output is only available live.
 
@@ -61,10 +63,10 @@ Scheduled Copilot sessions run unattended. To approve all tools for jobs submitt
 
 ```sh
 export COPILOT_ALLOW_ALL=1
-schedule copilot "Review the changes" 1 0
+recursive-servitor schedule copilot "Review the changes" 1 0
 ```
 
-For a single job, prefix the `schedule` command with `COPILOT_ALLOW_ALL=1`. The queued job inherits the setting, and descendants can inherit it too. The value `1` auto-approves tools. The literal value `true` also trusts the working directory and loads its configured extensions and hooks.
+For a single job, prefix the `recursive-servitor schedule` command with `COPILOT_ALLOW_ALL=1`. The queued job inherits the setting, and descendants can inherit it too. The value `1` auto-approves tools. The literal value `true` also trusts the working directory and loads its configured extensions and hooks.
 
 To grant Copilot access to an additional directory, set
 `RECURSIVE_SERVITOR_CLI_COPILOT_ADD_DIR` to its absolute path before scheduling.
