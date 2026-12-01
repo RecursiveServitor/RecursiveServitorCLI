@@ -29,7 +29,24 @@ while :; do
   shift 2
 done
 
-case ${1:-} in codex|copilot) provider=$1 ;; *) fail 'Usage: recursive-servitor schedule [--name label] [--at "time"] [--file path]... {codex|copilot} "prompt" [generation [countdown]]' ;; esac
+scheduler=$(realpath -- "$0")
+provider_dir=${scheduler%/*}/providers
+providers=()
+for adapter in "$provider_dir"/*; do
+  name=${adapter##*/}
+  [[ $name =~ ^[a-z0-9]+([-_][a-z0-9]+)*$ && -f $adapter && -x $adapter ]] || continue
+  providers+=("$name")
+done
+(("${#providers[@]}")) || fail "No executable providers in $provider_dir."
+require_provider() {
+  local candidate
+  for candidate in "${providers[@]}"; do
+    [[ $candidate != "$1" ]] || return 0
+  done
+  fail "Unknown provider '$1'. Available: ${providers[*]}"
+}
+provider=${1:-}
+require_provider "$provider"
 job=()
 if [ "${2:-}" = --continue ]; then
   [ -r "${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT:-}" ] && [[ -v RECURSIVE_SERVITOR_CLI_GENERATION ]] || fail 'Jobs must be submitted by a RecursiveServitorCLI executor.'
@@ -67,24 +84,20 @@ fi
 
 RECURSIVE_SERVITOR_CLI_GENERATION=$generation
 RECURSIVE_SERVITOR_CLI_COUNTDOWN=$countdown
-scheduler=$(realpath -- "$0")
 cli=${scheduler%/*}/bin/recursive-servitor
-RECURSIVE_SERVITOR_CLI_WORKER=${scheduler%/*}/providers/$provider
-case $provider in
-  codex) fallback=${RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK:-} ;;
-  copilot) fallback=${RECURSIVE_SERVITOR_CLI_COPILOT_FALLBACK:-} ;;
-esac
-case $fallback in
-  '') ;;
-  "$provider") fail 'Fallback must be a different provider.' ;;
-  codex|copilot) ;;
-  *) fail 'Expected codex or copilot as fallback.' ;;
-esac
+RECURSIVE_SERVITOR_CLI_WORKER=$provider_dir/$provider
+fallback_key=${provider^^}
+fallback_key=RECURSIVE_SERVITOR_CLI_${fallback_key//-/__}_FALLBACK
+fallback=${!fallback_key:-}
+if [[ -n $fallback ]]; then
+  require_provider "$fallback"
+  [[ $fallback != "$provider" ]] || fail 'Fallback must be a different provider.'
+fi
 export RECURSIVE_SERVITOR_CLI_FALLBACK=$fallback
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
-  printf -v delegation 'To delegate, run %q schedule codex "task" once per child. Use copilot to select Copilot. Label each invocation with --name "short description" before the provider. Set the start time with --at "now + 5 minutes" before the provider; the default is one minute from now. Add --file path before the provider to include a text file; repeat for more files. To schedule a job, run %q job command [arg ...] | %q schedule PROVIDER --continue. Choose codex or copilot for the continuation. You can also finish the task yourself.' "$cli" "$cli" "$cli"
+  printf -v delegation 'To delegate, run %q schedule %q "task" once per child. Available providers: %s. Label each invocation with --name "short description" before the provider. Set the start time with --at "now + 5 minutes" before the provider; the default is one minute from now. Add --file path before the provider to include a text file; repeat for more files. To schedule a job, run %q job command [arg ...] | %q schedule PROVIDER --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli"
 fi
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT

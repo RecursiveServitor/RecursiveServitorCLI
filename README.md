@@ -19,7 +19,7 @@ Add the export line to your shell configuration to keep it across sessions. Upda
 
 A provider is an executable adapter in `providers/`. The scheduler runs it in the submitting directory and sends the assembled prompt on standard input. It captures stdout and stderr together and uses the adapter’s exit status to decide whether to invoke a fallback.
 
-To integrate another CLI today, add an executable adapter that reads the prompt and invokes the CLI, preserving its exit status. Register its name in `schedule` for primary and fallback selection, and update the generated delegation instructions so executors know they can choose it. The current scheduler uses explicit provider names, so adding the adapter file alone is insufficient.
+To add a provider, place its adapter in `providers/` and mark it executable. For example, `chmod +x providers/my-agent` makes `recursive-servitor schedule my-agent "Review the changes" 1 0` available. RSCLI discovers adapters before each submission and lists them in delegation instructions. Use lowercase ASCII letters or digits, optionally separated by single hyphens or underscores.
 
 ## Use from any project
 
@@ -61,7 +61,7 @@ New submissions write local metadata to `${XDG_STATE_HOME:-$HOME/.local/state}/r
 
 ## Provider failures
 
-The bundled adapters support per-provider fallback settings. For example, `export RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK=copilot` sends failed Codex turns to Copilot. Set `RECURSIVE_SERVITOR_CLI_COPILOT_FALLBACK=codex` for the reverse direction.
+Every adapter supports `RECURSIVE_SERVITOR_CLI_<NAME>_FALLBACK`. Uppercase the adapter name and replace each hyphen with two underscores (`my-agent` becomes `MY__AGENT`). For example, `export RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK=copilot` sends failed Codex turns to Copilot. Set `RECURSIVE_SERVITOR_CLI_COPILOT_FALLBACK=codex` for the reverse direction.
 
 Any nonzero provider exit triggers this handling. The fallback runs once in the same generation with the task, attachments, prior job results, failed provider’s combined output, and exit status. The job itself runs only once. The previous provider may already have changed files or queued children.
 
