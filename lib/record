@@ -1,18 +1,34 @@
-#!/usr/bin/perl
-use strict;
-use warnings;
-use FindBin;
-use lib $FindBin::Bin;
-use Runs;
-umask 0077;
-my ($action, @args) = @ARGV;
-my $id = Runs::quote_sql($ENV{RECURSIVE_SERVITOR_CLI_RUN_ID});
-my $sql;
-if ($action eq 'create') {
-    File::Path::make_path($Runs::dir);
-    my ($parent, $provider, $when, $generation) = map { Runs::quote_sql($_) } @args;
-    my $project = Runs::quote_sql(Runs::project());
-    $sql = qq{
+#!/bin/bash
+set -eu
+umask 077
+dir=${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli
+quote() {
+  local apostrophe="'"
+  if (( $# )); then
+    printf "'%s'" "${1//"$apostrophe"/"$apostrophe$apostrophe"}"
+  else
+    printf NULL
+  fi
+}
+id=$(quote "$RECURSIVE_SERVITOR_CLI_RUN_ID")
+action=$1
+shift
+case $action in
+  create)
+    mkdir -p -- "$dir"
+    cd -P -- .
+    project_path=$PWD
+    while [[ ! -e $project_path/.git ]]; do
+      if [[ $project_path == / ]]; then project_path=$PWD; break; fi
+      project_path=${project_path%/*}
+      project_path=${project_path:-/}
+    done
+    project=$(quote "$project_path")
+    parent=$(quote "$1")
+    provider=$(quote "$2")
+    when=$(quote "$3")
+    generation=$(quote "$4")
+    sql="
       CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, parent TEXT, root TEXT, project TEXT,
         generation INTEGER, branch TEXT, state TEXT, detail TEXT, updated INTEGER, pid INTEGER,
         identity TEXT, output TEXT, skip INTEGER, at_id TEXT);
@@ -25,24 +41,34 @@ if ($action eq 'create') {
       SELECT $id,p.id,coalesce(p.root,$id),coalesce(p.project,$project),$generation,
         coalesce(p.branch,'') || CASE WHEN EXISTS(SELECT 1 FROM runs WHERE parent=p.id)
           THEN '/' || p.id || '/' || $id ELSE '' END,'submitting',$provider || ' @ ' || $when,unixepoch()
-      FROM (SELECT 1) LEFT JOIN runs p ON p.id=$parent;
-    };
-} elsif ($action eq 'queued') {
-    my ($at_id,$when) = map { Runs::quote_sql($_) } @args;
-    Runs::query(0, "BEGIN IMMEDIATE; UPDATE runs SET at_id=$at_id WHERE id=$id;
-      UPDATE runs SET state='queued',detail=CASE WHEN length($when)>0 THEN substr(detail,1,instr(detail,' @ ')) || '@ ' || $when ELSE detail END,updated=unixepoch() WHERE id=$id AND state='submitting';
-      INSERT INTO events SELECT id,updated,state,detail FROM runs WHERE id=$id AND changes()>0; COMMIT;");
-    exit;
-} elsif ($action eq 'rejected') {
-    my $reason = Runs::quote_sql($args[0]);
-    Runs::query(0, "BEGIN IMMEDIATE; UPDATE runs SET state='rejected',detail=$reason,updated=unixepoch() WHERE id=$id AND state='submitting';
-      INSERT INTO events SELECT id,updated,state,detail FROM runs WHERE id=$id AND changes()>0; COMMIT;");
-    exit;
-} else {
-    my ($detail,$output,$skip,$pid) = @args;
-    my $ident = Runs::identity($pid);
-    my @values = map { Runs::quote_sql($_) } ($action,$detail,$output,$skip,$pid,$ident);
-    $sql = "UPDATE runs SET (state,detail,output,skip,pid,identity)=(" . join(',',@values) .
-        "),updated=unixepoch() WHERE id=$id";
-}
-Runs::query(0, "BEGIN IMMEDIATE; $sql; INSERT INTO events SELECT id,updated,state,detail FROM runs WHERE id=$id; COMMIT;");
+      FROM (SELECT 1) LEFT JOIN runs p ON p.id=$parent;"
+    ;;
+  queued)
+    at_id=$(quote "$1")
+    when=$(quote "$2")
+    sql="UPDATE runs SET at_id=$at_id WHERE id=$id;
+      UPDATE runs SET state='queued',detail=CASE WHEN length($when)>0 THEN substr(detail,1,instr(detail,' @ ')) || '@ ' || $when ELSE detail END,updated=unixepoch() WHERE id=$id AND state='submitting';"
+    ;;
+  rejected)
+    sql="UPDATE runs SET state='rejected',detail=$(quote "$1"),updated=unixepoch() WHERE id=$id AND state='submitting';"
+    ;;
+  *)
+    identity=''
+    if [[ ${4:-} =~ ^[0-9]+$ && -r /proc/$4/stat ]]; then
+      stat=$(<"/proc/$4/stat")
+      read -ra fields <<< "${stat##*) }"
+      if [[ ${fields[0]:-Z} != Z && -n ${fields[19]:-} ]]; then
+        identity="$(</proc/sys/kernel/random/boot_id)/${fields[19]}"
+      fi
+    fi
+    sql="UPDATE runs SET state=$(quote "$action"),detail=$(quote "$1"),
+      output=$(quote "${@:2:1}"),skip=$(quote "${@:3:1}"),pid=$(quote "${@:4:1}"),
+      identity=$(quote "$identity"),updated=unixepoch() WHERE id=$id;"
+    ;;
+esac
+sqlite3 -batch -bail -cmd '.timeout 10000' "$dir/runs.sqlite3" <<SQL
+BEGIN IMMEDIATE;
+$sql
+INSERT INTO events SELECT id,updated,state,detail FROM runs WHERE id=$id AND changes()>0;
+COMMIT;
+SQL

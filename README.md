@@ -1,6 +1,6 @@
 # RecursiveServitorCLI
 
-Schedule a Codex or Copilot CLI executor to run at a chosen time in the current directory. On Linux, install `at`, `sqlite3`, and Perl (with its standard modules), start `atd`, and make sure your chosen CLI is on PATH and signed in.
+Schedule a Codex or Copilot CLI executor to run at a chosen time in the current directory. On Linux, install `at` and `sqlite3`, start `atd`, and make sure your chosen CLI is on PATH and signed in.
 
 ## Setup
 
@@ -36,6 +36,8 @@ The command runs in the submitting directory at the requested time. When it exit
 `job` writes the command and its arguments as a NUL-delimited stream. `schedule` queues them for later execution. Shell quoting preserves argument boundaries, including spaces and empty arguments. Each submission takes its own prompt snapshot so the caller can exit or schedule other jobs. A continuation counts as one child. A leaf cannot submit a job.
 
 ## Monitor runs
+
+The optional `monitor` command also requires Perl with its standard modules.
 
 Run `monitor` in the same Git worktree (or the same submission directory outside Git). It groups queued and running invocations and unresolved outcomes under their root. Completed intermediate generations stay collapsed. Siblings have separate run IDs. Children inherit the root's project even if they change directories.
 

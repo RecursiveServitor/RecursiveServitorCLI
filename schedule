@@ -126,7 +126,7 @@ JOB
     printf '_PAYLOAD_\n'
   done
   cat <<'JOB'
-record() { perl "$RECURSIVE_SERVITOR_CLI_RECORDER" "$@"; }
+record() { bash "$RECURSIVE_SERVITOR_CLI_RECORDER" "$@"; }
 export RECURSIVE_SERVITOR_CLI_CALLER_PROMPT="$RECURSIVE_SERVITOR_CLI_RUN_DIR/prompt"
 record starting "$RECURSIVE_SERVITOR_CLI_WORKER" '' 0 "$$"
 if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" ]; then
@@ -175,19 +175,19 @@ while :; do
 done
 JOB
 } > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission"
-perl "$RECURSIVE_SERVITOR_CLI_RECORDER" create "$parent_run" "$provider" "$at_time" "$generation"
+bash "$RECURSIVE_SERVITOR_CLI_RECORDER" create "$parent_run" "$provider" "$at_time" "$generation"
 receipt_file=$RECURSIVE_SERVITOR_CLI_RUN_DIR/receipt
 if LC_MESSAGES=C at -- "$at_time" < "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission" 2>"$receipt_file"; then
   receipt=$(cat -- "$receipt_file")
   printf '%s\n' "$receipt" >&2
   at_id=$(sed -nE 's/^job ([0-9]+) at .*/\1/p' <<< "$receipt")
   at_date=$(sed -nE 's/^job [0-9]+ at (.*)$/\1/p' <<< "$receipt")
-  perl "$RECURSIVE_SERVITOR_CLI_RECORDER" queued "$at_id" "$at_date"
+  bash "$RECURSIVE_SERVITOR_CLI_RECORDER" queued "$at_id" "$at_date"
 else
   status=$?
   receipt=$(cat -- "$receipt_file")
   printf '%s\n' "$receipt" >&2
   # Some test or inline schedulers run the job before returning.
-  perl "$RECURSIVE_SERVITOR_CLI_RECORDER" rejected "$receipt"
+  bash "$RECURSIVE_SERVITOR_CLI_RECORDER" rejected "$receipt"
   exit "$status"
 fi

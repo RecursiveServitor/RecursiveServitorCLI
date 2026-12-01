@@ -9,7 +9,8 @@ unset RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN RECURSI
 printf '#!/bin/sh\nexec /bin/sh\n' > at
 printf '#!/bin/sh\ncat >/dev/null\necho primary-error >&2\nexit 17\n' > codex
 printf '#!/bin/sh\ncat > received\necho fallback-output\nexit "$TEST_FALLBACK_STATUS"\n' > copilot
-chmod +x at codex copilot
+printf '#!/bin/sh\ntouch "$XDG_STATE_HOME/../perl-called"\nexit 99\n' > perl
+chmod +x at codex copilot perl
 echo '1..3'
 status=0
 "$root/schedule" codex task 1 1 2>log || status=$?
@@ -36,3 +37,5 @@ for expected in primary-error fallback-output 'copilot, exit status: 23'; do
   grep -Fq "$expected" "$file"
 done
 echo 'ok 3 - failed fallback saves both attempts'
+
+[[ ! -e $tmp/perl-called ]]
