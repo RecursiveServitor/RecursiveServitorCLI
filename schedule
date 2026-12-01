@@ -7,16 +7,6 @@ natural() {
   [ "$1" -gt 0 ] 2>/dev/null
 }
 
-# Import the parent context of jobs queued before the rename.
-for field in GENERATION COUNTDOWN CALLER_PROMPT; do
-  previous=SIMPLEORC_$field
-  current=RECURSIVE_SERVITOR_CLI_$field
-  if [[ -v $previous && ! -v $current ]]; then
-    printf -v "$current" '%s' "${!previous}"
-  fi
-  unset "$previous"
-done
-
 files=()
 while [ "${1:-}" = --file ]; do
   [ "$#" -ge 2 ] || fail 'Expected a path after --file.'
