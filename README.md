@@ -27,7 +27,7 @@ To add a provider, place its adapter in `providers/` and mark it executable. For
 recursive-servitor schedule codex "Summarize this directory" 1 0
 ```
 
-Add `--name "Review migrations"` before the provider to label an invocation in the monitor. The label stays with the run through fallback. Each successful submission prints `recursive-servitor monitor` with its full run ID alongside the `at` receipt.
+Add `--name "Review migrations"` before the provider to label an invocation in the monitor. An explicit name starts at `#1`. An unnamed child or job continuation inherits its parent’s name and advances the counter by one. Siblings can share a label and counter and have distinct run IDs. Setting `--name` again starts a fresh sequence. A fallback keeps the same name and counter. Recursion generation and countdown are independent of naming. Each successful submission prints `recursive-servitor monitor` with its full run ID alongside the `at` receipt.
 
 This queues a single generation-1 leaf. Set the countdown to 2 to allow two generations of descendants. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Replace `codex` with the name of the provider you want to run. Repeat `--file PATH` before the provider to include more text files. Relative paths resolve from your current directory, and contents are captured when queued.
 

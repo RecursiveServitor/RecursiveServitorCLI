@@ -33,7 +33,7 @@ sub describe {
     return sprintf "%s%s  gen %s  %s  %s  (%ds ago)", substr($r->{id},0,8),$label,
         $r->{generation},$state,safe($r->{detail}),time-$r->{updated};
 }
-my $select_run = "SELECT runs.*, (SELECT detail FROM events WHERE run=runs.id AND state='name' LIMIT 1) AS name FROM runs";
+my $select_run = "SELECT runs.*, (SELECT detail || ' #' || coalesce((SELECT detail FROM events WHERE run=runs.id AND state='name_counter'),1) FROM events WHERE run=runs.id AND state='name' LIMIT 1) AS name FROM runs";
 sub snapshot {
     unless (-e $Runs::db) { print "No recorded runs.\n"; return }
     my $where = "project=$project";

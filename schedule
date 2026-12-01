@@ -97,7 +97,7 @@ export RECURSIVE_SERVITOR_CLI_FALLBACK=$fallback
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
-  printf -v delegation 'To delegate, run %q schedule %q "task" once per child. Available providers: %s. Label each invocation with --name "short description" before the provider. Set the start time with --at "now + 5 minutes" before the provider; the default is one minute from now. Add --file path before the provider to include a text file; repeat for more files. To schedule a job, run %q job command [arg ...] | %q schedule PROVIDER --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli"
+  printf -v delegation 'To delegate, run %q schedule %q "task" once per child. Available providers: %s. Omit --name to continue the current naming sequence. Pass --name "short description" before the provider to start a new sequence at #1. Set the start time with --at "now + 5 minutes" before the provider; the default is one minute from now. Add --file path before the provider to include a text file; repeat for more files. To schedule a job, run %q job command [arg ...] | %q schedule PROVIDER --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli"
 fi
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT

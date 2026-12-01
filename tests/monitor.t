@@ -26,6 +26,8 @@ echo visible-output
 recursive-servitor monitor "$RECURSIVE_SERVITOR_CLI_RUN_ID" > detail
 recursive-servitor schedule codex "first child"
 recursive-servitor schedule codex "second child"
+recursive-servitor schedule --name "New task" codex "renamed"
+recursive-servitor job true | recursive-servitor schedule codex --continue
 SH
 printf '#!/bin/sh\necho "42 tomorrow"\n' > atq
 chmod +x at atq codex
@@ -38,10 +40,11 @@ grep -q 'provider  codex' detail
 echo 'ok 2 - active runner identity and live provider output'
 recursive-servitor monitor > tree
 grep -q 'Review migrations.*finished' tree
-[[ $(grep -c 'queued' tree) = 2 ]]
+[[ $(grep -c 'Review migrations #2.*gen 2.*queued' tree) = 3 ]]
+grep -q 'New task #1.*gen 2.*queued' tree
 grep -q 'fork' tree
 [[ $(sqlite3 "$db" 'select count(distinct root) from runs') = 1 ]]
-[[ $(sqlite3 "$db" 'select count(*) from runs where at_id=42') = 3 ]]
+[[ $(sqlite3 "$db" 'select count(*) from runs where at_id=42') = 5 ]]
 echo 'ok 3 - finished root, queued siblings and submission receipts'
 printf '#!/bin/sh\nexit 0\n' > atq
 recursive-servitor monitor > tree

@@ -31,6 +31,14 @@ case $action in
     generation=$(quote "$4")
     if [[ -n ${5:-} ]]; then
       name_event="INSERT INTO events VALUES($id,unixepoch(),'name',$(quote "$5"));"
+    else
+      # Older named runs have no counter and count as the first in their sequence.
+      name_event="INSERT INTO events(run,time,state,detail)
+        SELECT $id,unixepoch(),'name',detail FROM events WHERE run=$parent AND state='name';
+        INSERT INTO events(run,time,state,detail)
+        SELECT $id,unixepoch(),'name_counter',1 + coalesce(
+          (SELECT detail FROM events WHERE run=$parent AND state='name_counter'),1)
+        WHERE changes()>0;"
     fi
     sql="
       CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, parent TEXT, root TEXT, project TEXT,
