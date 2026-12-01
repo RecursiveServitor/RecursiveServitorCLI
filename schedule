@@ -8,18 +8,27 @@ natural() {
 }
 
 files=()
-while [ "${1:-}" = --file ]; do
-  [ "$#" -ge 2 ] || fail 'Expected a path after --file.'
-  [ -f "$2" ] || fail "Expected a regular text file: $2"
-  files+=("$2")
+at_time='now + 1 minute'
+while :; do
+  case ${1:-} in
+    --at)
+      [ -n "${2:-}" ] || fail 'Expected an at time expression after --at.'
+      at_time=$2
+      ;;
+    --file)
+      [ -f "${2:-}" ] || fail 'Expected a regular text file after --file.'
+      files+=("$2")
+      ;;
+    *) break ;;
+  esac
   shift 2
 done
 
-case ${1:-} in codex|copilot) provider=$1 ;; *) fail 'Usage: schedule [--file path]... {codex|copilot} "prompt" [generation [countdown]]' ;; esac
+case ${1:-} in codex|copilot) provider=$1 ;; *) fail 'Usage: schedule [--at "time"] [--file path]... {codex|copilot} "prompt" [generation [countdown]]' ;; esac
 job=()
 if [ "${2:-}" = --continue ]; then
   [ -r "${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT:-}" ] && [[ -v RECURSIVE_SERVITOR_CLI_GENERATION ]] || fail 'Jobs must be submitted by a RecursiveServitorCLI executor.'
-  [ "$#" -eq 2 ] && [ "${#files[@]}" -eq 0 ] || fail 'Usage: job command [arg ...] | schedule PROVIDER --continue'
+  [ "$#" -eq 2 ] && [ "${#files[@]}" -eq 0 ] || fail 'Usage: job command [arg ...] | schedule [--at "time"] PROVIDER --continue'
   while IFS= read -r -d '' arg; do
     job+=("$arg")
   done
@@ -58,7 +67,7 @@ RECURSIVE_SERVITOR_CLI_WORKER=${scheduler%/*}/providers/$provider
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
-  printf -v delegation 'To delegate, run %q codex "task" once per child. Use copilot to select Copilot. Add --file path before the provider to include a text file; repeat for more files. To schedule a job, run %q command [arg ...] | %q PROVIDER --continue. Choose codex or copilot for the continuation. You can also finish the task yourself.' "$scheduler" "${scheduler%/*}/job" "$scheduler"
+  printf -v delegation 'To delegate, run %q codex "task" once per child. Use copilot to select Copilot. Set the start time with --at "now + 5 minutes" before the provider; the default is one minute from now. Add --file path before the provider to include a text file; repeat for more files. To schedule a job, run %q command [arg ...] | %q PROVIDER --continue. Choose codex or copilot for the continuation. You can also finish the task yourself.' "$scheduler" "${scheduler%/*}/job" "$scheduler"
 fi
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT
@@ -83,7 +92,7 @@ printf '\n\n[RecursiveServitorCLI]\nGeneration: %s\nCountdown: %s\n%s\n' \
 
 unset RECURSIVE_SERVITOR_CLI_TASK RECURSIVE_SERVITOR_CLI_CALLER_PROMPT
 export RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN RECURSIVE_SERVITOR_CLI_WORKER RECURSIVE_SERVITOR_CLI_RUN_DIR
-at now + 1 minute <<'JOB'
+at -- "$at_time" <<'JOB'
 set -e
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT
 export RECURSIVE_SERVITOR_CLI_CALLER_PROMPT="$RECURSIVE_SERVITOR_CLI_RUN_DIR/prompt"

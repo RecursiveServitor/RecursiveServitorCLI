@@ -1,6 +1,6 @@
 # RecursiveServitorCLI
 
-Schedule a Codex or Copilot CLI executor to run one minute later in the current directory. On Linux, install `at`, start `atd`, and make sure your chosen CLI is on PATH and signed in.
+Schedule a Codex or Copilot CLI executor to run at a chosen time in the current directory. On Linux, install `at`, start `atd`, and make sure your chosen CLI is on PATH and signed in.
 
 ## Setup
 
@@ -19,6 +19,8 @@ schedule --file TASK.md codex "Implement the next step" 1 2
 
 This queues generation 1 with two generations of descendants allowed. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Use `copilot` to select the other provider. Repeat `--file PATH` before the provider to include more text files. Relative paths resolve from your current directory, and contents are captured when queued.
 
+Set the start time for an individual submission with `--at` before the provider. It accepts a quoted Linux `at` expression such as `"now + 5 minutes"` or `"09:30 tomorrow"`. The default is `"now + 1 minute"`.
+
 Each executor can schedule multiple children with `schedule copilot "Review the changes"`. Children inherit the next generation and the remaining countdown. At zero the executor runs as a leaf.
 
 ## Jobs and continuations
@@ -26,10 +28,10 @@ Each executor can schedule multiple children with `schedule copilot "Review the 
 A running executor can submit a command and choose which provider handles its result.
 
 ```sh
-job dotnet build -c Release | schedule copilot --continue
+job dotnet build -c Release | schedule --at "now + 5 minutes" copilot --continue
 ```
 
-The command runs in the submitting directory after the usual one-minute delay. When it exits, the selected provider starts immediately, including on failure. Its prompt contains the caller’s original task and attached files, then the command, combined stdout and stderr, exit status, and a fresh RecursiveServitorCLI footer. Further jobs carry earlier results forward.
+The command runs in the submitting directory at the requested time. When it exits, the selected provider starts immediately, including on failure. Its prompt contains the caller’s original task and attached files, then the command, combined stdout and stderr, exit status, and a fresh RecursiveServitorCLI footer. Further jobs carry earlier results forward.
 
 `job` writes the command and its arguments as a NUL-delimited stream. `schedule` queues them for later execution. Shell quoting preserves argument boundaries, including spaces and empty arguments. Each submission takes its own prompt snapshot so the caller can exit or schedule other jobs. A continuation counts as one child. A leaf cannot submit a job.
 
