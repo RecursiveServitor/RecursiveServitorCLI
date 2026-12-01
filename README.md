@@ -21,6 +21,18 @@ This queues generation 1 with two generations of descendants allowed. Omit the c
 
 Each executor can schedule multiple children with `schedule copilot "Review the changes"`. Children inherit the next generation and the remaining countdown. At zero the executor runs as a leaf.
 
+## Jobs and continuations
+
+A running executor can submit a command and choose which provider handles its result.
+
+```sh
+schedule job copilot -- dotnet build -c Release
+```
+
+The command runs in the submitting directory after the usual one-minute delay. When it exits, the selected provider starts immediately, including on failure. Its prompt contains the caller’s original task and attached files, then the command, combined stdout and stderr, exit status, and a fresh SimpleOrc footer. Further jobs carry earlier results forward.
+
+Arguments after `--` are passed literally. Each submission takes its own prompt snapshot so the caller can exit or schedule other jobs. A continuation counts as one child. A leaf cannot submit a job.
+
 ## Copilot permissions
 
 Scheduled Copilot sessions run unattended. To approve all tools for jobs submitted from your current shell, export the setting before you schedule them:

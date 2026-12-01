@@ -7,6 +7,16 @@ natural() {
   [ "$1" -gt 0 ] 2>/dev/null
 }
 
+job=()
+if [ "${1:-}" = job ]; then
+  [ "$#" -ge 4 ] && [ "$3" = -- ] || fail 'Usage: schedule job {codex|copilot} -- command [arg ...]'
+  [ -r "${SIMPLEORC_CALLER_PROMPT:-}" ] && [[ -v SIMPLEORC_GENERATION ]] || fail 'Jobs must be submitted by a SimpleOrc executor.'
+  continuation=$2
+  shift 3
+  job=("$@")
+  set -- "$continuation"
+fi
+
 files=()
 while [ "${1:-}" = --file ]; do
   [ "$#" -ge 2 ] || fail 'Expected a path after --file.'
@@ -16,9 +26,11 @@ while [ "${1:-}" = --file ]; do
 done
 
 case ${1:-} in codex|copilot) provider=$1 ;; *) fail 'Usage: schedule [--file path]... {codex|copilot} "prompt" [generation [countdown]]' ;; esac
-task=${2:?Supply a prompt}
+if [ "${#job[@]}" -eq 0 ]; then
+  task=${2:?Supply a prompt}
+fi
 if [[ -v SIMPLEORC_GENERATION || -v SIMPLEORC_COUNTDOWN ]]; then
-  [ "$#" -eq 2 ] || fail 'Child calls take only a provider and prompt.'
+  [ "$#" -le 2 ] || fail 'Child calls take only a provider and prompt.'
   natural "${SIMPLEORC_GENERATION:-}" || fail 'Invalid parent generation.'
   generation=$((SIMPLEORC_GENERATION + 1))
   [ "$generation" -gt "$SIMPLEORC_GENERATION" ] || fail 'Generation overflow.'
@@ -47,26 +59,44 @@ SIMPLEORC_WORKER=${scheduler%/*}/providers/$provider
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
-  printf -v delegation 'To delegate, run %q codex "task" once per child. Use copilot to select Copilot. Add --file path before the provider to include a text file; repeat for more files. You can also finish the task yourself.' "$scheduler"
+  printf -v delegation 'To delegate, run %q codex "task" once per child. Use copilot to select Copilot. Add --file path before the provider to include a text file; repeat for more files. To schedule a job, run %q job PROVIDER -- command [arg ...]. Choose codex or copilot for the continuation. You can also finish the task yourself.' "$scheduler" "$scheduler"
 fi
-SIMPLEORC_PROMPT_FILE=$(mktemp --tmpdir simpleorc.XXXXXXXXXX)
-trap 'rm -f -- "$SIMPLEORC_PROMPT_FILE"' EXIT
-{
-  printf '%s' "$task"
-  for path in "${files[@]}"; do
-    printf '\n\n[File: %s]\n' "$path"
-    cat < "$path"
-  done
-  printf '\n\n[SimpleOrc]\nGeneration: %s\nCountdown: %s\n%s' \
-    "$generation" "$countdown" "$delegation"
-} > "$SIMPLEORC_PROMPT_FILE"
+SIMPLEORC_RUN_DIR=$(mktemp -d --tmpdir simpleorc.XXXXXXXXXX)
+trap 'rm -rf -- "$SIMPLEORC_RUN_DIR"' EXIT
+prompt=$SIMPLEORC_RUN_DIR/prompt
+if [ "${#job[@]}" -gt 0 ]; then
+  cp -- "$SIMPLEORC_CALLER_PROMPT" "$prompt"
+  printf '\n\n[Job]\nCommand:' >> "$prompt"
+  printf ' %q' "${job[@]}" >> "$prompt"
+  printf '\nOutput:\n' >> "$prompt"
+  {
+    printf 'exec --'
+    printf ' %q' "${job[@]}"
+    printf '\n'
+  } > "$SIMPLEORC_RUN_DIR/job"
+else
+  {
+    printf '%s' "$task"
+    for path in "${files[@]}"; do
+      printf '\n\n[File: %s]\n' "$path"
+      cat < "$path"
+    done
+  } > "$prompt"
+fi
+printf '\n\n[SimpleOrc]\nGeneration: %s\nCountdown: %s\n%s\n' \
+  "$generation" "$countdown" "$delegation" > "$SIMPLEORC_RUN_DIR/footer"
 
-unset SIMPLEORC_TASK
-export SIMPLEORC_GENERATION SIMPLEORC_COUNTDOWN SIMPLEORC_WORKER SIMPLEORC_PROMPT_FILE
+unset SIMPLEORC_TASK SIMPLEORC_CALLER_PROMPT
+export SIMPLEORC_GENERATION SIMPLEORC_COUNTDOWN SIMPLEORC_WORKER SIMPLEORC_RUN_DIR
 at now + 1 minute <<'JOB'
 set -e
-exec < "$SIMPLEORC_PROMPT_FILE"
-rm -- "$SIMPLEORC_PROMPT_FILE"
-exec "$SIMPLEORC_WORKER"
+trap 'rm -rf -- "$SIMPLEORC_RUN_DIR"' EXIT
+export SIMPLEORC_CALLER_PROMPT="$SIMPLEORC_RUN_DIR/prompt"
+if [ -f "$SIMPLEORC_RUN_DIR/job" ]; then
+  status=0
+  bash "$SIMPLEORC_RUN_DIR/job" </dev/null >> "$SIMPLEORC_CALLER_PROMPT" 2>&1 || status=$?
+  printf '\nExit status: %s\n' "$status" >> "$SIMPLEORC_CALLER_PROMPT"
+fi
+cat -- "$SIMPLEORC_CALLER_PROMPT" "$SIMPLEORC_RUN_DIR/footer" | "$SIMPLEORC_WORKER"
 JOB
 trap - EXIT
