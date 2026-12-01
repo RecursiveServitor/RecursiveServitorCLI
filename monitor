@@ -1,0 +1,95 @@
+#!/usr/bin/perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/lib";
+use Runs;
+use Getopt::Long qw(GetOptions);
+use POSIX qw(strftime);
+use Encode qw(encode_utf8);
+binmode STDOUT, ':encoding(UTF-8)';
+my ($watch,$all,$help);
+my $usage = "Usage: monitor [--watch] [--all] [RUN_ID]\n";
+GetOptions('watch'=>\$watch,'all'=>\$all,'help'=>\$help) or die $usage;
+if ($help) { print $usage; exit }
+my ($prefix) = @ARGV;
+die $usage if @ARGV > 1 || defined($prefix) && $prefix !~ /^[0-9a-f-]+$/;
+my $project = Runs::quote_sql(Runs::project());
+sub safe {
+    my $s = shift // '';
+    $s =~ s/[\x00-\x1f\x7f-\x9f]/ /g;
+    return $s;
+}
+sub clock_time { strftime('%F %T',localtime($_[0])) }
+sub describe {
+    my ($r,$queue) = @_;
+    my $state = $r->{state};
+    if ($r->{pid} && $r->{identity} && Runs::identity($r->{pid}) ne $r->{identity}) {
+        $state = 'runner gone, outcome unknown';
+    } elsif ($state eq 'queued' && $r->{at_id} && defined($queue) && !$queue->{$r->{at_id}}) {
+        $state = 'left queue, outcome unknown';
+    }
+    return sprintf "%s  gen %s  %s  %s  (%ds ago)", substr($r->{id},0,8),
+        $r->{generation},$state,safe($r->{detail}),time-$r->{updated};
+}
+sub snapshot {
+    unless (-e $Runs::db) { print "No recorded runs.\n"; return }
+    my $where = "project=$project";
+    my $rows = Runs::query(1, defined($prefix)
+        ? "SELECT * FROM runs WHERE $where AND id LIKE '$prefix%' LIMIT 2"
+        : "SELECT * FROM runs WHERE $where AND (state IN ('submitting','queued','starting','job','provider','provider_error','failed','rejected')"
+          . ($all ? " OR id=root" : "") . ") ORDER BY root,branch,generation,id");
+    my $queue;
+    if (grep { $_->{state} eq 'queued' && $_->{at_id} } @$rows) {
+        if (open my $q, '-|','atq') {
+            my %ids;
+            while (<$q>) { $ids{$1}=1 if /^\s*(\d+)\s/ }
+            $queue=\%ids if close $q;
+        }
+    }
+    if (defined $prefix) {
+        die "Unknown run in this project: $prefix\n" unless @$rows;
+        die "Ambiguous run prefix: $prefix\n" if @$rows > 1;
+        my $r=$rows->[0];
+        print describe($r,$queue),"\nRun $r->{id}\nRoot $r->{root}\n";
+        print "Parent $r->{parent}\n" if $r->{parent};
+        my $events=Runs::query(1,"SELECT * FROM events WHERE run='$r->{id}' ORDER BY rowid");
+        for (@$events) { print clock_time($_->{time}),"  $_->{state}  ",safe($_->{detail}),"\n" }
+        my $children=Runs::query(1,"SELECT id,state FROM runs WHERE parent='$r->{id}' ORDER BY rowid");
+        for (@$children) { print "Child $_->{id}  $_->{state}\n" }
+        if ($r->{output} && open my $log,'<:raw',encode_utf8($r->{output})) {
+            my $start = $r->{skip} || 0;
+            my $end = -s $log;
+            $start = $end-8192 if $end-$start > 8192;
+            seek $log,$start,0;
+            read $log,my $data,8192;
+            $data =~ s/[^\x20-\x7e\n\t\x80-\xff]/./g;
+            print Encode::decode_utf8($data),"\n" if length $data;
+        }
+        return;
+    }
+    unless (@$rows) { print "No active runs or failures in this project. Use --all for history.\n"; return }
+    my ($root,%shown);
+    for my $r (@$rows) {
+        if (!$root || $root ne $r->{root}) {
+            $root=$r->{root}; %shown=();
+            my $head=$r->{id} eq $root ? $r : Runs::query(1,"SELECT * FROM runs WHERE id='$root'")->[0];
+            print describe($head,$queue),"\n";
+        }
+        next if $r->{id} eq $root;
+        my @path=grep { length } split '/', $r->{branch};
+        my $indent='  ';
+        for (my $i=0;$i<@path;$i+=2) {
+            print $indent,"fork ",substr($path[$i],0,8)," -> ",substr($path[$i+1],0,8),"\n" unless $shown{$path[$i+1]}++;
+            $indent .= '  ';
+        }
+        print $indent,describe($r,$queue),"\n";
+    }
+}
+$|=1;
+while (1) {
+    print "\e[H\e[2J" if $watch && -t STDOUT;
+    snapshot();
+    last unless $watch;
+    sleep 2;
+}

@@ -101,6 +101,14 @@ fi
 printf '\n\n[RecursiveServitorCLI]\nGeneration: %s\nCountdown: %s\n%s\n' \
   "$generation" "$countdown" "$delegation" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer"
 
+parent_run=${RECURSIVE_SERVITOR_CLI_RUN_ID:-}
+read -r RECURSIVE_SERVITOR_CLI_RUN_ID < /proc/sys/kernel/random/uuid
+export RECURSIVE_SERVITOR_CLI_RUN_ID
+export RECURSIVE_SERVITOR_CLI_RECORDER=${scheduler%/*}/lib/record
+if (( ${#job[@]} )); then
+  printf -v RECURSIVE_SERVITOR_CLI_JOB '%q ' "${job[@]}"
+  export RECURSIVE_SERVITOR_CLI_JOB
+fi
 unset RECURSIVE_SERVITOR_CLI_TASK RECURSIVE_SERVITOR_CLI_CALLER_PROMPT
 export RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN RECURSIVE_SERVITOR_CLI_WORKER
 
@@ -118,8 +126,11 @@ JOB
     printf '_PAYLOAD_\n'
   done
   cat <<'JOB'
+record() { perl "$RECURSIVE_SERVITOR_CLI_RECORDER" "$@"; }
 export RECURSIVE_SERVITOR_CLI_CALLER_PROMPT="$RECURSIVE_SERVITOR_CLI_RUN_DIR/prompt"
+record starting "$RECURSIVE_SERVITOR_CLI_WORKER" '' 0 "$$"
 if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" ]; then
+  record job "$RECURSIVE_SERVITOR_CLI_JOB" "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$(stat -c %s "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT")" "$$"
   status=0
   bash -c 'mapfile -d "" -t argv < "$1" && exec -- "${argv[@]}"' bash "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" </dev/null >> "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" 2>&1 || status=$?
   printf '\nExit status: %s\n' "$status" >> "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"
@@ -130,7 +141,10 @@ input=$RECURSIVE_SERVITOR_CLI_RUN_DIR/input
 output=$RECURSIVE_SERVITOR_CLI_RUN_DIR/output
 while :; do
   cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer" > "$input"
+  : > "$output"
+  record provider "${worker##*/}" "$output" 0 "$$"
   if "$worker" < "$input" > "$output" 2>&1; then
+    record finished "${worker##*/}"
     cat -- "$output"
     exit 0
   else
@@ -141,6 +155,7 @@ while :; do
     cat -- "$output"
     printf '\nThe provider may have completed actions or queued children. Check existing work before continuing.\n'
   } >> "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"
+  record provider_error "${worker##*/} exited $status" "$output" 0 "$$"
   if [ -n "$fallback" ]; then
     worker=${worker%/*}/$fallback
     fallback=
@@ -153,10 +168,26 @@ while :; do
   mkdir -p -- "$recovery_dir"
   recovery=$(mktemp -- "$recovery_dir/run.XXXXXXXXXX")
   cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer" > "$recovery"
+  record failed "$recovery"
   printf 'Provider failed. Recovery file: %s\n' "$recovery" >&2
   rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"
   exit "$status"
 done
 JOB
 } > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission"
-at -- "$at_time" < "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission"
+perl "$RECURSIVE_SERVITOR_CLI_RECORDER" create "$parent_run" "$provider" "$at_time" "$generation"
+receipt_file=$RECURSIVE_SERVITOR_CLI_RUN_DIR/receipt
+if LC_MESSAGES=C at -- "$at_time" < "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission" 2>"$receipt_file"; then
+  receipt=$(cat -- "$receipt_file")
+  printf '%s\n' "$receipt" >&2
+  at_id=$(sed -nE 's/^job ([0-9]+) at .*/\1/p' <<< "$receipt")
+  at_date=$(sed -nE 's/^job [0-9]+ at (.*)$/\1/p' <<< "$receipt")
+  perl "$RECURSIVE_SERVITOR_CLI_RECORDER" queued "$at_id" "$at_date"
+else
+  status=$?
+  receipt=$(cat -- "$receipt_file")
+  printf '%s\n' "$receipt" >&2
+  # Some test or inline schedulers run the job before returning.
+  perl "$RECURSIVE_SERVITOR_CLI_RECORDER" rejected "$receipt"
+  exit "$status"
+fi

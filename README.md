@@ -1,6 +1,6 @@
 # RecursiveServitorCLI
 
-Schedule a Codex or Copilot CLI executor to run at a chosen time in the current directory. On Linux, install `at`, start `atd`, and make sure your chosen CLI is on PATH and signed in.
+Schedule a Codex or Copilot CLI executor to run at a chosen time in the current directory. On Linux, install `at`, `sqlite3`, and Perl (with its standard modules), start `atd`, and make sure your chosen CLI is on PATH and signed in.
 
 ## Setup
 
@@ -34,6 +34,16 @@ job dotnet build -c Release | schedule --at "now + 5 minutes" copilot --continue
 The command runs in the submitting directory at the requested time. When it exits, the selected provider starts immediately, including on failure. Its prompt contains the caller’s original task and attached files, then the command, combined stdout and stderr, exit status, and a fresh RecursiveServitorCLI footer. Further jobs carry earlier results forward.
 
 `job` writes the command and its arguments as a NUL-delimited stream. `schedule` queues them for later execution. Shell quoting preserves argument boundaries, including spaces and empty arguments. Each submission takes its own prompt snapshot so the caller can exit or schedule other jobs. A continuation counts as one child. A leaf cannot submit a job.
+
+## Monitor runs
+
+Run `monitor` in the same Git worktree (or the same submission directory outside Git). It groups queued and running invocations and unresolved outcomes under their root. Completed intermediate generations stay collapsed. Siblings have separate run IDs. Children inherit the root's project even if they change directories.
+
+- `monitor --watch` refreshes every two seconds.
+- `monitor --all` includes completed roots.
+- `monitor RUN_ID` shows an invocation's timeline, its parent and root, the last 8 KiB of available live output, and any recovery path. IDs accept a unique prefix. Combine with `--watch` to follow it.
+
+New submissions write local metadata to `${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/runs.sqlite3`. The monitor reads it on demand. A missing runner or queued job is shown with an unknown outcome. Runs submitted before this feature have no record. SQLite retains metadata after completion. Successful provider output is only available live.
 
 ## Provider failures
 

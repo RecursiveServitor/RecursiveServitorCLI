@@ -1,0 +1,49 @@
+#!/bin/bash
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+cd "$tmp"
+export PATH="$tmp:$root:$PATH" XDG_STATE_HOME="$tmp/state" TEST_DIR="$tmp"
+unset RECURSIVE_SERVITOR_CLI_RUN_ID RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN
+unset RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK
+db=$XDG_STATE_HOME/recursiveservitorcli/runs.sqlite3
+echo '1..4'
+monitor | grep -q 'No recorded runs'
+[[ ! -e $db ]]
+echo 'ok 1 - first read creates no database'
+cat > at <<'SH'
+#!/bin/sh
+echo 'job 42 at some time' >&2
+[ "$RECURSIVE_SERVITOR_CLI_GENERATION" != 2 ] || exit 0
+exec /bin/sh
+SH
+cat > codex <<'SH'
+#!/bin/sh
+cat >/dev/null
+echo "$RECURSIVE_SERVITOR_CLI_RUN_ID" > root-id
+echo visible-output
+monitor "$RECURSIVE_SERVITOR_CLI_RUN_ID" > detail
+schedule codex "first child"
+schedule codex "second child"
+SH
+printf '#!/bin/sh\necho "42 tomorrow"\n' > atq
+chmod +x at atq codex
+schedule codex root 1 1 >/dev/null
+grep -q 'visible-output' detail
+grep -q 'provider  codex' detail
+! grep -q 'runner gone' detail || exit 1
+echo 'ok 2 - active runner identity and live provider output'
+monitor > tree
+grep -q 'finished' tree
+[[ $(grep -c 'queued' tree) = 2 ]]
+grep -q 'fork' tree
+[[ $(sqlite3 "$db" 'select count(distinct root) from runs') = 1 ]]
+[[ $(sqlite3 "$db" 'select count(*) from runs where at_id=42') = 3 ]]
+echo 'ok 3 - finished root, queued siblings and submission receipts'
+printf '#!/bin/sh\nexit 0\n' > atq
+monitor > tree
+grep -q 'left queue, outcome unknown' tree
+mkdir unrelated
+(cd unrelated && monitor) | grep -q 'No active runs'
+echo 'ok 4 - missing queue entries and project isolation'
