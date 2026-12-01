@@ -5,7 +5,7 @@ Schedule a Codex or Copilot CLI executor to run at a chosen time in the current 
 ## Setup
 
 ```sh
-git clone https://github.com/Serdan/RecursiveServitorCLI.git "$HOME/RecursiveServitorCLI"
+git clone https://github.com/RecursiveServitor/RecursiveServitorCLI.git "$HOME/RecursiveServitorCLI"
 export PATH="$HOME/RecursiveServitorCLI:$PATH"
 ```
 
@@ -14,10 +14,10 @@ Add the export line to your shell configuration to keep it across sessions. Upda
 ## Use from any project
 
 ```sh
-schedule --file TASK.md codex "Implement the next step" 1 2
+schedule codex "Summarize this directory" 1 0
 ```
 
-This queues generation 1 with two generations of descendants allowed. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Use `copilot` to select the other provider. Repeat `--file PATH` before the provider to include more text files. Relative paths resolve from your current directory, and contents are captured when queued.
+This queues a single generation-1 leaf. Set the countdown to 2 to allow two generations of descendants. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Use `copilot` to select the other provider. Repeat `--file PATH` before the provider to include more text files. Relative paths resolve from your current directory, and contents are captured when queued.
 
 Set the start time for an individual submission with `--at` before the provider. It accepts a quoted Linux `at` expression such as `"now + 5 minutes"` or `"09:30 tomorrow"`. The default is `"now + 1 minute"`.
 
@@ -57,3 +57,7 @@ For a single job, prefix the `schedule` command with `COPILOT_ALLOW_ALL=1`. The 
 For narrower permissions, open Copilot interactively in the target project and choose **don't ask again in this repo** when approving a tool. Copilot saves location-specific approvals in `~/.copilot/permissions-config.json` by default. To allow a command for one Copilot invocation, use `--allow-tool` with its shell command pattern.
 
 [Copilot CLI permission guide](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/allowing-tools) · [CLI environment variables](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
+
+## License
+
+GNU Affero General Public License, version 3 or later (AGPL-3.0-or-later). See [LICENSE](LICENSE).
