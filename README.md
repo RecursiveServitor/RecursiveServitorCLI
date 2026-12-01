@@ -19,6 +19,8 @@ Add the export line to your shell configuration to keep it across sessions. Upda
 recursive-servitor schedule codex "Summarize this directory" 1 0
 ```
 
+Add `--name "Review migrations"` before the provider to label an invocation in the monitor. The label stays with the run through fallback. Each successful submission prints `recursive-servitor monitor` with its full run ID alongside the `at` receipt.
+
 This queues a single generation-1 leaf. Set the countdown to 2 to allow two generations of descendants. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Use `copilot` to select the other provider. Repeat `--file PATH` before the provider to include more text files. Relative paths resolve from your current directory, and contents are captured when queued.
 
 Set the start time for an individual submission with `--at` before the provider. It accepts a quoted Linux `at` expression such as `"now + 5 minutes"` or `"09:30 tomorrow"`. The default is `"now + 1 minute"`.

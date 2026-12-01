@@ -7,10 +7,15 @@ natural() {
   [ "$1" -gt 0 ] 2>/dev/null
 }
 
+run_name=
 files=()
 at_time='now + 1 minute'
 while :; do
   case ${1:-} in
+    --name)
+      [ -n "${2:-}" ] || fail 'Expected a nonempty run name after --name.'
+      run_name=$2
+      ;;
     --at)
       [ -n "${2:-}" ] || fail 'Expected an at time expression after --at.'
       at_time=$2
@@ -24,11 +29,11 @@ while :; do
   shift 2
 done
 
-case ${1:-} in codex|copilot) provider=$1 ;; *) fail 'Usage: recursive-servitor schedule [--at "time"] [--file path]... {codex|copilot} "prompt" [generation [countdown]]' ;; esac
+case ${1:-} in codex|copilot) provider=$1 ;; *) fail 'Usage: recursive-servitor schedule [--name label] [--at "time"] [--file path]... {codex|copilot} "prompt" [generation [countdown]]' ;; esac
 job=()
 if [ "${2:-}" = --continue ]; then
   [ -r "${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT:-}" ] && [[ -v RECURSIVE_SERVITOR_CLI_GENERATION ]] || fail 'Jobs must be submitted by a RecursiveServitorCLI executor.'
-  [ "$#" -eq 2 ] && [ "${#files[@]}" -eq 0 ] || fail 'Usage: recursive-servitor job command [arg ...] | recursive-servitor schedule [--at "time"] PROVIDER --continue'
+  [ "$#" -eq 2 ] && [ "${#files[@]}" -eq 0 ] || fail 'Usage: recursive-servitor job command [arg ...] | recursive-servitor schedule [--name label] [--at "time"] PROVIDER --continue'
   while IFS= read -r -d '' arg; do
     job+=("$arg")
   done
@@ -79,7 +84,7 @@ export RECURSIVE_SERVITOR_CLI_FALLBACK=$fallback
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
-  printf -v delegation 'To delegate, run %q schedule codex "task" once per child. Use copilot to select Copilot. Set the start time with --at "now + 5 minutes" before the provider; the default is one minute from now. Add --file path before the provider to include a text file; repeat for more files. To schedule a job, run %q job command [arg ...] | %q schedule PROVIDER --continue. Choose codex or copilot for the continuation. You can also finish the task yourself.' "$cli" "$cli" "$cli"
+  printf -v delegation 'To delegate, run %q schedule codex "task" once per child. Use copilot to select Copilot. Label each invocation with --name "short description" before the provider. Set the start time with --at "now + 5 minutes" before the provider; the default is one minute from now. Add --file path before the provider to include a text file; repeat for more files. To schedule a job, run %q job command [arg ...] | %q schedule PROVIDER --continue. Choose codex or copilot for the continuation. You can also finish the task yourself.' "$cli" "$cli" "$cli"
 fi
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT
@@ -127,7 +132,7 @@ JOB
     printf '_PAYLOAD_\n'
   done
   cat <<'JOB'
-record() { bash "$RECURSIVE_SERVITOR_CLI_RECORDER" "$@"; }
+record() { "$RECURSIVE_SERVITOR_CLI_RECORDER" "$@"; }
 export RECURSIVE_SERVITOR_CLI_CALLER_PROMPT="$RECURSIVE_SERVITOR_CLI_RUN_DIR/prompt"
 record starting "$RECURSIVE_SERVITOR_CLI_WORKER" '' 0 "$$"
 if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" ]; then
@@ -176,19 +181,20 @@ while :; do
 done
 JOB
 } > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission"
-bash "$RECURSIVE_SERVITOR_CLI_RECORDER" create "$parent_run" "$provider" "$at_time" "$generation"
+"$RECURSIVE_SERVITOR_CLI_RECORDER" create "$parent_run" "$provider" "$at_time" "$generation" "$run_name"
 receipt_file=$RECURSIVE_SERVITOR_CLI_RUN_DIR/receipt
 if LC_MESSAGES=C at -- "$at_time" < "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission" 2>"$receipt_file"; then
   receipt=$(cat -- "$receipt_file")
   printf '%s\n' "$receipt" >&2
   at_id=$(sed -nE 's/^job ([0-9]+) at .*/\1/p' <<< "$receipt")
   at_date=$(sed -nE 's/^job [0-9]+ at (.*)$/\1/p' <<< "$receipt")
-  bash "$RECURSIVE_SERVITOR_CLI_RECORDER" queued "$at_id" "$at_date"
+  "$RECURSIVE_SERVITOR_CLI_RECORDER" queued "$at_id" "$at_date"
+  printf 'recursive-servitor monitor %s\n' "$RECURSIVE_SERVITOR_CLI_RUN_ID" >&2
 else
   status=$?
   receipt=$(cat -- "$receipt_file")
   printf '%s\n' "$receipt" >&2
   # Some test or inline schedulers run the job before returning.
-  bash "$RECURSIVE_SERVITOR_CLI_RECORDER" rejected "$receipt"
+  "$RECURSIVE_SERVITOR_CLI_RECORDER" rejected "$receipt"
   exit "$status"
 fi

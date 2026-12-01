@@ -29,15 +29,17 @@ sub describe {
     } elsif ($state eq 'queued' && $r->{at_id} && defined($queue) && !$queue->{$r->{at_id}}) {
         $state = 'left queue, outcome unknown';
     }
-    return sprintf "%s  gen %s  %s  %s  (%ds ago)", substr($r->{id},0,8),
+    my $label = defined($r->{name}) ? "  " . safe($r->{name}) : "";
+    return sprintf "%s%s  gen %s  %s  %s  (%ds ago)", substr($r->{id},0,8),$label,
         $r->{generation},$state,safe($r->{detail}),time-$r->{updated};
 }
+my $select_run = "SELECT runs.*, (SELECT detail FROM events WHERE run=runs.id AND state='name' LIMIT 1) AS name FROM runs";
 sub snapshot {
     unless (-e $Runs::db) { print "No recorded runs.\n"; return }
     my $where = "project=$project";
     my $rows = Runs::query(1, defined($prefix)
-        ? "SELECT * FROM runs WHERE $where AND id LIKE '$prefix%' LIMIT 2"
-        : "SELECT * FROM runs WHERE $where AND (state IN ('submitting','queued','starting','job','provider','provider_error','failed','rejected')"
+        ? "$select_run WHERE $where AND id LIKE '$prefix%' LIMIT 2"
+        : "$select_run WHERE $where AND (state IN ('submitting','queued','starting','job','provider','provider_error','failed','rejected')"
           . ($all ? " OR id=root" : "") . ") ORDER BY root,branch,generation,id");
     my $queue;
     if (grep { $_->{state} eq 'queued' && $_->{at_id} } @$rows) {
@@ -73,7 +75,7 @@ sub snapshot {
     for my $r (@$rows) {
         if (!$root || $root ne $r->{root}) {
             $root=$r->{root}; %shown=();
-            my $head=$r->{id} eq $root ? $r : Runs::query(1,"SELECT * FROM runs WHERE id='$root'")->[0];
+            my $head=$r->{id} eq $root ? $r : Runs::query(1,"$select_run WHERE id='$root'")->[0];
             print describe($head,$queue),"\n";
         }
         next if $r->{id} eq $root;

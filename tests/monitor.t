@@ -29,13 +29,15 @@ recursive-servitor schedule codex "second child"
 SH
 printf '#!/bin/sh\necho "42 tomorrow"\n' > atq
 chmod +x at atq codex
-recursive-servitor schedule codex root 1 1 >/dev/null
+recursive-servitor schedule --name "Review migrations" codex root 1 1 >/dev/null 2>receipt
+grep -Fxq "recursive-servitor monitor $(cat root-id)" receipt
+grep -q "Review migrations" detail
 grep -q 'visible-output' detail
 grep -q 'provider  codex' detail
 ! grep -q 'runner gone' detail || exit 1
 echo 'ok 2 - active runner identity and live provider output'
 recursive-servitor monitor > tree
-grep -q 'finished' tree
+grep -q 'Review migrations.*finished' tree
 [[ $(grep -c 'queued' tree) = 2 ]]
 grep -q 'fork' tree
 [[ $(sqlite3 "$db" 'select count(distinct root) from runs') = 1 ]]

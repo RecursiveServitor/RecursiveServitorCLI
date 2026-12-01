@@ -11,6 +11,7 @@ quote() {
   fi
 }
 id=$(quote "$RECURSIVE_SERVITOR_CLI_RUN_ID")
+name_event=
 action=$1
 shift
 case $action in
@@ -28,6 +29,9 @@ case $action in
     provider=$(quote "$2")
     when=$(quote "$3")
     generation=$(quote "$4")
+    if [[ -n ${5:-} ]]; then
+      name_event="INSERT INTO events VALUES($id,unixepoch(),'name',$(quote "$5"));"
+    fi
     sql="
       CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, parent TEXT, root TEXT, project TEXT,
         generation INTEGER, branch TEXT, state TEXT, detail TEXT, updated INTEGER, pid INTEGER,
@@ -70,5 +74,6 @@ sqlite3 -batch -bail -cmd '.timeout 10000' "$dir/runs.sqlite3" <<SQL
 BEGIN IMMEDIATE;
 $sql
 INSERT INTO events SELECT id,updated,state,detail FROM runs WHERE id=$id AND changes()>0;
+$name_event
 COMMIT;
 SQL
