@@ -7,15 +7,6 @@ natural() {
   [ "$1" -gt 0 ] 2>/dev/null
 }
 
-job=()
-if [ "${1:-}" = job ]; then
-  [ "$#" -ge 4 ] && [ "$3" = -- ] || fail 'Usage: schedule job {codex|copilot} -- command [arg ...]'
-  continuation=$2
-  shift 3
-  job=("$@")
-  set -- "$continuation" --continue
-fi
-
 files=()
 while [ "${1:-}" = --file ]; do
   [ "$#" -ge 2 ] || fail 'Expected a path after --file.'
@@ -25,15 +16,14 @@ while [ "${1:-}" = --file ]; do
 done
 
 case ${1:-} in codex|copilot) provider=$1 ;; *) fail 'Usage: schedule [--file path]... {codex|copilot} "prompt" [generation [countdown]]' ;; esac
+job=()
 if [ "${2:-}" = --continue ]; then
   [ -r "${SIMPLEORC_CALLER_PROMPT:-}" ] && [[ -v SIMPLEORC_GENERATION ]] || fail 'Jobs must be submitted by a SimpleOrc executor.'
   [ "$#" -eq 2 ] && [ "${#files[@]}" -eq 0 ] || fail 'Usage: job command [arg ...] | schedule PROVIDER --continue'
-  if [ "${#job[@]}" -eq 0 ]; then
-    while IFS= read -r -d '' arg; do
-      job+=("$arg")
-    done
-    [ -z "$arg" ] || fail 'Incomplete job argument.'
-  fi
+  while IFS= read -r -d '' arg; do
+    job+=("$arg")
+  done
+  [ -z "$arg" ] || fail 'Incomplete job argument.'
   [ -n "${job[0]:-}" ] || fail 'Expected a job command on stdin.'
 else
   task=${2:?Supply a prompt}
