@@ -117,11 +117,11 @@ else
     done
   } > "$prompt"
 fi
-printf '\n\n[RecursiveServitorCLI]\nGeneration: %s\nCountdown: %s\n%s\n' \
-  "$generation" "$countdown" "$delegation" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer"
-
 parent_run=${RECURSIVE_SERVITOR_CLI_RUN_ID:-}
 read -r RECURSIVE_SERVITOR_CLI_RUN_ID < /proc/sys/kernel/random/uuid
+printf '\n\n[RecursiveServitorCLI]\nGeneration: %s\nCountdown: %s\nInspect this run and its children: %q monitor %q\n%s\n' \
+  "$generation" "$countdown" "$cli" "$RECURSIVE_SERVITOR_CLI_RUN_ID" "$delegation" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer"
+
 export RECURSIVE_SERVITOR_CLI_RUN_ID
 export RECURSIVE_SERVITOR_CLI_RECORDER=${scheduler%/*}/lib/record
 if (( ${#job[@]} )); then
