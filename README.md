@@ -1,15 +1,15 @@
-# SimpleOrc
+# RecursiveServitorCLI
 
 Schedule a Codex or Copilot CLI executor to run one minute later in the current directory. On Linux, install `at`, start `atd`, and make sure your chosen CLI is on PATH and signed in.
 
 ## Setup
 
 ```sh
-git clone https://github.com/Serdan/SimpleOrc.git "$HOME/SimpleOrc"
-export PATH="$HOME/SimpleOrc:$PATH"
+git clone https://github.com/Serdan/RecursiveServitorCLI.git "$HOME/RecursiveServitorCLI"
+export PATH="$HOME/RecursiveServitorCLI:$PATH"
 ```
 
-Add the export line to your shell configuration to keep it across sessions. Update with `git -C "$HOME/SimpleOrc" pull --ff-only`.
+Add the export line to your shell configuration to keep it across sessions. Update with `git -C "$HOME/RecursiveServitorCLI" pull --ff-only`.
 
 ## Use from any project
 
@@ -29,7 +29,7 @@ A running executor can submit a command and choose which provider handles its re
 job dotnet build -c Release | schedule copilot --continue
 ```
 
-The command runs in the submitting directory after the usual one-minute delay. When it exits, the selected provider starts immediately, including on failure. Its prompt contains the caller’s original task and attached files, then the command, combined stdout and stderr, exit status, and a fresh SimpleOrc footer. Further jobs carry earlier results forward.
+The command runs in the submitting directory after the usual one-minute delay. When it exits, the selected provider starts immediately, including on failure. Its prompt contains the caller’s original task and attached files, then the command, combined stdout and stderr, exit status, and a fresh RecursiveServitorCLI footer. Further jobs carry earlier results forward.
 
 `job` writes the command and its arguments as a NUL-delimited stream. `schedule` queues them for later execution. Shell quoting preserves argument boundaries, including spaces and empty arguments. Each submission takes its own prompt snapshot so the caller can exit or schedule other jobs. A continuation counts as one child. A leaf cannot submit a job.
 

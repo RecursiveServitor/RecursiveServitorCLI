@@ -7,6 +7,16 @@ natural() {
   [ "$1" -gt 0 ] 2>/dev/null
 }
 
+# Import the parent context of jobs queued before the rename.
+for field in GENERATION COUNTDOWN CALLER_PROMPT; do
+  previous=SIMPLEORC_$field
+  current=RECURSIVE_SERVITOR_CLI_$field
+  if [[ -v $previous && ! -v $current ]]; then
+    printf -v "$current" '%s' "${!previous}"
+  fi
+  unset "$previous"
+done
+
 files=()
 while [ "${1:-}" = --file ]; do
   [ "$#" -ge 2 ] || fail 'Expected a path after --file.'
@@ -18,7 +28,7 @@ done
 case ${1:-} in codex|copilot) provider=$1 ;; *) fail 'Usage: schedule [--file path]... {codex|copilot} "prompt" [generation [countdown]]' ;; esac
 job=()
 if [ "${2:-}" = --continue ]; then
-  [ -r "${SIMPLEORC_CALLER_PROMPT:-}" ] && [[ -v SIMPLEORC_GENERATION ]] || fail 'Jobs must be submitted by a SimpleOrc executor.'
+  [ -r "${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT:-}" ] && [[ -v RECURSIVE_SERVITOR_CLI_GENERATION ]] || fail 'Jobs must be submitted by a RecursiveServitorCLI executor.'
   [ "$#" -eq 2 ] && [ "${#files[@]}" -eq 0 ] || fail 'Usage: job command [arg ...] | schedule PROVIDER --continue'
   while IFS= read -r -d '' arg; do
     job+=("$arg")
@@ -28,12 +38,12 @@ if [ "${2:-}" = --continue ]; then
 else
   task=${2:?Supply a prompt}
 fi
-if [[ -v SIMPLEORC_GENERATION || -v SIMPLEORC_COUNTDOWN ]]; then
+if [[ -v RECURSIVE_SERVITOR_CLI_GENERATION || -v RECURSIVE_SERVITOR_CLI_COUNTDOWN ]]; then
   [ "$#" -le 2 ] || fail 'Child calls take only a provider and prompt.'
-  natural "${SIMPLEORC_GENERATION:-}" || fail 'Invalid parent generation.'
-  generation=$((SIMPLEORC_GENERATION + 1))
-  [ "$generation" -gt "$SIMPLEORC_GENERATION" ] || fail 'Generation overflow.'
-  countdown=${SIMPLEORC_COUNTDOWN:?Missing parent countdown}
+  natural "${RECURSIVE_SERVITOR_CLI_GENERATION:-}" || fail 'Invalid parent generation.'
+  generation=$((RECURSIVE_SERVITOR_CLI_GENERATION + 1))
+  [ "$generation" -gt "$RECURSIVE_SERVITOR_CLI_GENERATION" ] || fail 'Generation overflow.'
+  countdown=${RECURSIVE_SERVITOR_CLI_COUNTDOWN:?Missing parent countdown}
   if [ "$countdown" != unbounded ]; then
     natural "$countdown" || fail 'Invalid parent countdown.'
     [ "$countdown" -gt 0 ] || fail 'Countdown reached zero.'
@@ -51,24 +61,24 @@ else
   [ "$countdown" = unbounded ] || natural "$countdown" || fail 'Expected a nonnegative countdown.'
 fi
 
-SIMPLEORC_GENERATION=$generation
-SIMPLEORC_COUNTDOWN=$countdown
+RECURSIVE_SERVITOR_CLI_GENERATION=$generation
+RECURSIVE_SERVITOR_CLI_COUNTDOWN=$countdown
 scheduler=$(realpath -- "$0")
-SIMPLEORC_WORKER=${scheduler%/*}/providers/$provider
+RECURSIVE_SERVITOR_CLI_WORKER=${scheduler%/*}/providers/$provider
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
   printf -v delegation 'To delegate, run %q codex "task" once per child. Use copilot to select Copilot. Add --file path before the provider to include a text file; repeat for more files. To schedule a job, run %q command [arg ...] | %q PROVIDER --continue. Choose codex or copilot for the continuation. You can also finish the task yourself.' "$scheduler" "${scheduler%/*}/job" "$scheduler"
 fi
-SIMPLEORC_RUN_DIR=$(mktemp -d --tmpdir simpleorc.XXXXXXXXXX)
-trap 'rm -rf -- "$SIMPLEORC_RUN_DIR"' EXIT
-prompt=$SIMPLEORC_RUN_DIR/prompt
+RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
+trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT
+prompt=$RECURSIVE_SERVITOR_CLI_RUN_DIR/prompt
 if [ "${#job[@]}" -gt 0 ]; then
-  cp -- "$SIMPLEORC_CALLER_PROMPT" "$prompt"
+  cp -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$prompt"
   printf '\n\n[Job]\nCommand:' >> "$prompt"
   printf ' %q' "${job[@]}" >> "$prompt"
   printf '\nOutput:\n' >> "$prompt"
-  printf '%s\0' "${job[@]}" > "$SIMPLEORC_RUN_DIR/job"
+  printf '%s\0' "${job[@]}" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job"
 else
   {
     printf '%s' "$task"
@@ -78,20 +88,20 @@ else
     done
   } > "$prompt"
 fi
-printf '\n\n[SimpleOrc]\nGeneration: %s\nCountdown: %s\n%s\n' \
-  "$generation" "$countdown" "$delegation" > "$SIMPLEORC_RUN_DIR/footer"
+printf '\n\n[RecursiveServitorCLI]\nGeneration: %s\nCountdown: %s\n%s\n' \
+  "$generation" "$countdown" "$delegation" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer"
 
-unset SIMPLEORC_TASK SIMPLEORC_CALLER_PROMPT
-export SIMPLEORC_GENERATION SIMPLEORC_COUNTDOWN SIMPLEORC_WORKER SIMPLEORC_RUN_DIR
+unset RECURSIVE_SERVITOR_CLI_TASK RECURSIVE_SERVITOR_CLI_CALLER_PROMPT
+export RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN RECURSIVE_SERVITOR_CLI_WORKER RECURSIVE_SERVITOR_CLI_RUN_DIR
 at now + 1 minute <<'JOB'
 set -e
-trap 'rm -rf -- "$SIMPLEORC_RUN_DIR"' EXIT
-export SIMPLEORC_CALLER_PROMPT="$SIMPLEORC_RUN_DIR/prompt"
-if [ -f "$SIMPLEORC_RUN_DIR/job" ]; then
+trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT
+export RECURSIVE_SERVITOR_CLI_CALLER_PROMPT="$RECURSIVE_SERVITOR_CLI_RUN_DIR/prompt"
+if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" ]; then
   status=0
-  bash -c 'mapfile -d "" -t argv < "$1" && exec -- "${argv[@]}"' bash "$SIMPLEORC_RUN_DIR/job" </dev/null >> "$SIMPLEORC_CALLER_PROMPT" 2>&1 || status=$?
-  printf '\nExit status: %s\n' "$status" >> "$SIMPLEORC_CALLER_PROMPT"
+  bash -c 'mapfile -d "" -t argv < "$1" && exec -- "${argv[@]}"' bash "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" </dev/null >> "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" 2>&1 || status=$?
+  printf '\nExit status: %s\n' "$status" >> "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"
 fi
-cat -- "$SIMPLEORC_CALLER_PROMPT" "$SIMPLEORC_RUN_DIR/footer" | "$SIMPLEORC_WORKER"
+cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer" | "$RECURSIVE_SERVITOR_CLI_WORKER"
 JOB
 trap - EXIT
