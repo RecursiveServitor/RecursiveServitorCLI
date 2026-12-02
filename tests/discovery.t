@@ -12,7 +12,7 @@ printf '#!/bin/sh\ncat\n' > providers/my-agent
 printf '#!/bin/sh\nexit 3\n' > providers/other
 touch providers/disabled
 chmod +x at providers/my-agent providers/other
-echo '1..4'
+echo '1..5'
 ./schedule my-agent task 1 1 > result
 grep -q 'schedule --provider my-agent' result
 grep 'Available providers:' result | grep -qw other
@@ -52,3 +52,10 @@ cmp expected body
 grep -Fxq 'Countdown: 0' input-1
 grep -Fq 'schedule --reuse' input-0
 echo 'ok 4 - reuse inherits the parent snapshot and appends files in order'
+
+./bin/recursive-servitor schedule --help > help
+for flag in provider prompt generation countdown name role file at reuse continue; do
+  grep -Eq "^  --${flag}([[:space:]]|$)" help
+done
+grep -q '^  -h, --help ' help
+echo 'ok 5 - schedule help describes each named option'

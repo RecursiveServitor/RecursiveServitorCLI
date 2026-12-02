@@ -22,17 +22,21 @@ Usage: recursive-servitor schedule [OPTIONS] --provider NAME --prompt TEXT [--ge
        recursive-servitor schedule --reuse [--file PATH ...] [--name LABEL] [--at TIME] [--prompt TEXT]
        recursive-servitor job --command CMD [--arg ARG ...] | recursive-servitor schedule [OPTIONS] --provider NAME --continue
 
-Queue a prompt for an installed provider. For unattended root runs, supply a
-starting generation (usually 0). Countdown defaults to unbounded. Set it to 0
-for a leaf. Children inherit these settings and take only PROVIDER and PROMPT.
-
-  --name LABEL  Start a new naming sequence at #1. Children inherit by default.
-  --at TIME     Choose an at start time (default: now + 1 minute).
-  --role PATH   Include a role file and use its filename without the last extension as the default name.
-  --file PATH   Include a text file in the prompt. Repeat for additional files.
-  --reuse       Continue with this executor's provider and saved input. Append an optional prompt, then any --file contents.
-  --continue    From an executor, run the piped job and continue with its output.
-                Use --file with a prompt or --reuse.
+  --provider NAME   Select an installed provider for a fresh task or piped job.
+  --prompt TEXT     Set the task, or append a handoff instruction with --reuse.
+  --generation N    Root's starting generation (0 or greater). If omitted, prompt for it.
+  --countdown N|unbounded
+                    Root's remaining depth (default: unbounded). Use 0 for a leaf.
+                    Children advance generation and decrement a finite countdown.
+  --name LABEL      Start a naming sequence at #1. Overrides the default from --role.
+  --role PATH       Include role instructions. Default name is the filename without its last extension.
+  --file PATH       Append a text file. Repeat to append files in order.
+  --at TIME         Choose the start time (default: now + 1 minute).
+  --reuse           Inherit the current executor's provider and input. Optional handoff
+                    text comes first after the inherited input, followed by new files.
+  --continue        Run a piped job and continue with its output. Requires an executor
+                    and --provider. Use --prompt, --role and --file only with task input.
+  -h, --help        Show this help and exit.
 HELP
       exit 0
       ;;
