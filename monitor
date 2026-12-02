@@ -40,7 +40,7 @@ sub safe {
     return $s;
 }
 sub clock_time { strftime('%F %T',localtime($_[0])) }
-sub describe {
+sub observed_state {
     my ($r,$queue) = @_;
     my $state = $r->{state};
     if ($r->{pid} && $r->{identity} && Runs::identity($r->{pid}) ne $r->{identity}) {
@@ -48,6 +48,11 @@ sub describe {
     } elsif ($state eq 'queued' && $r->{at_id} && defined($queue) && !$queue->{$r->{at_id}}) {
         $state = 'left queue, outcome unknown';
     }
+    return $state;
+}
+sub describe {
+    my ($r,$queue) = @_;
+    my $state = $r->{observed_state} // observed_state($r,$queue);
     my $label = defined($r->{name}) ? "  " . safe($r->{name}) : "";
     return sprintf "%s%s  gen %s  %s  %s  (%ds ago)", substr($r->{id},0,8),$label,
         $r->{generation},$state,safe($r->{detail}),time-$r->{updated};
@@ -89,6 +94,10 @@ sub snapshot {
         }
         return;
     }
+    for my $r (@$rows) {
+        $r->{observed_state} = observed_state($r,$queue);
+    }
+    @$rows = grep { $_->{observed_state} eq $_->{state} } @$rows unless $all;
     unless (@$rows) { print "No active runs or failures in this project. Use --all for history.\n"; return }
     my ($root,%shown);
     for my $r (@$rows) {

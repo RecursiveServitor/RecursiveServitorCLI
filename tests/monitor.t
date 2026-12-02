@@ -48,7 +48,17 @@ grep -q 'fork' tree
 echo 'ok 3 - finished root, queued siblings and submission receipts'
 printf '#!/bin/sh\nexit 0\n' > atq
 recursive-servitor monitor > tree
+grep -q 'No active runs' tree
+recursive-servitor monitor --all > tree
 grep -q 'left queue, outcome unknown' tree
+id=$(cat root-id)
+sqlite3 "$db" "UPDATE runs SET state='provider', pid=$BASHPID, identity='old-identity' WHERE id='$id'"
+recursive-servitor monitor | grep -q 'No active runs'
+recursive-servitor monitor "$id" | grep 'runner gone, outcome unknown' >/dev/null
+printf '#!/bin/sh\necho "42 tomorrow"\n' > atq
+recursive-servitor monitor > tree
+grep -q 'runner gone, outcome unknown' tree
+grep -q 'New task #1.*queued' tree
 mkdir unrelated
 (cd unrelated && recursive-servitor monitor) | grep -q 'No active runs'
 echo 'ok 4 - missing queue entries and project isolation'
