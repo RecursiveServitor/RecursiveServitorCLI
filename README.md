@@ -92,3 +92,9 @@ For narrower permissions, open Copilot interactively in the target project and c
 ## License
 
 GNU Affero General Public License, version 3 or later (AGPL-3.0-or-later). See [LICENSE](LICENSE).
+
+## Stopping a branch
+
+Run `recursive-servitor stop RUN_ID` with the ID from the receipt or a unique prefix from the monitor. Use the root ID for the entire chain. The command records the stop in SQLite before cleaning up. Future submissions and queued starts in that branch are refused, including retries and fallback. Finished work and files are retained.
+
+On Linux, stop uses Perl and pidfds to terminate a recorded runner and its attached process tree. Independently detached processes and remote work may need separate cleanup. Queue entries that cannot be verified are left to exit at startup. The stop fence also applies to previously queued scripts that use this checkout's recorder.

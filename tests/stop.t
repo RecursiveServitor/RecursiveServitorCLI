@@ -1,0 +1,39 @@
+#!/bin/bash
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+cd "$tmp"
+export XDG_STATE_HOME="$tmp/state" PATH="$tmp:$root/bin:$PATH"
+rec=$root/lib/record
+unset RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN
+echo '1..2'
+printf '#!/bin/sh\ncat > queued\necho "job 42 at tomorrow" >&2\n' > at
+chmod +x at
+recursive-servitor schedule codex task 0 1 2>receipt
+id=$(awk '/^recursive-servitor monitor/{print $3}' receipt)
+printf '#!/bin/sh\necho "RECURSIVE_SERVITOR_CLI_RUN_ID=%s; export RECURSIVE_SERVITOR_CLI_RUN_ID"\n' "$id" > at
+printf '#!/bin/sh\necho "$1" > removed\n' > atrm
+chmod +x atrm
+recursive-servitor stop "$id"
+[[ $(cat removed) = 42 ]]
+export RECURSIVE_SERVITOR_CLI_RUN_ID=$id RECURSIVE_SERVITOR_CLI_RECORDER=$rec RECURSIVE_SERVITOR_CLI_WORKER=/bin/true RECURSIVE_SERVITOR_CLI_FALLBACK=
+if sh queued; then exit 1; fi
+if RECURSIVE_SERVITOR_CLI_RUN_ID=abcd "$rec" create "$id" codex now 1 ''; then exit 1; fi
+echo 'ok 1 - stopped queue entry removed, late start and child rejected'
+
+export RECURSIVE_SERVITOR_CLI_RUN_ID=aaaa
+"$rec" create '' codex now 0 ''
+RECURSIVE_SERVITOR_CLI_RUN_ID=bbbb "$rec" create aaaa codex now 1 ''
+RECURSIVE_SERVITOR_CLI_RUN_ID=cccc "$rec" create aaaa codex now 1 ''
+sh -c 'sleep 60 & echo $! > child; wait' &
+runner=$!
+trap 'kill "$runner" 2>/dev/null || true; rm -rf -- "$tmp"' EXIT
+for i in {1..100}; do [[ -s child ]] && break; sleep .01; done
+RECURSIVE_SERVITOR_CLI_RUN_ID=bbbb "$rec" provider codex '' 0 "$runner"
+recursive-servitor stop bbbb
+wait "$runner" && exit 1
+[[ ! -e /proc/$(cat child)/stat ]] || grep -q ') Z ' "/proc/$(cat child)/stat"
+RECURSIVE_SERVITOR_CLI_RUN_ID=dddd "$rec" create cccc codex now 2 ''
+recursive-servitor monitor bbbb | grep -q stopped
+echo 'ok 2 - stop terminates the runner and child while its sibling can delegate'

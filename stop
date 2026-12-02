@@ -1,0 +1,82 @@
+#!/usr/bin/perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/lib";
+use Runs;
+use POSIX qw(SIGSTOP SIGKILL SIGCONT);
+use Errno qw(ESRCH);
+my $usage = "Usage: recursive-servitor stop RUN_ID\nStop this run and its descendants. Use a full ID or a unique prefix.\n";
+if (@ARGV == 1 && $ARGV[0] =~ /^(?:-h|--help)$/) { print $usage; exit }
+die $usage unless @ARGV == 1 && $ARGV[0] =~ /\A[0-9a-f-]+\z/;
+die "No recorded runs.\n" unless -e $Runs::db;
+require 'syscall.ph';
+my $matches = Runs::query(1,"SELECT id FROM runs WHERE id LIKE '$ARGV[0]%' LIMIT 2");
+die "Unknown run: $ARGV[0]\n" unless @$matches;
+die "Ambiguous run prefix: $ARGV[0]\n" if @$matches > 1;
+my $root = Runs::quote_sql($matches->[0]{id});
+my $rows = Runs::query(0,"BEGIN IMMEDIATE;
+    CREATE TABLE IF NOT EXISTS stopped(run TEXT PRIMARY KEY);
+    CREATE TEMP TABLE branch AS WITH RECURSIVE tree(id) AS (
+        SELECT id FROM runs WHERE id=$root UNION ALL
+        SELECT runs.id FROM runs JOIN tree ON runs.parent=tree.id
+    ) SELECT runs.* FROM runs JOIN tree USING(id);
+    INSERT OR IGNORE INTO stopped SELECT id FROM branch;
+    INSERT INTO events SELECT id,unixepoch(),'stopped','operator requested stop'
+        FROM branch WHERE state IN ('submitting','queued','starting','provider','provider_error','job');
+    UPDATE runs SET state='stopped',detail='operator requested stop',updated=unixepoch()
+        WHERE id IN (SELECT id FROM branch) AND state IN ('submitting','queued','starting','provider','provider_error','job');
+    COMMIT;
+    SELECT id,state,pid,identity,at_id FROM branch");
+my $errors = 0;
+sub problem { warn @_; $errors++ }
+# Pin each PID before checking identity. Freeze parents before enumerating
+# children so that a provider cannot fork another worker during traversal.
+sub terminate_tree {
+    my ($pid,$expected,$parent) = @_;
+    return if $pid == $$ || !$expected;
+    my $fd = syscall(&SYS_pidfd_open, int($pid), 0);
+    if ($fd < 0) { problem("Cannot open runner $pid: $!\n") unless $! == ESRCH; return }
+    if (defined $parent) {
+        open my $status, '<', "/proc/$pid/status" or do { POSIX::close($fd); return };
+        unless (grep { /^PPid:\s+$parent\s*$/ } <$status>) { POSIX::close($fd); return }
+    }
+    if (Runs::identity($pid) eq $expected) {
+        if (syscall(&SYS_pidfd_send_signal,$fd,SIGSTOP,0,0) == 0) {
+            my $frozen = 0;
+            for (1..100) {
+                last unless open my $s, '<', "/proc/$pid/status";
+                $frozen = grep { /^State:\s+[Tt]/ } <$s>;
+                last if $frozen;
+                select undef,undef,undef,0.01;
+            }
+            if ($frozen) {
+                for my $path (glob "/proc/$pid/task/*/children") {
+                    open my $c, '<', $path or next;
+                    for my $child (split ' ', scalar(<$c>) // '') {
+                        terminate_tree($child,Runs::identity($child),$pid);
+                    }
+                }
+            } elsif (Runs::identity($pid) eq $expected) {
+                problem("Cannot confirm stopped process $pid; inspect its children\n");
+            }
+            if (syscall(&SYS_pidfd_send_signal,$fd,SIGKILL,0,0) < 0 && $! != ESRCH) {
+                problem("Cannot terminate $pid: $!\n");
+                syscall(&SYS_pidfd_send_signal,$fd,SIGCONT,0,0);
+            }
+        } elsif ($! != ESRCH) { problem("Cannot stop $pid: $!\n") }
+    }
+    POSIX::close($fd);
+}
+for my $r (@$rows) {
+    terminate_tree($r->{pid},$r->{identity}) if $r->{pid} && $r->{identity};
+    my $at = $r->{at_id};
+    next unless defined $at && $at =~ /\A\d+\z/ && $r->{state} =~ /^(queued|stopped)$/;
+    # A queue number alone can be stale. Check the submitted environment.
+    next unless open my $script, '-|', 'at', '-c', $at;
+    my $owned = grep { /^RECURSIVE_SERVITOR_CLI_RUN_ID=\Q$r->{id}\E;\s*export RECURSIVE_SERVITOR_CLI_RUN_ID\s*$/ } <$script>;
+    next unless CORE::close($script) && $owned;
+    problem("Could not remove at job $at\n") if system('atrm',$at) != 0;
+}
+print "Stop recorded for $matches->[0]{id} and its descendants.\n";
+exit($errors ? 1 : 0);

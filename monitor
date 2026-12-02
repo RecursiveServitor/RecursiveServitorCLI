@@ -43,7 +43,7 @@ sub clock_time { strftime('%F %T',localtime($_[0])) }
 sub observed_state {
     my ($r,$queue) = @_;
     my $state = $r->{state};
-    if ($r->{pid} && $r->{identity} && Runs::identity($r->{pid}) ne $r->{identity}) {
+    if ($state ne 'stopped' && $r->{pid} && $r->{identity} && Runs::identity($r->{pid}) ne $r->{identity}) {
         $state = 'runner gone, outcome unknown';
     } elsif ($state eq 'queued' && $r->{at_id} && defined($queue) && !$queue->{$r->{at_id}}) {
         $state = 'left queue, outcome unknown';

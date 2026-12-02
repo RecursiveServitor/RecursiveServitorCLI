@@ -12,6 +12,7 @@ quote() {
 }
 id=$(quote "$RECURSIVE_SERVITOR_CLI_RUN_ID")
 name_event=
+guard_id=$id
 action=$1
 shift
 case $action in
@@ -26,6 +27,7 @@ case $action in
     done
     project=$(quote "$project_path")
     parent=$(quote "$1")
+    guard_id=$parent
     provider=$(quote "$2")
     when=$(quote "$3")
     generation=$(quote "$4")
@@ -80,6 +82,9 @@ case $action in
 esac
 sqlite3 -batch -bail -cmd '.timeout 10000' "$dir/runs.sqlite3" <<SQL
 BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS stopped(run TEXT PRIMARY KEY);
+CREATE TEMP TABLE stop_guard(ok INTEGER CONSTRAINT branch_was_stopped CHECK(ok=1));
+INSERT INTO stop_guard SELECT 0 FROM stopped WHERE run=$guard_id;
 $sql
 INSERT INTO events SELECT id,updated,state,detail FROM runs WHERE id=$id AND changes()>0;
 $name_event
