@@ -16,7 +16,7 @@ while :; do
     -h|--help)
       cat <<'HELP'
 Usage: recursive-servitor schedule [OPTIONS] PROVIDER PROMPT [GENERATION [COUNTDOWN]]
-       recursive-servitor schedule --reuse [--file PATH ...] [--name LABEL] [--at TIME]
+       recursive-servitor schedule --reuse [--file PATH ...] [--name LABEL] [--at TIME] [HANDOFF_PROMPT]
        recursive-servitor job COMMAND [ARG ...] | recursive-servitor schedule [OPTIONS] PROVIDER --continue
 
 Queue a prompt for an installed provider. For unattended root runs, supply a
@@ -26,7 +26,7 @@ for a leaf. Children inherit these settings and take only PROVIDER and PROMPT.
   --name LABEL  Start a new naming sequence at #1. Children inherit by default.
   --at TIME     Choose an at start time (default: now + 1 minute).
   --file PATH   Include a text file in the prompt. Repeat for additional files.
-  --reuse       Continue with this executor's provider and saved input. Append files with --file.
+  --reuse       Continue with this executor's provider and saved input. Append an optional prompt, then any --file contents.
   --continue    From an executor, run the piped job and continue with its output.
                 Place this after PROVIDER. Use --file only with a prompt.
 HELP
@@ -67,7 +67,7 @@ require_provider() {
   fail "Unknown provider '$1'. Available: ${providers[*]}"
 }
 if (( reuse )); then
-  [[ $# == 0 ]] || fail '--reuse takes no positional arguments.'
+  [[ $# -le 1 ]] || fail '--reuse takes at most one handoff prompt.'
   [[ -v RECURSIVE_SERVITOR_CLI_GENERATION && -r ${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT:-} && -n ${RECURSIVE_SERVITOR_CLI_WORKER:-} ]] || fail '--reuse requires a RecursiveServitorCLI executor.'
   provider=${RECURSIVE_SERVITOR_CLI_WORKER##*/}
 else
@@ -124,7 +124,7 @@ export RECURSIVE_SERVITOR_CLI_FALLBACK=$fallback
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
-  printf -v delegation 'To delegate, run %q schedule %q "task" once per child. Available providers: %s. Omit --name to continue the current naming sequence. Pass --name "short description" before the provider to start a new sequence at #1. Set the start time with --at "now + 5 minutes" before the provider; the default is one minute from now. Add --file path before the provider to include a text file; repeat for more files. To continue this task, run %q schedule --reuse. Append handoff files with --file path. To schedule a job, run %q job command [arg ...] | %q schedule PROVIDER --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli" "$cli"
+  printf -v delegation 'To delegate, run %q schedule %q "task" once per child. Available providers: %s. Omit --name to continue the current naming sequence. Pass --name "short description" before the provider to start a new sequence at #1. Set the start time with --at "now + 5 minutes" before the provider; the default is one minute from now. Add --file path before the provider to include a text file; repeat for more files. To continue this task, run %q schedule --reuse. Optionally pass a quoted handoff prompt. Put any --file path options before the prompt; their contents follow it. To schedule a job, run %q job command [arg ...] | %q schedule PROVIDER --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli" "$cli"
 fi
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT
@@ -139,6 +139,9 @@ else
   {
     if (( reuse )); then
       cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"
+      if [[ -n ${1:-} ]]; then
+        printf '\n\n%s' "$1"
+      fi
     else
       printf '%s' "$task"
     fi

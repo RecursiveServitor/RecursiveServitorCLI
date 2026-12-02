@@ -33,7 +33,9 @@ set -eu
 cat > "input-$RECURSIVE_SERVITOR_CLI_GENERATION"
 if [ "$RECURSIVE_SERVITOR_CLI_COUNTDOWN" = 1 ]; then
   rm original
-  ./bin/recursive-servitor schedule --reuse --file 'new notes' --file final
+  ./bin/recursive-servitor schedule --reuse
+  cp input-1 inherited
+  ./bin/recursive-servitor schedule --reuse --file 'new notes' --file final 'Check the rollback next'
 fi
 SH
 echo first > original
@@ -41,7 +43,10 @@ echo second > 'new notes'
 echo third > final
 ./schedule --file original my-agent 'parent task' 0 1
 sed '/^\[RecursiveServitorCLI\]/,$d' input-1 | sed '/^$/d' > body
-printf '%s\n' 'parent task' '[File: original]' first '[File: new notes]' second '[File: final]' third > expected
+printf '%s\n' 'parent task' '[File: original]' first 'Check the rollback next' '[File: new notes]' second '[File: final]' third > expected
+cmp expected body
+sed '/^\[RecursiveServitorCLI\]/,$d' inherited | sed '/^$/d' > body
+printf '%s\n' 'parent task' '[File: original]' first > expected
 cmp expected body
 [[ $(grep -Fxc '[RecursiveServitorCLI]' input-1) = 1 ]]
 grep -Fxq 'Countdown: 0' input-1

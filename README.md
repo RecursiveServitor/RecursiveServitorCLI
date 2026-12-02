@@ -31,7 +31,7 @@ Add `--name "Review migrations"` before the provider to label an invocation in t
 
 This queues a single generation-1 leaf. Set the countdown to 2 to allow two generations of descendants. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Replace `codex` with the name of the provider you want to run. Repeat `--file PATH` before the provider to include more text files. Relative paths resolve from your current directory, and contents are captured when queued.
 
-Inside an executor, `recursive-servitor schedule --reuse` queues the same provider with the current task input, including previously captured files and any job results. Append handoff notes with `recursive-servitor schedule --reuse --file progress.md`. Each additional `--file` appends one snapshot in command-line order. The child gets a fresh footer and follows the usual generation, countdown, and naming rules.
+Inside an executor, `recursive-servitor schedule --reuse` queues the same provider with the current task input, including previously captured files and any job results. Append an instruction with `recursive-servitor schedule --reuse "Check the rollback next"`. To include files too, use `recursive-servitor schedule --reuse --file progress.md "Check the rollback next"`. The child receives the inherited input first, then the instruction, then the new files. Each additional `--file` appends one snapshot in command-line order. The child gets a fresh footer and follows the usual generation, countdown, and naming rules.
 
 Set the start time for an individual submission with `--at` before the provider. It accepts a quoted Linux `at` expression such as `"now + 5 minutes"` or `"09:30 tomorrow"`. The default is `"now + 1 minute"`.
 
