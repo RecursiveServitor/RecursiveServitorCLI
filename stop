@@ -22,12 +22,12 @@ my $rows = Runs::query(0,"BEGIN IMMEDIATE;
         SELECT runs.id FROM runs JOIN tree ON runs.parent=tree.id
     ) SELECT runs.* FROM runs JOIN tree USING(id);
     INSERT OR IGNORE INTO stopped SELECT id FROM branch;
-    INSERT INTO events SELECT id,unixepoch(),'stopped','operator requested stop'
+    INSERT INTO events SELECT id,unixepoch(),'stopping','operator requested stop'
         FROM branch WHERE state IN ('submitting','queued','starting','provider','provider_error','job');
-    UPDATE runs SET state='stopped',detail='operator requested stop',updated=unixepoch()
+    UPDATE runs SET state='stopping',detail=CASE state WHEN 'submitting' THEN 'awaiting submission receipt' WHEN 'queued' THEN 'removing queue entry' ELSE 'terminating runner' END,updated=unixepoch()
         WHERE id IN (SELECT id FROM branch) AND state IN ('submitting','queued','starting','provider','provider_error','job');
     COMMIT;
-    SELECT id,state,pid,identity,at_id FROM branch");
+    SELECT runs.id,runs.state,runs.detail,runs.pid,runs.identity,runs.at_id FROM runs JOIN branch USING(id) WHERE runs.state IN (\x27stopping\x27,\x27stopped\x27)");
 my $errors = 0;
 sub problem { warn @_; $errors++ }
 # Pin each PID before checking identity. Freeze parents before enumerating
@@ -41,6 +41,7 @@ sub terminate_tree {
         open my $status, '<', "/proc/$pid/status" or do { POSIX::close($fd); return };
         unless (grep { /^PPid:\s+$parent\s*$/ } <$status>) { POSIX::close($fd); return }
     }
+    my $prior_errors = $errors;
     if (Runs::identity($pid) eq $expected) {
         if (syscall(&SYS_pidfd_send_signal,$fd,SIGSTOP,0,0) == 0) {
             my $frozen = 0;
@@ -60,7 +61,14 @@ sub terminate_tree {
             } elsif (Runs::identity($pid) eq $expected) {
                 problem("Cannot confirm stopped process $pid; inspect its children\n");
             }
-            if (syscall(&SYS_pidfd_send_signal,$fd,SIGKILL,0,0) < 0 && $! != ESRCH) {
+            if ($errors != $prior_errors) {
+                # Keep the parent available for another cleanup attempt.
+                syscall(&SYS_pidfd_send_signal,$fd,SIGCONT,0,0);
+            } elsif (syscall(&SYS_pidfd_send_signal,$fd,SIGKILL,0,0) == 0) {
+                my $ready = '';
+                vec($ready,$fd,1) = 1;
+                problem("Timed out waiting for $pid to exit\n") unless select($ready,undef,undef,2) > 0;
+            } elsif ($! != ESRCH) {
                 problem("Cannot terminate $pid: $!\n");
                 syscall(&SYS_pidfd_send_signal,$fd,SIGCONT,0,0);
             }
@@ -68,15 +76,48 @@ sub terminate_tree {
     }
     POSIX::close($fd);
 }
-for my $r (@$rows) {
-    terminate_tree($r->{pid},$r->{identity}) if $r->{pid} && $r->{identity};
+sub remove_queued {
+    my ($r) = @_;
     my $at = $r->{at_id};
-    next unless defined $at && $at =~ /\A\d+\z/ && $r->{state} =~ /^(queued|stopped)$/;
-    # A queue number alone can be stale. Check the submitted environment.
-    next unless open my $script, '-|', 'at', '-c', $at;
-    my $owned = grep { /^RECURSIVE_SERVITOR_CLI_RUN_ID=\Q$r->{id}\E;\s*export RECURSIVE_SERVITOR_CLI_RUN_ID\s*$/ } <$script>;
-    next unless CORE::close($script) && $owned;
-    problem("Could not remove at job $at\n") if system('atrm',$at) != 0;
+    unless (defined $at && $at =~ /\A\d+\z/) {
+        problem("Missing queue number for $r->{id}\n"); return;
+    }
+    if (open my $script, '-|', 'at', '-c', $at) {
+        my $owned = grep { /^RECURSIVE_SERVITOR_CLI_RUN_ID=\Q$r->{id}\E;\s*export RECURSIVE_SERVITOR_CLI_RUN_ID\s*$/ } <$script>;
+        if (close($script) && $owned && system('atrm',$at) == 0) { return }
+    }
+    # The job may already have left the queue or another stop may have removed it.
+    if (open my $queue, '-|', 'atq') {
+        my $present = grep { /^\s*\Q$at\E\s/ } <$queue>;
+        return if close($queue) && !$present;
+    }
+    problem("Could not verify removal of at job $at for $r->{id}\n");
+}
+for my $r (@$rows) {
+    if ($r->{detail} eq 'awaiting submission receipt') {
+        print "Waiting for submission receipt for $r->{id}\n";
+        next;
+    }
+    my $before = $errors;
+    if ($r->{pid} && $r->{identity}) {
+        # Defer ordinary interruption until there are no frozen frames on the stack.
+        my $signal;
+        {
+            local @SIG{qw(INT TERM HUP)} = map { my $s=$_; sub { $signal=$s } } qw(INT TERM HUP);
+            terminate_tree($r->{pid},$r->{identity});
+        }
+        die "Interrupted by $signal; repeat stop to finish cleanup\n" if $signal;
+    } elsif ($r->{detail} eq 'terminating runner') {
+        problem("Cannot verify runner identity for $r->{id}\n");
+    }
+    remove_queued($r) if $r->{detail} eq 'removing queue entry';
+    next if $before != $errors || $r->{state} eq 'stopped';
+    my $id = Runs::quote_sql($r->{id});
+    Runs::query(0,"BEGIN IMMEDIATE;
+        UPDATE runs SET state='stopped',detail='operator requested stop',updated=unixepoch()
+        WHERE id=$id AND state='stopping' AND detail=" . Runs::quote_sql($r->{detail}) . ";
+        INSERT INTO events SELECT id,updated,state,detail FROM runs WHERE id=$id AND changes()>0;
+        COMMIT;");
 }
 print "Stop recorded for $matches->[0]{id} and its descendants.\n";
 exit($errors ? 1 : 0);

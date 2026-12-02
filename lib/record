@@ -12,6 +12,7 @@ quote() {
 }
 id=$(quote "$RECURSIVE_SERVITOR_CLI_RUN_ID")
 name_event=
+receipt_check=
 guard_id=$id
 action=$1
 shift
@@ -58,13 +59,20 @@ case $action in
       FROM (SELECT 1) LEFT JOIN runs p ON p.id=$parent;"
     ;;
   queued)
+    guard_id=NULL
+    receipt_check="SELECT 'cleanup' FROM stopped WHERE run=$id;"
     at_id=$(quote "$1")
     when=$(quote "$2")
     sql="UPDATE runs SET at_id=$at_id WHERE id=$id;
+      UPDATE runs SET state='stopping',detail='removing queue entry',updated=unixepoch()
+        WHERE id=$id AND (detail='awaiting submission receipt' OR state='stopped');
       UPDATE runs SET state='queued',detail=CASE WHEN length($when)>0 THEN substr(detail,1,instr(detail,' @ ')) || '@ ' || $when ELSE detail END,updated=unixepoch() WHERE id=$id AND state='submitting';"
     ;;
   rejected)
-    sql="UPDATE runs SET state='rejected',detail=$(quote "$1"),updated=unixepoch() WHERE id=$id AND state='submitting';"
+    guard_id=NULL
+    sql="UPDATE runs SET state='stopped',detail='submission rejected',updated=unixepoch()
+      WHERE id=$id AND state='stopping' AND detail='awaiting submission receipt';
+      UPDATE runs SET state='rejected',detail=$(quote "$1"),updated=unixepoch() WHERE id=$id AND state='submitting';"
     ;;
   *)
     identity=''
@@ -80,7 +88,7 @@ case $action in
       identity=$(quote "$identity"),updated=unixepoch() WHERE id=$id;"
     ;;
 esac
-sqlite3 -batch -bail -cmd '.timeout 10000' "$dir/runs.sqlite3" <<SQL
+result=$(sqlite3 -batch -bail -cmd '.timeout 10000' "$dir/runs.sqlite3" <<SQL
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS stopped(run TEXT PRIMARY KEY);
 CREATE TEMP TABLE stop_guard(ok INTEGER CONSTRAINT branch_was_stopped CHECK(ok=1));
@@ -88,5 +96,10 @@ INSERT INTO stop_guard SELECT 0 FROM stopped WHERE run=$guard_id;
 $sql
 INSERT INTO events SELECT id,updated,state,detail FROM runs WHERE id=$id AND changes()>0;
 $name_event
+${receipt_check}
 COMMIT;
 SQL
+)
+if [[ $result == cleanup ]]; then
+  exec "$(dirname -- "$0")/../stop" "$RECURSIVE_SERVITOR_CLI_RUN_ID"
+fi

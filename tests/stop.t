@@ -7,7 +7,7 @@ cd "$tmp"
 export XDG_STATE_HOME="$tmp/state" PATH="$tmp:$root/bin:$PATH"
 rec=$root/lib/record
 unset RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN
-echo '1..2'
+echo '1..4'
 printf '#!/bin/sh\ncat > queued\necho "job 42 at tomorrow" >&2\n' > at
 chmod +x at
 recursive-servitor schedule codex task 0 1 2>receipt
@@ -37,3 +37,38 @@ wait "$runner" && exit 1
 RECURSIVE_SERVITOR_CLI_RUN_ID=dddd "$rec" create cccc codex now 2 ''
 recursive-servitor monitor bbbb | grep -q stopped
 echo 'ok 2 - stop terminates the runner and child while its sibling can delegate'
+
+unset RECURSIVE_SERVITOR_CLI_RUN_ID
+db=$XDG_STATE_HOME/recursiveservitorcli/runs.sqlite3
+cat > at <<'SH'
+#!/bin/sh
+if [ "$1" = -c ]; then
+  printf 'RECURSIVE_SERVITOR_CLI_RUN_ID=%s; export RECURSIVE_SERVITOR_CLI_RUN_ID\n' "$(cat submitting)"
+  exit
+fi
+cat >/dev/null
+echo "$RECURSIVE_SERVITOR_CLI_RUN_ID" > submitting
+recursive-servitor stop "$RECURSIVE_SERVITOR_CLI_RUN_ID" >&2
+recursive-servitor monitor > pending
+echo 'job 93 at tomorrow' >&2
+SH
+recursive-servitor schedule codex task 0 1 2>receipt
+grep -q 'stopping.*awaiting submission receipt' pending
+[[ $(cat removed) = 93 ]]
+id=$(cat submitting)
+[[ $(sqlite3 "$db" "SELECT state || at_id FROM runs WHERE id='$id'") = stopped93 ]]
+echo 'ok 3 - stop during submission removes the late queue entry'
+
+export RECURSIVE_SERVITOR_CLI_RUN_ID=eeee
+"$rec" create '' codex now 0 ''
+"$rec" queued 94 tomorrow
+echo eeee > submitting
+printf '#!/bin/sh\nkill -TERM "$PPID"\n' > atrm
+if recursive-servitor stop eeee; then exit 1; fi
+recursive-servitor monitor > pending
+grep -q 'eeee.*stopping' pending
+printf '#!/bin/sh\necho "$1" > removed\n' > atrm
+recursive-servitor stop eeee
+[[ $(cat removed) = 94 ]]
+[[ $(sqlite3 "$db" "SELECT state FROM runs WHERE id='eeee'") = stopped ]]
+echo 'ok 4 - interrupted cleanup stays visible until a successful retry'
