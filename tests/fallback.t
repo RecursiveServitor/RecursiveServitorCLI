@@ -11,7 +11,7 @@ printf '#!/bin/sh\ncat >/dev/null\necho primary-error >&2\nexit 17\n' > codex
 printf '#!/bin/sh\ncat > received\necho fallback-output\nexit "$TEST_FALLBACK_STATUS"\n' > copilot
 printf '#!/bin/sh\ntouch "$XDG_STATE_HOME/../perl-called"\nexit 99\n' > perl
 chmod +x at codex copilot perl
-echo '1..3'
+echo '1..5'
 status=0
 "$root/schedule" codex task 1 1 2>log || status=$?
 [[ $status = 17 ]]
@@ -39,3 +39,25 @@ done
 echo 'ok 3 - failed fallback saves both attempts'
 
 [[ ! -e $tmp/perl-called ]]
+
+printf '#!/bin/sh\necho "$1" >> delays\n' > sleep
+chmod +x sleep
+cat > codex <<'SH'
+#!/bin/sh
+cat > retry-input
+if [ ! -f delays ]; then echo 'Error: ECONNRESET' >&2; exit 1; fi
+grep -q ECONNRESET retry-input
+SH
+"$root/job" sh -c 'echo ran >> retry-job' | "$root/schedule" codex --continue >log
+[[ $(cat delays) = 5 && $(wc -l < retry-job) = 1 ]]
+grep -q 'Check existing work' retry-input
+echo 'ok 4 - network retry resumes with context and runs the job once'
+
+rm delays
+printf '#!/bin/sh\ncat >/dev/null\necho temporarily-unavailable\nexit 75\n' > codex
+export TEST_FALLBACK_STATUS=0
+"$root/schedule" codex task >log
+[[ $(cat delays) = $'5\n10' ]]
+[[ $(grep -c 'Provider failure: codex, exit status: 75' received) = 3 ]]
+grep -q fallback-output log
+echo 'ok 5 - temporary failure backs off twice before fallback'

@@ -158,6 +158,7 @@ worker=$RECURSIVE_SERVITOR_CLI_WORKER
 fallback=$RECURSIVE_SERVITOR_CLI_FALLBACK
 input=$RECURSIVE_SERVITOR_CLI_RUN_DIR/input
 output=$RECURSIVE_SERVITOR_CLI_RUN_DIR/output
+retry_delay=5
 while :; do
   cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer" > "$input"
   : > "$output"
@@ -174,10 +175,22 @@ while :; do
     cat -- "$output"
     printf '\nThe provider may have completed actions or queued children. Check existing work before continuing.\n'
   } >> "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"
+  transient_failure() {
+    [ "$status" -eq 75 ] && return 0
+    [ "$status" -lt 126 ] || return 1
+    tail -n 1 "$output" | grep -Eiq 'connection (reset by peer|timed out)|temporary failure in name resolution|ECONNRESET|ETIMEDOUT|EAI_AGAIN|stream disconnected before completion'
+  }
+  if [ "$retry_delay" -le 10 ] && transient_failure; then
+    record provider_error "${worker##*/} exited $status; retrying in ${retry_delay}s" "$output" 0 "$"
+    sleep "$retry_delay"
+    retry_delay=$((retry_delay * 2))
+    continue
+  fi
   record provider_error "${worker##*/} exited $status" "$output" 0 "$$"
   if [ -n "$fallback" ]; then
     worker=${worker%/*}/$fallback
     fallback=
+    retry_delay=5
     continue
   fi
   # Keep the working copy if persisting the recovery file fails.

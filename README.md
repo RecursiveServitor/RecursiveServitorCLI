@@ -63,7 +63,9 @@ New submissions write local metadata to `${XDG_STATE_HOME:-$HOME/.local/state}/r
 
 Every adapter supports `RECURSIVE_SERVITOR_CLI_<NAME>_FALLBACK`. Uppercase the adapter name and replace each hyphen with two underscores (`my-agent` becomes `MY__AGENT`). For example, `export RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK=copilot` sends failed Codex turns to Copilot. Set `RECURSIVE_SERVITOR_CLI_COPILOT_FALLBACK=codex` for the reverse direction.
 
-Any nonzero provider exit triggers this handling. The fallback runs once in the same generation with the task, attachments, prior job results, failed provider’s combined output, and exit status. The job itself runs only once. The previous provider may already have changed files or queued children.
+Adapters can signal temporary failure with exit status `75`. For other ordinary failures the runner also recognizes common network diagnostics on the final output line, including connection resets, connection timeouts, temporary DNS failures, and interrupted streams. It retries the same provider after 5 seconds and then 10 seconds. Other failures go directly to fallback or recovery. Each retry receives previous failure output and a reminder to check existing work before repeating actions.
+
+The fallback gets the same retry allowance and runs in the same generation with the task, attachments, prior job results, failed provider’s combined output, and exit status. The job itself runs only once. The previous provider may already have changed files or queued children.
 
 If no fallback is configured or the fallback also fails, the runner prints a recovery file path and exits with the last provider’s status. Files are stored under `${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/failures/` and include the full handoff prompt. Successful runs print the provider’s combined output on completion.
 
