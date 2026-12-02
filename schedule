@@ -12,6 +12,23 @@ files=()
 at_time='now + 1 minute'
 while :; do
   case ${1:-} in
+    -h|--help)
+      cat <<'HELP'
+Usage: recursive-servitor schedule [OPTIONS] PROVIDER PROMPT [GENERATION [COUNTDOWN]]
+       recursive-servitor job COMMAND [ARG ...] | recursive-servitor schedule [OPTIONS] PROVIDER --continue
+
+Queue a prompt for an installed provider. For unattended root runs, supply a
+starting generation (usually 0). Countdown defaults to unbounded. Set it to 0
+for a leaf. Children inherit these settings and take only PROVIDER and PROMPT.
+
+  --name LABEL  Start a new naming sequence at #1. Children inherit by default.
+  --at TIME     Choose an at start time (default: now + 1 minute).
+  --file PATH   Include a text file in the prompt. Repeat for additional files.
+  --continue    From an executor, run the piped job and continue with its output.
+                Place this after PROVIDER. Use --file only with a prompt.
+HELP
+      exit 0
+      ;;
     --name)
       [ -n "${2:-}" ] || fail 'Expected a nonempty run name after --name.'
       run_name=$2

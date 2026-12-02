@@ -1,4 +1,14 @@
 #!/bin/bash
 set -eu
+case ${1:-} in
+  -h|--help)
+    cat <<'HELP'
+Usage: recursive-servitor job COMMAND [ARG ...]
+Encode a command and its arguments for a scheduled continuation. From an executor:
+
+  recursive-servitor job make test | recursive-servitor schedule PROVIDER --continue
+HELP
+    exit 0 ;;
+esac
 [ -n "${1:-}" ] || { echo 'Usage: recursive-servitor job command [arg ...]' >&2; exit 2; }
 printf '%s\0' "$@"

@@ -10,8 +10,15 @@ use Encode qw(encode_utf8);
 binmode STDOUT, ':encoding(UTF-8)';
 my ($watch,$all,$help);
 my $usage = "Usage: recursive-servitor monitor [--watch] [--all] [RUN_ID]\n";
-GetOptions('watch'=>\$watch,'all'=>\$all,'help'=>\$help) or die $usage;
-if ($help) { print $usage; exit }
+GetOptions('watch'=>\$watch,'all'=>\$all,'help|h'=>\$help) or die $usage;
+if ($help) {
+    print $usage, <<'HELP';
+Show active runs and failures. Supply a run ID or unique prefix for its timeline.
+  --watch  Refresh every two seconds. In the main checkout, include linked worktrees.
+  --all    Include historical roots in the overview.
+HELP
+    exit;
+}
 my ($prefix) = @ARGV;
 die $usage if @ARGV > 1 || defined($prefix) && $prefix !~ /^[0-9a-f-]+$/;
 my $project = Runs::project();
