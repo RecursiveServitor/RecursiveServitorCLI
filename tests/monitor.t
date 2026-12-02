@@ -8,7 +8,7 @@ export PATH="$tmp:$root/bin:$PATH" XDG_STATE_HOME="$tmp/state" TEST_DIR="$tmp"
 unset RECURSIVE_SERVITOR_CLI_RUN_ID RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN
 unset RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK
 db=$XDG_STATE_HOME/recursiveservitorcli/runs.sqlite3
-echo '1..5'
+echo '1..6'
 recursive-servitor monitor | grep -q 'No recorded runs'
 [[ ! -e $db ]]
 echo 'ok 1 - first read creates no database'
@@ -84,3 +84,26 @@ watch_view "linked 'tree"
 grep -Fq "linked 'tree #1" view
 ! grep -Fq 'main #1' view || exit 1
 echo 'ok 5 - main checkout watches linked worktrees and excludes unrelated projects'
+
+mkdir roles
+echo 'Inspect the migration.' > 'roles/db reviewer.md'
+cat > codex <<'SH'
+#!/bin/sh
+set -eu
+cat > "role-input-$RECURSIVE_SERVITOR_CLI_GENERATION"
+if [ "$RECURSIVE_SERVITOR_CLI_COUNTDOWN" = 1 ]; then
+  recursive-servitor schedule --reuse
+fi
+SH
+recursive-servitor schedule --role 'roles/db reviewer.md' codex task 3 1
+[[ $(grep -Fxc 'Inspect the migration.' role-input-4) = 1 ]]
+recursive-servitor monitor --run-id "$(sqlite3 "$db" 'select id from runs where generation=4')" > role-detail
+grep -Fq 'db reviewer #2' role-detail
+for order in before after; do
+  args=(--role 'roles/db reviewer.md' --name "$order")
+  if [[ $order == before ]]; then args=(--name "$order" --role 'roles/db reviewer.md'); fi
+  recursive-servitor schedule "${args[@]}" codex task 3 0
+done
+recursive-servitor monitor --all > tree
+for label in 'db reviewer' before after; do grep -Fq "$label #1" tree; done
+echo 'ok 6 - role file supplies prompt and default label, reuse inherits, explicit name wins'

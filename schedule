@@ -11,6 +11,7 @@ declare -A options=()
 continuation=0
 reuse=0
 run_name=
+role_name=
 files=()
 at_time='now + 1 minute'
 while :; do
@@ -27,6 +28,7 @@ for a leaf. Children inherit these settings and take only PROVIDER and PROMPT.
 
   --name LABEL  Start a new naming sequence at #1. Children inherit by default.
   --at TIME     Choose an at start time (default: now + 1 minute).
+  --role PATH   Include a role file and use its filename without the last extension as the default name.
   --file PATH   Include a text file in the prompt. Repeat for additional files.
   --reuse       Continue with this executor's provider and saved input. Append an optional prompt, then any --file contents.
   --continue    From an executor, run the piped job and continue with its output.
@@ -49,8 +51,14 @@ HELP
       [ -n "${2:-}" ] || fail 'Expected an at time expression after --at.'
       at_time=$2
       ;;
-    --file)
-      [ -f "${2:-}" ] || fail 'Expected a regular text file after --file.'
+    --file|--role)
+      [ -f "${2:-}" ] || fail "Expected a regular text file after $1."
+      if [[ $1 == --role ]]; then
+        [[ -z $role_name ]] || fail 'Supply only one --role.'
+        filename=${2##*/}
+        role_name=${filename%.*}
+        role_name=${role_name:-$filename}
+      fi
       files+=("$2")
       ;;
     *) break ;;
@@ -58,6 +66,7 @@ HELP
   shift 2
 done
 
+run_name=${run_name:-$role_name}
 scheduler=$(realpath -- "$0")
 provider_dir=${scheduler%/*}/providers
 providers=()
@@ -146,7 +155,7 @@ export RECURSIVE_SERVITOR_CLI_FALLBACK=$fallback
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
-  printf -v delegation 'To delegate, run %q schedule --provider %q --prompt "task" once per child. Available providers: %s. Omit --name to continue the current naming sequence. Pass --name "short description" to start a new sequence at #1. Set the start time with --at "now + 5 minutes"; the default is one minute from now. Add --file path to include a text file; repeat for more files. To continue this task, run %q schedule --reuse. Append an instruction with --prompt "handoff" and files with --file path. To schedule a job, run %q job command [arg ...] | %q schedule --provider NAME --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli" "$cli"
+  printf -v delegation 'To delegate, run %q schedule --provider %q --prompt "task" once per child. Available providers: %s. For a new role, pass --role path/to/reviewer.md with a fresh prompt. It includes the instructions and defaults the name to reviewer. For the same role, use --reuse without repeating --role. Omit --name to continue the current naming sequence. Pass --name "short description" to start a new sequence at #1. Set the start time with --at "now + 5 minutes"; the default is one minute from now. Add --file path to include a text file; repeat for more files. To continue this task, run %q schedule --reuse. Append an instruction with --prompt "handoff" and files with --file path. To schedule a job, run %q job command [arg ...] | %q schedule --provider NAME --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli" "$cli"
 fi
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT

@@ -27,6 +27,8 @@ To add a provider, place its adapter in `providers/` and mark it executable. For
 recursive-servitor schedule --provider codex --prompt "Summarize this directory" --generation 1 --countdown 0
 ```
 
+Use `--role roles/reviewer.md` to include the role instructions and default the monitor name to `reviewer #1`. An explicit `--name` overrides the filename in either option order. For the same role, `schedule --reuse` carries the instructions and advances the naming sequence. To switch roles, schedule a fresh prompt with the new role file and any handoff notes.
+
 Add `--name "Review migrations"` to label an invocation in the monitor. An explicit name starts at `#1`. An unnamed child or job continuation inherits its parent’s name and advances the counter by one. Siblings can share a label and counter and have distinct run IDs. Setting `--name` again starts a fresh sequence. A fallback keeps the same name and counter. Recursion generation and countdown are independent of naming. Each successful submission prints `recursive-servitor monitor` with its full run ID alongside the `at` receipt.
 
 This queues a single generation-1 leaf. Set the countdown to 2 to allow two generations of descendants. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Replace `codex` with the name of the provider you want to run. Repeat `--file PATH` to include more text files. Relative paths resolve from your current directory, and contents are captured when queued.
