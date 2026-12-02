@@ -1,12 +1,26 @@
 #!/bin/bash
 set -eu
 case ${1:-} in
+  --command|--arg)
+    unset command
+    args=()
+    while (( $# )); do
+      [[ $# -ge 2 ]] || { echo "Missing value for $1." >&2; exit 2; }
+      case $1 in
+        --command) [[ ! -v command ]] || exit 2; command=$2 ;;
+        --arg) args+=("$2") ;;
+        *) echo "Unknown job option: $1" >&2; exit 2 ;;
+      esac
+      shift 2
+    done
+    set -- "${command:-}" "${args[@]}"
+    ;;
   -h|--help)
     cat <<'HELP'
-Usage: recursive-servitor job COMMAND [ARG ...]
+Usage: recursive-servitor job --command CMD [--arg ARG ...]
 Encode a command and its arguments for a scheduled continuation. From an executor:
 
-  recursive-servitor job make test | recursive-servitor schedule PROVIDER --continue
+  recursive-servitor job --command make --arg test | recursive-servitor schedule --provider NAME --continue
 HELP
     exit 0 ;;
 esac

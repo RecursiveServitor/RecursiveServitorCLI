@@ -19,30 +19,30 @@ Add the export line to your shell configuration to keep it across sessions. Upda
 
 A provider is an executable adapter in `providers/`. The scheduler runs it in the submitting directory and sends the assembled prompt on standard input. It captures stdout and stderr together and uses the adapter’s exit status to decide whether to invoke a fallback.
 
-To add a provider, place its adapter in `providers/` and mark it executable. For example, `chmod +x providers/my-agent` makes `recursive-servitor schedule my-agent "Review the changes" 1 0` available. RSCLI discovers adapters before each submission and lists them in delegation instructions. Use lowercase ASCII letters or digits, optionally separated by single hyphens or underscores.
+To add a provider, place its adapter in `providers/` and mark it executable. For example, `chmod +x providers/my-agent` makes `recursive-servitor schedule --provider my-agent --prompt "Review the changes" --generation 1 --countdown 0` available. RSCLI discovers adapters before each submission and lists them in delegation instructions. Use lowercase ASCII letters or digits, optionally separated by single hyphens or underscores.
 
 ## Use from any project
 
 ```sh
-recursive-servitor schedule codex "Summarize this directory" 1 0
+recursive-servitor schedule --provider codex --prompt "Summarize this directory" --generation 1 --countdown 0
 ```
 
-Add `--name "Review migrations"` before the provider to label an invocation in the monitor. An explicit name starts at `#1`. An unnamed child or job continuation inherits its parent’s name and advances the counter by one. Siblings can share a label and counter and have distinct run IDs. Setting `--name` again starts a fresh sequence. A fallback keeps the same name and counter. Recursion generation and countdown are independent of naming. Each successful submission prints `recursive-servitor monitor` with its full run ID alongside the `at` receipt.
+Add `--name "Review migrations"` to label an invocation in the monitor. An explicit name starts at `#1`. An unnamed child or job continuation inherits its parent’s name and advances the counter by one. Siblings can share a label and counter and have distinct run IDs. Setting `--name` again starts a fresh sequence. A fallback keeps the same name and counter. Recursion generation and countdown are independent of naming. Each successful submission prints `recursive-servitor monitor` with its full run ID alongside the `at` receipt.
 
-This queues a single generation-1 leaf. Set the countdown to 2 to allow two generations of descendants. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Replace `codex` with the name of the provider you want to run. Repeat `--file PATH` before the provider to include more text files. Relative paths resolve from your current directory, and contents are captured when queued.
+This queues a single generation-1 leaf. Set the countdown to 2 to allow two generations of descendants. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Replace `codex` with the name of the provider you want to run. Repeat `--file PATH` to include more text files. Relative paths resolve from your current directory, and contents are captured when queued.
 
-Inside an executor, `recursive-servitor schedule --reuse` queues the same provider with the current task input, including previously captured files and any job results. Append an instruction with `recursive-servitor schedule --reuse "Check the rollback next"`. To include files too, use `recursive-servitor schedule --reuse --file progress.md "Check the rollback next"`. The child receives the inherited input first, then the instruction, then the new files. Each additional `--file` appends one snapshot in command-line order. The child gets a fresh footer and follows the usual generation, countdown, and naming rules.
+Inside an executor, `recursive-servitor schedule --reuse` queues the same provider with the current task input, including previously captured files and any job results. Append an instruction with `recursive-servitor schedule --reuse --prompt "Check the rollback next"`. To include files too, use `recursive-servitor schedule --reuse --file progress.md --prompt "Check the rollback next"`. The child receives the inherited input first, then the instruction, then the new files. Each additional `--file` appends one snapshot in command-line order. The child gets a fresh footer and follows the usual generation, countdown, and naming rules.
 
-Set the start time for an individual submission with `--at` before the provider. It accepts a quoted Linux `at` expression such as `"now + 5 minutes"` or `"09:30 tomorrow"`. The default is `"now + 1 minute"`.
+Set the start time for an individual submission with `--at`. It accepts a quoted Linux `at` expression such as `"now + 5 minutes"` or `"09:30 tomorrow"`. The default is `"now + 1 minute"`.
 
-Each executor can schedule multiple children with `recursive-servitor schedule copilot "Review the changes"`. Children inherit the next generation and the remaining countdown. At zero the executor runs as a leaf.
+Each executor can schedule multiple children with `recursive-servitor schedule --provider copilot --prompt "Review the changes"`. Children inherit the next generation and the remaining countdown. At zero the executor runs as a leaf.
 
 ## Jobs and continuations
 
 A running executor can submit a command and choose which provider handles its result.
 
 ```sh
-recursive-servitor job dotnet build -c Release | recursive-servitor schedule --at "now + 5 minutes" copilot --continue
+recursive-servitor job --command dotnet --arg build --arg -c --arg Release | recursive-servitor schedule --at "now + 5 minutes" --provider copilot --continue
 ```
 
 The command runs in the submitting directory at the requested time. When it exits, the selected provider starts immediately, including on failure. Its prompt contains the caller’s original task and attached files, then the command, combined stdout and stderr, exit status, and a fresh RecursiveServitorCLI footer. Further jobs carry earlier results forward.
@@ -57,7 +57,7 @@ Run `recursive-servitor monitor` in the same Git worktree (or the same submissio
 
 - `recursive-servitor monitor --watch` refreshes every two seconds. From the main checkout it includes all registered worktrees of that repository. From a linked worktree it shows only chains rooted there. Add `--all` to include history.
 - `recursive-servitor monitor --all` includes completed roots.
-- `recursive-servitor monitor RUN_ID` shows an invocation's timeline, its parent and root, the last 8 KiB of available live output, and any recovery path. IDs accept a unique prefix. Combine with `--watch` to follow it.
+- `recursive-servitor monitor --run-id ID` shows an invocation's timeline, its parent and root, the last 8 KiB of available live output, and any recovery path. IDs accept a unique prefix. Combine with `--watch` to follow it.
 
 New submissions write local metadata to `${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/runs.sqlite3`. The monitor reads it on demand. A missing runner or queued job is shown with an unknown outcome. Runs submitted before this feature have no record. SQLite retains metadata after completion. Successful provider output is only available live.
 
@@ -77,7 +77,7 @@ Scheduled Copilot sessions run unattended. To approve all tools for jobs submitt
 
 ```sh
 export COPILOT_ALLOW_ALL=1
-recursive-servitor schedule copilot "Review the changes" 1 0
+recursive-servitor schedule --provider copilot --prompt "Review the changes" --generation 1 --countdown 0
 ```
 
 For a single job, prefix the `recursive-servitor schedule` command with `COPILOT_ALLOW_ALL=1`. The queued job inherits the setting, and descendants can inherit it too. The value `1` auto-approves tools. The literal value `true` also trusts the working directory and loads its configured extensions and hooks.
@@ -97,6 +97,6 @@ GNU Affero General Public License, version 3 or later (AGPL-3.0-or-later). See [
 
 ## Stopping a branch
 
-Run `recursive-servitor stop RUN_ID` with the ID from the receipt or a unique prefix from the monitor. Use the root ID for the entire chain. The command records the stop in SQLite before cleaning up. Future submissions and queued starts in that branch are refused, including retries and fallback. Finished work and files are retained.
+Run `recursive-servitor stop --run-id ID` with the ID from the receipt or a unique prefix from the monitor. Use the root ID for the entire chain. The command records the stop in SQLite before cleaning up. Future submissions and queued starts in that branch are refused, including retries and fallback. Finished work and files are retained.
 
 On Linux, stop uses Perl and pidfds to terminate a recorded runner and its attached process tree. Independently detached processes and remote work may need separate cleanup. The monitor shows `stopping` while cleanup is pending. If submission is still in progress, its queue receipt triggers cleanup when it arrives. If cleanup is interrupted or fails, repeat `stop` with the same ID. A queue entry whose ownership cannot be verified is fenced from starting work. The stop fence also applies to previously queued scripts that use this checkout's recorder.

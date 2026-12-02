@@ -8,9 +8,9 @@ use Getopt::Long qw(GetOptions);
 use POSIX qw(strftime);
 use Encode qw(encode_utf8);
 binmode STDOUT, ':encoding(UTF-8)';
-my ($watch,$all,$help);
-my $usage = "Usage: recursive-servitor monitor [--watch] [--all] [RUN_ID]\n";
-GetOptions('watch'=>\$watch,'all'=>\$all,'help|h'=>\$help) or die $usage;
+my ($watch,$all,$help,$prefix);
+my $usage = "Usage: recursive-servitor monitor [--watch] [--all] [--run-id ID]\n";
+GetOptions('run-id=s'=>\$prefix,'watch'=>\$watch,'all'=>\$all,'help|h'=>\$help) or die $usage;
 if ($help) {
     print $usage, <<'HELP';
 Show active runs and failures. Supply a run ID or unique prefix for its timeline.
@@ -19,7 +19,8 @@ Show active runs and failures. Supply a run ID or unique prefix for its timeline
 HELP
     exit;
 }
-my ($prefix) = @ARGV;
+die $usage if defined($prefix) && @ARGV;
+$prefix = $ARGV[0] if @ARGV;
 die $usage if @ARGV > 1 || defined($prefix) && $prefix !~ /^[0-9a-f-]+$/;
 my $project = Runs::project();
 sub project_filter {

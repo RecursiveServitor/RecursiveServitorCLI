@@ -23,11 +23,11 @@ cat > codex <<'SH'
 cat >/dev/null
 echo "$RECURSIVE_SERVITOR_CLI_RUN_ID" > root-id
 echo visible-output
-recursive-servitor monitor "$RECURSIVE_SERVITOR_CLI_RUN_ID" > detail
+recursive-servitor monitor --run-id "$RECURSIVE_SERVITOR_CLI_RUN_ID" > detail
 recursive-servitor schedule codex "first child"
 recursive-servitor schedule codex "second child"
 recursive-servitor schedule --name "New task" codex "renamed"
-recursive-servitor job true | recursive-servitor schedule codex --continue
+recursive-servitor job --command true | recursive-servitor schedule --continue --provider codex
 SH
 printf '#!/bin/sh\necho "42 tomorrow"\n' > atq
 chmod +x at atq codex

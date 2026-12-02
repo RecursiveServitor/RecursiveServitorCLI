@@ -21,7 +21,7 @@ export RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK=copilot TEST_FALLBACK_STATUS=0
 export RECURSIVE_SERVITOR_CLI_GENERATION=1 RECURSIVE_SERVITOR_CLI_COUNTDOWN=1
 export RECURSIVE_SERVITOR_CLI_CALLER_PROMPT="$tmp/original"
 echo original-task > original
-"$root/job" sh -c 'echo ran >> count; echo job-result; exit 7' | "$root/schedule" codex --continue >log
+"$root/job" --command sh --arg -c --arg 'echo ran >> count; echo job-result; exit 7' | "$root/schedule" codex --continue >log
 [[ $(wc -l < count) = 1 ]]
 for expected in original-task job-result 'Exit status: 7' 'codex, exit status: 17' primary-error 'Generation: 2' 'Countdown: 0'; do
   grep -Fq "$expected" received

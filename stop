@@ -6,8 +6,9 @@ use lib "$FindBin::Bin/lib";
 use Runs;
 use POSIX qw(SIGSTOP SIGKILL SIGCONT);
 use Errno qw(ESRCH);
-my $usage = "Usage: recursive-servitor stop RUN_ID\nStop this run and its descendants. Use a full ID or a unique prefix.\n";
+my $usage = "Usage: recursive-servitor stop --run-id ID\nStop this run and its descendants. Use a full ID or a unique prefix.\n";
 if (@ARGV == 1 && $ARGV[0] =~ /^(?:-h|--help)$/) { print $usage; exit }
+shift @ARGV if @ARGV == 2 && $ARGV[0] eq '--run-id';
 die $usage unless @ARGV == 1 && $ARGV[0] =~ /\A[0-9a-f-]+\z/;
 die "No recorded runs.\n" unless -e $Runs::db;
 require 'syscall.ph';

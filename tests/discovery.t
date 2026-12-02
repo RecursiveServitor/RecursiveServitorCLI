@@ -14,7 +14,7 @@ touch providers/disabled
 chmod +x at providers/my-agent providers/other
 echo '1..4'
 ./schedule my-agent task 1 1 > result
-grep -q 'schedule my-agent' result
+grep -q 'schedule --provider my-agent' result
 grep 'Available providers:' result | grep -qw other
 if grep -qw disabled result; then exit 1; fi
 echo 'ok 1 - executable adapters run and appear in prompts'
@@ -35,13 +35,13 @@ if [ "$RECURSIVE_SERVITOR_CLI_COUNTDOWN" = 1 ]; then
   rm original
   ./bin/recursive-servitor schedule --reuse
   cp input-1 inherited
-  ./bin/recursive-servitor schedule --reuse --file 'new notes' --file final 'Check the rollback next'
+  ./bin/recursive-servitor schedule --reuse --file 'new notes' --prompt 'Check the rollback next' --file final
 fi
 SH
 echo first > original
 echo second > 'new notes'
 echo third > final
-./schedule --file original my-agent 'parent task' 0 1
+./schedule --file original --countdown 1 --provider my-agent --generation 0 --prompt 'parent task'
 sed '/^\[RecursiveServitorCLI\]/,$d' input-1 | sed '/^$/d' > body
 printf '%s\n' 'parent task' '[File: original]' first 'Check the rollback next' '[File: new notes]' second '[File: final]' third > expected
 cmp expected body

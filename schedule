@@ -7,6 +7,8 @@ natural() {
   [ "$1" -gt 0 ] 2>/dev/null
 }
 
+declare -A options=()
+continuation=0
 reuse=0
 run_name=
 files=()
@@ -15,9 +17,9 @@ while :; do
   case ${1:-} in
     -h|--help)
       cat <<'HELP'
-Usage: recursive-servitor schedule [OPTIONS] PROVIDER PROMPT [GENERATION [COUNTDOWN]]
-       recursive-servitor schedule --reuse [--file PATH ...] [--name LABEL] [--at TIME] [HANDOFF_PROMPT]
-       recursive-servitor job COMMAND [ARG ...] | recursive-servitor schedule [OPTIONS] PROVIDER --continue
+Usage: recursive-servitor schedule [OPTIONS] --provider NAME --prompt TEXT [--generation N] [--countdown N|unbounded]
+       recursive-servitor schedule --reuse [--file PATH ...] [--name LABEL] [--at TIME] [--prompt TEXT]
+       recursive-servitor job --command CMD [--arg ARG ...] | recursive-servitor schedule [OPTIONS] --provider NAME --continue
 
 Queue a prompt for an installed provider. For unattended root runs, supply a
 starting generation (usually 0). Countdown defaults to unbounded. Set it to 0
@@ -28,10 +30,16 @@ for a leaf. Children inherit these settings and take only PROVIDER and PROMPT.
   --file PATH   Include a text file in the prompt. Repeat for additional files.
   --reuse       Continue with this executor's provider and saved input. Append an optional prompt, then any --file contents.
   --continue    From an executor, run the piped job and continue with its output.
-                Place this after PROVIDER. Use --file only with a prompt.
+                Use --file with a prompt or --reuse.
 HELP
       exit 0
       ;;
+    --provider|--prompt|--generation|--countdown)
+      [[ $# -ge 2 ]] || fail "Missing value for $1."
+      [[ ! -v options[$1] ]] || fail "Duplicate option: $1"
+      options[$1]=$2
+      ;;
+    --continue) continuation=1; shift; continue ;;
     --reuse) reuse=1; shift; continue ;;
     --name)
       [ -n "${2:-}" ] || fail 'Expected a nonempty run name after --name.'
@@ -66,28 +74,42 @@ require_provider() {
   done
   fail "Unknown provider '$1'. Available: ${providers[*]}"
 }
+if (( ${#options[@]} || continuation )); then
+  [[ $# == 0 ]] || fail 'Use either named or positional scheduling arguments.'
+elif (( reuse )); then
+  [[ $# -le 1 ]] || fail '--reuse takes at most one handoff prompt.'
+  options[--prompt]=${1:-}
+else
+  [[ $# -le 4 ]] || fail 'Too many arguments.'
+  options[--provider]=${1:-}
+  if [[ ${2:-} == --continue ]]; then continuation=1; else options[--prompt]=${2:-}; fi
+  if [[ $# -ge 3 ]]; then options[--generation]=$3; fi
+  if [[ $# -ge 4 ]]; then options[--countdown]=$4; fi
+fi
+task=${options[--prompt]:-}
 if (( reuse )); then
+  [[ ! -v options[--provider] && $continuation == 0 ]] || fail '--reuse inherits its provider and cannot be combined with --continue.'
   [[ $# -le 1 ]] || fail '--reuse takes at most one handoff prompt.'
   [[ -v RECURSIVE_SERVITOR_CLI_GENERATION && -r ${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT:-} && -n ${RECURSIVE_SERVITOR_CLI_WORKER:-} ]] || fail '--reuse requires a RecursiveServitorCLI executor.'
   provider=${RECURSIVE_SERVITOR_CLI_WORKER##*/}
 else
-  provider=${1:-}
+  provider=${options[--provider]:-}
 fi
 require_provider "$provider"
 job=()
-if [ "${2:-}" = --continue ]; then
+if (( continuation )); then
   [ -r "${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT:-}" ] && [[ -v RECURSIVE_SERVITOR_CLI_GENERATION ]] || fail 'Jobs must be submitted by a RecursiveServitorCLI executor.'
-  [ "$#" -eq 2 ] && [ "${#files[@]}" -eq 0 ] || fail 'Usage: recursive-servitor job command [arg ...] | recursive-servitor schedule [--name label] [--at "time"] PROVIDER --continue'
+  [[ ! -v options[--prompt] && ${#files[@]} == 0 ]] || fail 'Usage: recursive-servitor job --command CMD [--arg ARG ...] | recursive-servitor schedule [--name label] [--at "time"] --provider NAME --continue'
   while IFS= read -r -d '' arg; do
     job+=("$arg")
   done
   [ -z "$arg" ] || fail 'Incomplete job argument.'
   [ -n "${job[0]:-}" ] || fail 'Expected a job command on stdin.'
 elif (( ! reuse )); then
-  task=${2:?Supply a prompt}
+  [[ -n $task ]] || fail 'Supply a nonempty --prompt.'
 fi
 if [[ -v RECURSIVE_SERVITOR_CLI_GENERATION || -v RECURSIVE_SERVITOR_CLI_COUNTDOWN ]]; then
-  [ "$#" -le 2 ] || fail 'Child calls take only a provider and prompt.'
+  [[ ! -v options[--generation] && ! -v options[--countdown] ]] || fail 'Child calls take only a provider and prompt.'
   natural "${RECURSIVE_SERVITOR_CLI_GENERATION:-}" || fail 'Invalid parent generation.'
   generation=$((RECURSIVE_SERVITOR_CLI_GENERATION + 1))
   [ "$generation" -gt "$RECURSIVE_SERVITOR_CLI_GENERATION" ] || fail 'Generation overflow.'
@@ -99,12 +121,12 @@ if [[ -v RECURSIVE_SERVITOR_CLI_GENERATION || -v RECURSIVE_SERVITOR_CLI_COUNTDOW
   fi
 else
   [ "$#" -le 4 ] || fail 'Too many arguments.'
-  generation=${3:-}
+  generation=${options[--generation]-}
   if [ -z "$generation" ]; then
     printf 'Generation: ' >&2
     IFS= read -r generation
   fi
-  countdown=${4:-unbounded}
+  countdown=${options[--countdown]-unbounded}
   natural "$generation" || fail 'Expected a nonnegative generation.'
   [ "$countdown" = unbounded ] || natural "$countdown" || fail 'Expected a nonnegative countdown.'
 fi
@@ -124,7 +146,7 @@ export RECURSIVE_SERVITOR_CLI_FALLBACK=$fallback
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
-  printf -v delegation 'To delegate, run %q schedule %q "task" once per child. Available providers: %s. Omit --name to continue the current naming sequence. Pass --name "short description" before the provider to start a new sequence at #1. Set the start time with --at "now + 5 minutes" before the provider; the default is one minute from now. Add --file path before the provider to include a text file; repeat for more files. To continue this task, run %q schedule --reuse. Optionally pass a quoted handoff prompt. Put any --file path options before the prompt; their contents follow it. To schedule a job, run %q job command [arg ...] | %q schedule PROVIDER --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli" "$cli"
+  printf -v delegation 'To delegate, run %q schedule --provider %q --prompt "task" once per child. Available providers: %s. Omit --name to continue the current naming sequence. Pass --name "short description" to start a new sequence at #1. Set the start time with --at "now + 5 minutes"; the default is one minute from now. Add --file path to include a text file; repeat for more files. To continue this task, run %q schedule --reuse. Append an instruction with --prompt "handoff" and files with --file path. To schedule a job, run %q job command [arg ...] | %q schedule --provider NAME --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli" "$cli"
 fi
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT
@@ -139,8 +161,8 @@ else
   {
     if (( reuse )); then
       cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"
-      if [[ -n ${1:-} ]]; then
-        printf '\n\n%s' "$1"
+      if [[ -n $task ]]; then
+        printf '\n\n%s' "$task"
       fi
     else
       printf '%s' "$task"
@@ -153,7 +175,7 @@ else
 fi
 parent_run=${RECURSIVE_SERVITOR_CLI_RUN_ID:-}
 read -r RECURSIVE_SERVITOR_CLI_RUN_ID < /proc/sys/kernel/random/uuid
-printf '\n\n[RecursiveServitorCLI]\nGeneration: %s\nCountdown: %s\nInspect this run and its children: %q monitor %q\n%s\n' \
+printf '\n\n[RecursiveServitorCLI]\nGeneration: %s\nCountdown: %s\nInspect this run and its children: %q monitor --run-id %q\n%s\n' \
   "$generation" "$countdown" "$cli" "$RECURSIVE_SERVITOR_CLI_RUN_ID" "$delegation" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer"
 
 export RECURSIVE_SERVITOR_CLI_RUN_ID

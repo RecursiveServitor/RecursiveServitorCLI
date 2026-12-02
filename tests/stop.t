@@ -31,7 +31,7 @@ runner=$!
 trap 'kill "$runner" 2>/dev/null || true; rm -rf -- "$tmp"' EXIT
 for i in {1..100}; do [[ -s child ]] && break; sleep .01; done
 RECURSIVE_SERVITOR_CLI_RUN_ID=bbbb "$rec" provider codex '' 0 "$runner"
-recursive-servitor stop bbbb
+recursive-servitor stop --run-id bbbb
 wait "$runner" && exit 1
 [[ ! -e /proc/$(cat child)/stat ]] || grep -q ') Z ' "/proc/$(cat child)/stat"
 RECURSIVE_SERVITOR_CLI_RUN_ID=dddd "$rec" create cccc codex now 2 ''
