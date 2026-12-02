@@ -95,14 +95,18 @@ if [ "$RECURSIVE_SERVITOR_CLI_COUNTDOWN" = 1 ]; then
   recursive-servitor schedule --reuse
 fi
 SH
-recursive-servitor schedule --role 'roles/db reviewer.md' codex task 3 1
+recursive-servitor schedule --role 'roles/db reviewer.md' --provider codex --generation 3 --countdown 1
 [[ $(grep -Fxc 'Inspect the migration.' role-input-4) = 1 ]]
 recursive-servitor monitor --run-id "$(sqlite3 "$db" 'select id from runs where generation=4')" > role-detail
 grep -Fq 'db reviewer #2' role-detail
+grep -Fq '  role  roles/db reviewer.md' role-detail
 for order in before after; do
   args=(--role 'roles/db reviewer.md' --name "$order")
   if [[ $order == before ]]; then args=(--name "$order" --role 'roles/db reviewer.md'); fi
-  recursive-servitor schedule "${args[@]}" codex task 3 0
+  recursive-servitor schedule "${args[@]}" --provider codex --generation 3 --countdown 0 2>receipt
+  id=$(awk '/^recursive-servitor monitor/{print $NF}' receipt)
+  recursive-servitor monitor --run-id "$id" > role-detail
+  grep -Fq '  role  roles/db reviewer.md' role-detail
 done
 recursive-servitor monitor --all > tree
 for label in 'db reviewer' before after; do grep -Fq "$label #1" tree; done

@@ -12,18 +12,19 @@ continuation=0
 reuse=0
 run_name=
 role_name=
+role_path=
 files=()
 at_time='now + 1 minute'
 while :; do
   case ${1:-} in
     -h|--help)
       cat <<'HELP'
-Usage: recursive-servitor schedule [OPTIONS] --provider NAME --prompt TEXT [--generation N] [--countdown N|unbounded]
+Usage: recursive-servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --role PATH | both) [--generation N] [--countdown N|unbounded]
        recursive-servitor schedule --reuse [--file PATH ...] [--name LABEL] [--at TIME] [--prompt TEXT]
        recursive-servitor job --command CMD [--arg ARG ...] | recursive-servitor schedule [OPTIONS] --provider NAME --continue
 
   --provider NAME   Select an installed provider for a fresh task or piped job.
-  --prompt TEXT     Set the task, or append a handoff instruction with --reuse.
+  --prompt TEXT     Optional with --role. Set the task, or append a handoff instruction with --reuse.
   --generation N    Root's starting generation (0 or greater). If omitted, prompt for it.
   --countdown N|unbounded
                     Root's remaining depth (default: unbounded). Use 0 for a leaf.
@@ -59,6 +60,7 @@ HELP
       [ -f "${2:-}" ] || fail "Expected a regular text file after $1."
       if [[ $1 == --role ]]; then
         [[ -z $role_name ]] || fail 'Supply only one --role.'
+        role_path=$2
         filename=${2##*/}
         role_name=${filename%.*}
         role_name=${role_name:-$filename}
@@ -119,7 +121,7 @@ if (( continuation )); then
   [ -z "$arg" ] || fail 'Incomplete job argument.'
   [ -n "${job[0]:-}" ] || fail 'Expected a job command on stdin.'
 elif (( ! reuse )); then
-  [[ -n $task ]] || fail 'Supply a nonempty --prompt.'
+  [[ -n $task || -n $role_path ]] || fail 'Supply a nonempty --prompt or a --role file.'
 fi
 if [[ -v RECURSIVE_SERVITOR_CLI_GENERATION || -v RECURSIVE_SERVITOR_CLI_COUNTDOWN ]]; then
   [[ ! -v options[--generation] && ! -v options[--countdown] ]] || fail 'Child calls take only a provider and prompt.'
@@ -159,7 +161,7 @@ export RECURSIVE_SERVITOR_CLI_FALLBACK=$fallback
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
-  printf -v delegation 'To delegate, run %q schedule --provider %q --prompt "task" once per child. Available providers: %s. For a new role, pass --role path/to/reviewer.md with a fresh prompt. It includes the instructions and defaults the name to reviewer. For the same role, use --reuse without repeating --role. Omit --name to continue the current naming sequence. Pass --name "short description" to start a new sequence at #1. Set the start time with --at "now + 5 minutes"; the default is one minute from now. Add --file path to include a text file; repeat for more files. To continue this task, run %q schedule --reuse. Append an instruction with --prompt "handoff" and files with --file path. To schedule a job, run %q job command [arg ...] | %q schedule --provider NAME --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli" "$cli"
+  printf -v delegation 'To delegate, run %q schedule --provider %q --prompt "task" once per child. Available providers: %s. For a new role, pass --role path/to/reviewer.md with an optional task prompt. It includes the instructions and defaults the name to reviewer. For the same role, use --reuse without repeating --role. Omit --name to continue the current naming sequence. Pass --name "short description" to start a new sequence at #1. Set the start time with --at "now + 5 minutes"; the default is one minute from now. Add --file path to include a text file; repeat for more files. To continue this task, run %q schedule --reuse. Append an instruction with --prompt "handoff" and files with --file path. To schedule a job, run %q job command [arg ...] | %q schedule --provider NAME --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli" "$cli"
 fi
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT
@@ -276,7 +278,7 @@ while :; do
 done
 JOB
 } > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission"
-"$RECURSIVE_SERVITOR_CLI_RECORDER" create "$parent_run" "$provider" "$at_time" "$generation" "$run_name"
+"$RECURSIVE_SERVITOR_CLI_RECORDER" create "$parent_run" "$provider" "$at_time" "$generation" "$run_name" "$role_path" "$((reuse || continuation))"
 receipt_file=$RECURSIVE_SERVITOR_CLI_RUN_DIR/receipt
 if LC_MESSAGES=C at -- "$at_time" < "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission" 2>"$receipt_file"; then
   receipt=$(cat -- "$receipt_file")

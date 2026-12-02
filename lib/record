@@ -12,6 +12,7 @@ quote() {
 }
 id=$(quote "$RECURSIVE_SERVITOR_CLI_RUN_ID")
 name_event=
+role_event=
 receipt_check=
 guard_id=$id
 action=$1
@@ -32,6 +33,12 @@ case $action in
     provider=$(quote "$2")
     when=$(quote "$3")
     generation=$(quote "$4")
+    if [[ -n ${6:-} ]]; then
+      role_event="INSERT INTO events VALUES($id,unixepoch(),'role',$(quote "$6"));"
+    elif [[ ${7:-0} == 1 ]]; then
+      role_event="INSERT INTO events SELECT $id,unixepoch(),'role',detail
+        FROM events WHERE run=$parent AND state='role';"
+    fi
     if [[ -n ${5:-} ]]; then
       name_event="INSERT INTO events VALUES($id,unixepoch(),'name',$(quote "$5"));"
     else
@@ -96,6 +103,7 @@ INSERT INTO stop_guard SELECT 0 FROM stopped WHERE run=$guard_id;
 $sql
 INSERT INTO events SELECT id,updated,state,detail FROM runs WHERE id=$id AND changes()>0;
 $name_event
+$role_event
 ${receipt_check}
 COMMIT;
 SQL
