@@ -58,13 +58,26 @@ sub describe {
         $r->{generation},$state,safe($r->{detail}),time-$r->{updated};
 }
 my $select_run = "SELECT runs.*, (SELECT detail || ' #' || coalesce((SELECT detail FROM events WHERE run=runs.id AND state='name_counter'),1) FROM events WHERE run=runs.id AND state='name' LIMIT 1) AS name FROM runs";
+my $watch_format = "%-8s  %-12s  %4s  %7s  %s\n";
+sub watch_row {
+    my ($r,$queue,$indent) = @_;
+    my $state = $r->{observed_state} // observed_state($r,$queue);
+    my %labels = (provider => 'running', provider_error => 'retry/error',
+        'runner gone, outcome unknown' => 'runner gone', 'left queue, outcome unknown' => 'left queue');
+    my $seconds = time - $r->{updated};
+    my $age = $seconds < 60 ? $seconds.'s' : $seconds < 3600 ? int($seconds/60).'m' : int($seconds/3600).'h';
+    my $name = safe($r->{name} // '(unnamed)');
+    $name .= ' [' . safe($r->{detail}) . ']' if $state eq 'provider';
+    printf $watch_format, substr($r->{id},0,8), $labels{$state} // $state,
+        $r->{generation}, $age, $indent.$name;
+}
 sub snapshot {
     unless (-e $Runs::db) { print "No recorded runs.\n"; return }
     my $where = project_filter();
     my $rows = Runs::query(1, defined($prefix)
         ? "$select_run WHERE $where AND id LIKE '$prefix%' LIMIT 2"
         : "$select_run WHERE $where AND (state IN ('submitting','queued','starting','job','provider','provider_error','stopping','failed','rejected')"
-          . ($all ? " OR id=root" : "") . ") ORDER BY root,branch,generation,id");
+          . ($all ? " OR id=root" : "") . ") ORDER BY project,root,branch,generation,id");
     my $queue;
     if (grep { $_->{state} eq 'queued' && $_->{at_id} } @$rows) {
         if (open my $q, '-|','atq') {
@@ -99,15 +112,31 @@ sub snapshot {
     }
     @$rows = grep { $_->{observed_state} eq $_->{state} } @$rows unless $all;
     unless (@$rows) { print "No active runs or failures in this project. Use --all for history.\n"; return }
-    my ($root,%shown);
+    my ($root,$section,%shown);
     for my $r (@$rows) {
         if (!$root || $root ne $r->{root}) {
             $root=$r->{root}; %shown=();
             my $head=$r->{id} eq $root ? $r : Runs::query(1,"$select_run WHERE id='$root'")->[0];
-            print describe($head,$queue),"\n";
+            if ($watch) {
+                if (!defined($section) || $section ne $r->{project}) {
+                    print "\n" if defined $section;
+                    $section = $r->{project};
+                    print safe($section),"\n";
+                    printf $watch_format, qw(ID STATE GEN UPDATED RUN);
+                } else {
+                    print "\n";
+                }
+                watch_row($head,$queue,'');
+            } else {
+                print describe($head,$queue),"\n";
+            }
         }
         next if $r->{id} eq $root;
         my @path=grep { length } split '/', $r->{branch};
+        if ($watch) {
+            watch_row($r,$queue,'  ' x (1 + @path/2));
+            next;
+        }
         my $indent='  ';
         for (my $i=0;$i<@path;$i+=2) {
             print $indent,"fork ",substr($path[$i],0,8)," -> ",substr($path[$i+1],0,8),"\n" unless $shown{$path[$i+1]}++;

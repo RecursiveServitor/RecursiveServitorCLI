@@ -73,6 +73,10 @@ watch_view() {
   (cd "$1" && timeout 1 recursive-servitor monitor --watch) > view || [[ $? = 124 ]]
 }
 watch_view main
+grep -Fxq "$tmp/main" view
+grep -Fxq "$tmp/linked 'tree" view
+grep -Eq '^ID +STATE +GEN +UPDATED +RUN$' view
+grep -Eq '^[0-9a-f]{8} +queued +2 +[0-9]+s +main #1$' view
 grep -Fq "linked 'tree #1" view
 grep -Fq 'main #1' view
 ! grep -Fq 'unrelated #1' view || exit 1
