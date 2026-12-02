@@ -14,7 +14,19 @@ GetOptions('watch'=>\$watch,'all'=>\$all,'help'=>\$help) or die $usage;
 if ($help) { print $usage; exit }
 my ($prefix) = @ARGV;
 die $usage if @ARGV > 1 || defined($prefix) && $prefix !~ /^[0-9a-f-]+$/;
-my $project = Runs::quote_sql(Runs::project());
+my $project = Runs::project();
+sub project_filter {
+    my $local = 'project=' . Runs::quote_sql($project);
+    return $local unless $watch && -e "$project/.git";
+    open my $git, '-|', 'git', '-C', $project, 'worktree', 'list', '--porcelain', '-z'
+        or return $local;
+    local $/;
+    my $list = <$git> // '';
+    close $git or return $local;
+    my @paths = $list =~ /(?:\A|\0\0)worktree ([^\0]+)\0/g;
+    return $local unless @paths && $paths[0] eq $project;
+    return 'project IN (' . join(',', map { Runs::quote_sql($_) } @paths) . ')';
+}
 sub safe {
     my $s = shift // '';
     $s =~ s/[\x00-\x1f\x7f-\x9f]/ /g;
@@ -36,7 +48,7 @@ sub describe {
 my $select_run = "SELECT runs.*, (SELECT detail || ' #' || coalesce((SELECT detail FROM events WHERE run=runs.id AND state='name_counter'),1) FROM events WHERE run=runs.id AND state='name' LIMIT 1) AS name FROM runs";
 sub snapshot {
     unless (-e $Runs::db) { print "No recorded runs.\n"; return }
-    my $where = "project=$project";
+    my $where = project_filter();
     my $rows = Runs::query(1, defined($prefix)
         ? "$select_run WHERE $where AND id LIKE '$prefix%' LIMIT 2"
         : "$select_run WHERE $where AND (state IN ('submitting','queued','starting','job','provider','provider_error','failed','rejected')"

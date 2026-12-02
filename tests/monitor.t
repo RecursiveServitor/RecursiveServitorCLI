@@ -8,7 +8,7 @@ export PATH="$tmp:$root/bin:$PATH" XDG_STATE_HOME="$tmp/state" TEST_DIR="$tmp"
 unset RECURSIVE_SERVITOR_CLI_RUN_ID RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN
 unset RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK
 db=$XDG_STATE_HOME/recursiveservitorcli/runs.sqlite3
-echo '1..4'
+echo '1..5'
 recursive-servitor monitor | grep -q 'No recorded runs'
 [[ ! -e $db ]]
 echo 'ok 1 - first read creates no database'
@@ -52,3 +52,21 @@ grep -q 'left queue, outcome unknown' tree
 mkdir unrelated
 (cd unrelated && recursive-servitor monitor) | grep -q 'No active runs'
 echo 'ok 4 - missing queue entries and project isolation'
+
+git init -q main
+git -C main -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m base
+git -C main worktree add -q --detach "../linked 'tree"
+for dir in main "linked 'tree" unrelated; do
+  (cd "$dir" && recursive-servitor schedule --name "$dir" codex task 2 0 >/dev/null 2>&1)
+done
+watch_view() {
+  (cd "$1" && timeout 1 recursive-servitor monitor --watch) > view || [[ $? = 124 ]]
+}
+watch_view main
+grep -Fq "linked 'tree #1" view
+grep -Fq 'main #1' view
+! grep -Fq 'unrelated #1' view || exit 1
+watch_view "linked 'tree"
+grep -Fq "linked 'tree #1" view
+! grep -Fq 'main #1' view || exit 1
+echo 'ok 5 - main checkout watches linked worktrees and excludes unrelated projects'

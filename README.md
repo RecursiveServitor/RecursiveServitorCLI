@@ -53,7 +53,7 @@ The optional `recursive-servitor monitor` command also requires Perl with its st
 
 Run `recursive-servitor monitor` in the same Git worktree (or the same submission directory outside Git). It groups queued and running invocations and unresolved outcomes under their root. Completed intermediate generations stay collapsed. Siblings have separate run IDs. Children inherit the root's project even if they change directories.
 
-- `recursive-servitor monitor --watch` refreshes every two seconds.
+- `recursive-servitor monitor --watch` refreshes every two seconds. From the main checkout it includes all registered worktrees of that repository. From a linked worktree it shows only chains rooted there. Add `--all` to include history.
 - `recursive-servitor monitor --all` includes completed roots.
 - `recursive-servitor monitor RUN_ID` shows an invocation's timeline, its parent and root, the last 8 KiB of available live output, and any recovery path. IDs accept a unique prefix. Combine with `--watch` to follow it.
 
