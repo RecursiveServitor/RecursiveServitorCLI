@@ -12,7 +12,7 @@ printf '#!/bin/sh\ncat\n' > providers/my-agent
 printf '#!/bin/sh\nexit 3\n' > providers/other
 touch providers/disabled
 chmod +x at providers/my-agent providers/other
-echo '1..3'
+echo '1..4'
 ./schedule my-agent task 1 1 > result
 grep -q 'schedule my-agent' result
 grep 'Available providers:' result | grep -qw other
@@ -26,3 +26,24 @@ for invalid in ../schedule disabled missing; do
   if RECURSIVE_SERVITOR_CLI_MY__AGENT_FALLBACK="$invalid" ./schedule my-agent task 1 0 2>/dev/null; then exit 1; fi
 done
 echo 'ok 3 - invalid primary and fallback rejected'
+
+cat > providers/my-agent <<'SH'
+#!/bin/sh
+set -eu
+cat > "input-$RECURSIVE_SERVITOR_CLI_GENERATION"
+if [ "$RECURSIVE_SERVITOR_CLI_COUNTDOWN" = 1 ]; then
+  rm original
+  ./bin/recursive-servitor schedule --reuse --file 'new notes' --file final
+fi
+SH
+echo first > original
+echo second > 'new notes'
+echo third > final
+./schedule --file original my-agent 'parent task' 0 1
+sed '/^\[RecursiveServitorCLI\]/,$d' input-1 | sed '/^$/d' > body
+printf '%s\n' 'parent task' '[File: original]' first '[File: new notes]' second '[File: final]' third > expected
+cmp expected body
+[[ $(grep -Fxc '[RecursiveServitorCLI]' input-1) = 1 ]]
+grep -Fxq 'Countdown: 0' input-1
+grep -Fq 'schedule --reuse' input-0
+echo 'ok 4 - reuse inherits the parent snapshot and appends files in order'
