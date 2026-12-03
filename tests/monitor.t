@@ -8,7 +8,7 @@ export PATH="$tmp:$root/bin:$PATH" XDG_STATE_HOME="$tmp/state" TEST_DIR="$tmp"
 unset RECURSIVE_SERVITOR_CLI_RUN_ID RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN
 unset RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK
 db=$XDG_STATE_HOME/recursiveservitorcli/runs.sqlite3
-echo '1..6'
+echo '1..7'
 recursive-servitor monitor | grep -q 'No recorded runs'
 [[ ! -e $db ]]
 echo 'ok 1 - first read creates no database'
@@ -116,3 +116,13 @@ done
 recursive-servitor monitor --all > tree
 for label in 'db reviewer' before after; do grep -Fq "$label #1" tree; done
 echo 'ok 6 - role file supplies prompt and default label, reuse inherits, explicit name wins'
+
+for state in failed rejected; do
+  sqlite3 "$db" "UPDATE runs SET state='$state', updated=unixepoch() WHERE id='$linked_id'"
+  (cd "linked 'tree" && recursive-servitor monitor) | grep -q "$state"
+  sqlite3 "$db" "UPDATE runs SET updated=unixepoch()-300 WHERE id='$linked_id'"
+  (cd "linked 'tree" && recursive-servitor monitor) | grep -q 'No active runs'
+  (cd "linked 'tree" && recursive-servitor monitor --all) | grep -q "$state"
+  recursive-servitor monitor --run-id "$linked_id" | grep "$state" >/dev/null
+done
+echo 'ok 7 - failed and rejected runs age out of the overview and remain in history'

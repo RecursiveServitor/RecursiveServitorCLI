@@ -13,9 +13,9 @@ my $usage = "Usage: recursive-servitor monitor [--watch] [--all] [--run-id ID]\n
 GetOptions('run-id=s'=>\$prefix,'watch'=>\$watch,'all'=>\$all,'help|h'=>\$help) or die $usage;
 if ($help) {
     print $usage, <<'HELP';
-Show active runs and failures. Supply a run ID or unique prefix for its timeline.
+Show active runs and failures from the last five minutes. Supply a run ID or unique prefix for its timeline.
   --watch  Refresh every two seconds. In the main checkout, include linked worktrees.
-  --all    Include historical roots in the overview.
+  --all    Include historical roots and older failures in the overview.
 HELP
     exit;
 }
@@ -101,7 +101,8 @@ sub snapshot {
     my $where = $exact ? '1' : project_filter();
     my $rows = Runs::query(1, defined($prefix)
         ? "$select_run WHERE $where AND id LIKE '$prefix%' LIMIT 2"
-        : "$select_run WHERE $where AND (state IN ('submitting','queued','starting','job','provider','provider_error','stopping','failed','rejected')"
+        : "$select_run WHERE $where AND (state IN ('submitting','queued','starting','job','provider','provider_error','stopping')"
+          . " OR (state IN ('failed','rejected')" . ($all ? "" : " AND updated > unixepoch() - 300") . ")"
           . ($all ? " OR id=root" : "") . ") ORDER BY project,root,branch,generation,id");
     my $queue;
     if (grep { $_->{state} eq 'queued' && $_->{at_id} } @$rows) {
@@ -136,7 +137,7 @@ sub snapshot {
         $r->{observed_state} = observed_state($r,$queue);
     }
     @$rows = grep { $_->{observed_state} eq $_->{state} } @$rows unless $all;
-    unless (@$rows) { print "No active runs or failures in this project. Use --all for history.\n"; return }
+    unless (@$rows) { print "No active runs or recent failures in this project. Use --all for history.\n"; return }
     if ($watch) {
         my %chains;
         push @{$chains{$_->{project}}{$_->{root}}}, $_ for @$rows;
