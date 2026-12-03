@@ -20,15 +20,16 @@ while :; do
     -h|--help)
       cat <<'HELP'
 Usage: recursive-servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --role PATH | both) [--generation N] [--countdown N|unbounded]
-       recursive-servitor schedule --reuse [--file PATH ...] [--name LABEL] [--at TIME] [--prompt TEXT]
+       recursive-servitor schedule --reuse [--file PATH ...] [--name LABEL] [--at TIME] [--prompt TEXT] [--countdown N|unbounded]
        recursive-servitor job --command CMD [--arg ARG ...] | recursive-servitor schedule [OPTIONS] --provider NAME --continue
 
   --provider NAME   Select an installed provider for a fresh task or piped job.
   --prompt TEXT     Optional with --role. Set the task, or append a handoff instruction with --reuse.
   --generation N    Root's starting generation (0 or greater). If omitted, prompt for it.
   --countdown N|unbounded
-                    Root's remaining depth (default: unbounded). Use 0 for a leaf.
-                    Children advance generation and decrement a finite countdown.
+                    Remaining descendant depth. Use 0 for a leaf.
+                    Root defaults to unbounded. Children default to parent minus 1
+                    (or unbounded), and may explicitly reduce that depth.
   --name LABEL      Start a naming sequence at #1. Overrides the default from --role.
   --role PATH       Load role instructions at execution. Default name is the filename without its last extension.
   --file PATH       Load a text file at execution. Repeat to append files in order.
@@ -127,7 +128,7 @@ elif (( ! reuse )); then
   [[ -n $task || -n $role_path ]] || fail 'Supply a nonempty --prompt or a --role file.'
 fi
 if [[ -v RECURSIVE_SERVITOR_CLI_GENERATION || -v RECURSIVE_SERVITOR_CLI_COUNTDOWN ]]; then
-  [[ ! -v options[--generation] && ! -v options[--countdown] ]] || fail 'Child calls take only a provider and prompt.'
+  [[ ! -v options[--generation] ]] || fail 'Child generation is inherited and cannot be specified.'
   natural "${RECURSIVE_SERVITOR_CLI_GENERATION:-}" || fail 'Invalid parent generation.'
   generation=$((RECURSIVE_SERVITOR_CLI_GENERATION + 1))
   [ "$generation" -gt "$RECURSIVE_SERVITOR_CLI_GENERATION" ] || fail 'Generation overflow.'
@@ -136,6 +137,14 @@ if [[ -v RECURSIVE_SERVITOR_CLI_GENERATION || -v RECURSIVE_SERVITOR_CLI_COUNTDOW
     natural "$countdown" || fail 'Invalid parent countdown.'
     [ "$countdown" -gt 0 ] || fail 'Countdown reached zero.'
     countdown=$((countdown - 1))
+  fi
+  if [[ -v options[--countdown] ]]; then
+    requested=${options[--countdown]}
+    [ "$requested" = unbounded ] || natural "$requested" || fail 'Expected a nonnegative countdown.'
+    if [ "$countdown" != unbounded ]; then
+      [ "$requested" != unbounded ] && [ "$requested" -le "$countdown" ] || fail 'Child countdown must be strictly less than the parent countdown.'
+    fi
+    countdown=$requested
   fi
 else
   [ "$#" -le 4 ] || fail 'Too many arguments.'
@@ -164,7 +173,7 @@ export RECURSIVE_SERVITOR_CLI_FALLBACK=$fallback
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
-  printf -v delegation 'To delegate, run %q schedule --provider %q --prompt "task" once per child. Available providers: %s. For a new role, pass --role path/to/reviewer.md with an optional task prompt. It includes the instructions and defaults the name to reviewer. For the same role, use --reuse without repeating --role. Omit --name to continue the current naming sequence. Pass --name "short description" to start a new sequence at #1. Set the start time with --at "now + 5 minutes"; the default is one minute from now. Add --file path to include a text file; repeat for more files. To continue this task, run %q schedule --reuse. Append an instruction with --prompt "handoff" and files with --file path. To schedule a job, run %q job command [arg ...] | %q schedule --provider NAME --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli" "$cli"
+  printf -v delegation 'To delegate, run %q schedule --provider %q --prompt "task" once per child. Add --countdown N to bound a child chain: N must be nonnegative and strictly less than your own countdown if finite. Omit it to inherit the default (parent minus one, or unbounded). Available providers: %s. For a new role, pass --role path/to/reviewer.md with an optional task prompt. It includes the instructions and defaults the name to reviewer. For the same role, use --reuse without repeating --role. Omit --name to continue the current naming sequence. Pass --name "short description" to start a new sequence at #1. Set the start time with --at "now + 5 minutes"; the default is one minute from now. Add --file path to include a text file; repeat for more files. To continue this task, run %q schedule --reuse. Append an instruction with --prompt "handoff" and files with --file path. To schedule a job, run %q job command [arg ...] | %q schedule --provider NAME --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli" "$cli"
 fi
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT

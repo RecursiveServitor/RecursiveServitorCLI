@@ -48,7 +48,7 @@ Inside an executor, `recursive-servitor schedule --reuse` queues the same provid
 
 Set the start time for an individual submission with `--at`. It accepts a quoted Linux `at` expression such as `"now + 5 minutes"` or `"09:30 tomorrow"`. The default is `"now + 1 minute"`.
 
-Each executor can schedule multiple children with `recursive-servitor schedule --provider copilot --prompt "Review the changes"`. Children inherit the next generation and the remaining countdown. At zero the executor runs as a leaf.
+Each executor can schedule multiple children with `recursive-servitor schedule --provider copilot --prompt "Review the changes"`. Children inherit the next generation. By default a child of an unbounded parent is unbounded, and a child of a finite parent has its countdown reduced by one. Use `--countdown N` to explicitly bound a child: any nonnegative integer for an unbounded parent, or a nonnegative integer strictly less than a finite parent's countdown. This also applies to `--reuse` and `--continue`. A finite parent cannot create an unbounded child. At zero the executor runs as a leaf and cannot schedule any children. Countdown limits depth, not the number of siblings.
 
 ## Jobs and continuations
 
