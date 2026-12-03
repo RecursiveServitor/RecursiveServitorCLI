@@ -18,6 +18,7 @@ die "Ambiguous run prefix: $ARGV[0]\n" if @$matches > 1;
 my $root = Runs::quote_sql($matches->[0]{id});
 my $rows = Runs::query(0,"BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS stopped(run TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS run_resources(run TEXT PRIMARY KEY,submitter INTEGER,identity TEXT,workdir TEXT,stamp TEXT);
     CREATE TEMP TABLE branch AS WITH RECURSIVE tree(id) AS (
         SELECT id FROM runs WHERE id=$root UNION ALL
         SELECT runs.id FROM runs JOIN tree ON runs.parent=tree.id
@@ -28,7 +29,7 @@ my $rows = Runs::query(0,"BEGIN IMMEDIATE;
     UPDATE runs SET state='stopping',detail=CASE state WHEN 'submitting' THEN 'awaiting submission receipt' WHEN 'queued' THEN 'removing queue entry' ELSE 'terminating runner' END,updated=unixepoch()
         WHERE id IN (SELECT id FROM branch) AND state IN ('submitting','queued','starting','provider','provider_error','job');
     COMMIT;
-    SELECT runs.id,runs.state,runs.detail,runs.pid,runs.identity,runs.at_id FROM runs JOIN branch USING(id) WHERE runs.state IN (\x27stopping\x27,\x27stopped\x27)");
+    SELECT runs.id,runs.state,runs.detail,runs.pid,runs.identity,runs.at_id,x.submitter,x.identity AS submitter_identity,x.workdir,x.stamp FROM runs JOIN branch USING(id) LEFT JOIN run_resources x ON x.run=runs.id WHERE runs.state IN (\x27stopping\x27,\x27stopped\x27) ORDER BY runs.detail=\x27awaiting submission receipt\x27");
 my $errors = 0;
 sub problem { warn @_; $errors++ }
 # Pin each PID before checking identity. Freeze parents before enumerating
@@ -77,16 +78,48 @@ sub terminate_tree {
     }
     POSIX::close($fd);
 }
+sub owned_job {
+    my ($id,$at) = @_;
+    open my $script, '-|', 'at', '-c', $at or return;
+    my $owned = grep { /^RECURSIVE_SERVITOR_CLI_RUN_ID=\Q$id\E;\s*export RECURSIVE_SERVITOR_CLI_RUN_ID\s*$/ } <$script>;
+    return unless close($script);
+    return $owned ? 1 : 0;
+}
+sub reconcile_submission {
+    my ($r) = @_;
+    open my $queue, '-|', 'atq' or return problem("Cannot inspect queue for $r->{id}\n");
+    my @jobs;
+    while (<$queue>) { push @jobs,$1 if /^\s*(\d+)\s/ }
+    close $queue or return problem("Cannot list queue for $r->{id}\n");
+    for my $at (@jobs) {
+        my $owned = owned_job($r->{id},$at);
+        next if defined($owned) && !$owned;
+        # Recheck unreadable entries: they may have started since atq ran.
+        remove_queued({%$r,at_id=>$at});
+    }
+}
+sub clean_directory {
+    my ($r) = @_;
+    my $dir = $r->{workdir};
+    return unless defined $dir;
+    my @st = lstat($dir);
+    return if !@st && $!{ENOENT};
+    unless (@st && -d _ && $st[4] == $< && "$st[0]:$st[1]" eq $r->{stamp}
+            && $dir =~ m{/recursiveservitorcli\.[[:alnum:]]+\z}) {
+        problem("Cannot verify run directory for $r->{id}\n"); return;
+    }
+    for my $name (qw(prompt footer job input output)) {
+        unlink "$dir/$name" or $!{ENOENT} or problem("Cannot remove $dir/$name: $!\n");
+    }
+    rmdir $dir or $!{ENOENT} or problem("Cannot remove $dir: $!\n");
+}
 sub remove_queued {
     my ($r) = @_;
     my $at = $r->{at_id};
     unless (defined $at && $at =~ /\A\d+\z/) {
         problem("Missing queue number for $r->{id}\n"); return;
     }
-    if (open my $script, '-|', 'at', '-c', $at) {
-        my $owned = grep { /^RECURSIVE_SERVITOR_CLI_RUN_ID=\Q$r->{id}\E;\s*export RECURSIVE_SERVITOR_CLI_RUN_ID\s*$/ } <$script>;
-        if (close($script) && $owned && system('atrm',$at) == 0) { return }
-    }
+    return if owned_job($r->{id},$at) && system('atrm',$at) == 0;
     # The job may already have left the queue or another stop may have removed it.
     if (open my $queue, '-|', 'atq') {
         my $present = grep { /^\s*\Q$at\E\s/ } <$queue>;
@@ -95,11 +128,13 @@ sub remove_queued {
     problem("Could not verify removal of at job $at for $r->{id}\n");
 }
 for my $r (@$rows) {
-    if ($r->{detail} eq 'awaiting submission receipt') {
+    my $before = $errors;
+    if ($r->{detail} eq 'awaiting submission receipt' && $r->{submitter_identity}
+            && Runs::identity($r->{submitter}) eq $r->{submitter_identity}) {
         print "Waiting for submission receipt for $r->{id}\n";
         next;
     }
-    my $before = $errors;
+    reconcile_submission($r) if $r->{detail} eq 'awaiting submission receipt';
     if ($r->{pid} && $r->{identity}) {
         # Defer ordinary interruption until there are no frozen frames on the stack.
         my $signal;
@@ -112,6 +147,7 @@ for my $r (@$rows) {
         problem("Cannot verify runner identity for $r->{id}\n");
     }
     remove_queued($r) if $r->{detail} eq 'removing queue entry';
+    clean_directory($r) if $before == $errors && $r->{state} eq 'stopping';
     next if $before != $errors || $r->{state} eq 'stopped';
     my $id = Runs::quote_sql($r->{id});
     Runs::query(0,"BEGIN IMMEDIATE;

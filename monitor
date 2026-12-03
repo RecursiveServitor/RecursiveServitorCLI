@@ -25,7 +25,7 @@ die $usage if @ARGV > 1 || defined($prefix) && $prefix !~ /^[0-9a-f-]+$/;
 my $project = Runs::project();
 sub project_filter {
     my $local = 'project=' . Runs::quote_sql($project);
-    return $local unless $watch && -e "$project/.git";
+    return $local unless ($watch || defined $prefix) && -e "$project/.git";
     open my $git, '-|', 'git', '-C', $project, 'worktree', 'list', '--porcelain', '-z'
         or return $local;
     local $/;
@@ -72,9 +72,33 @@ sub watch_row {
     printf $watch_format, substr($r->{id},0,8), $labels{$state} // $state,
         $r->{generation}, $age, $indent.$name;
 }
+sub watch_chain {
+    my ($root,$rows,$queue) = @_;
+    my %visible = map { $_->{id} => $_ } @$rows;
+    $visible{$root} //= Runs::query(1,"$select_run WHERE id='$root'")->[0];
+    my %parent;
+    if (grep { $_->{parent} && !$visible{$_->{parent}} } @$rows) {
+        my $links = Runs::query(1,"SELECT id,parent FROM runs WHERE root='$root'");
+        %parent = map { $_->{id} => $_->{parent} } @$links;
+    }
+    my %children;
+    for my $r (@$rows) {
+        next if $r->{id} eq $root;
+        my $p = $r->{parent};
+        $p = $parent{$p} while defined $p && !$visible{$p};
+        push @{$children{$p // $root}}, $r;
+    }
+    my @stack = ([$visible{$root},0]);
+    while (@stack) {
+        my ($r,$depth) = @{pop @stack};
+        watch_row($r,$queue,'  ' x $depth);
+        push @stack, map { [$_,$depth+1] } reverse @{$children{$r->{id}} // []};
+    }
+}
 sub snapshot {
     unless (-e $Runs::db) { print "No recorded runs.\n"; return }
-    my $where = project_filter();
+    my $exact = defined($prefix) && $prefix =~ /\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/;
+    my $where = $exact ? '1' : project_filter();
     my $rows = Runs::query(1, defined($prefix)
         ? "$select_run WHERE $where AND id LIKE '$prefix%' LIMIT 2"
         : "$select_run WHERE $where AND (state IN ('submitting','queued','starting','job','provider','provider_error','stopping','failed','rejected')"
@@ -113,31 +137,33 @@ sub snapshot {
     }
     @$rows = grep { $_->{observed_state} eq $_->{state} } @$rows unless $all;
     unless (@$rows) { print "No active runs or failures in this project. Use --all for history.\n"; return }
-    my ($root,$section,%shown);
+    if ($watch) {
+        my %chains;
+        push @{$chains{$_->{project}}{$_->{root}}}, $_ for @$rows;
+        my $first = 1;
+        for my $section (sort keys %chains) {
+            print "\n" unless $first;
+            print safe($section),"\n";
+            printf $watch_format, qw(ID STATE GEN UPDATED RUN);
+            my $first_root = 1;
+            for my $root (sort keys %{$chains{$section}}) {
+                print "\n" unless $first_root;
+                watch_chain($root,$chains{$section}{$root},$queue);
+                $first_root = 0;
+            }
+            $first = 0;
+        }
+        return;
+    }
+    my ($root,%shown);
     for my $r (@$rows) {
         if (!$root || $root ne $r->{root}) {
             $root=$r->{root}; %shown=();
             my $head=$r->{id} eq $root ? $r : Runs::query(1,"$select_run WHERE id='$root'")->[0];
-            if ($watch) {
-                if (!defined($section) || $section ne $r->{project}) {
-                    print "\n" if defined $section;
-                    $section = $r->{project};
-                    print safe($section),"\n";
-                    printf $watch_format, qw(ID STATE GEN UPDATED RUN);
-                } else {
-                    print "\n";
-                }
-                watch_row($head,$queue,'');
-            } else {
-                print describe($head,$queue),"\n";
-            }
+            print describe($head,$queue),"\n";
         }
         next if $r->{id} eq $root;
         my @path=grep { length } split '/', $r->{branch};
-        if ($watch) {
-            watch_row($r,$queue,'  ' x (1 + @path/2));
-            next;
-        }
         my $indent='  ';
         for (my $i=0;$i<@path;$i+=2) {
             print $indent,"fork ",substr($path[$i],0,8)," -> ",substr($path[$i+1],0,8),"\n" unless $shown{$path[$i+1]}++;

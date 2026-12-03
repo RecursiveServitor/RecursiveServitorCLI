@@ -7,7 +7,7 @@ cd "$tmp"
 export XDG_STATE_HOME="$tmp/state" PATH="$tmp:$root/bin:$PATH"
 rec=$root/lib/record
 unset RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN
-echo '1..5'
+echo '1..6'
 printf '#!/bin/sh\ncat > queued\necho "job 42 at tomorrow" >&2\n' > at
 chmod +x at
 recursive-servitor schedule codex task 0 1 2>receipt
@@ -82,8 +82,37 @@ recursive-servitor schedule codex task 0 0 >backoff-log 2>&1 &
 submission=$!
 for i in {1..300}; do [[ -s backing-off ]] && break; /bin/sleep .01; done
 id=$(cat backing-off)
+workdir=$(sqlite3 "$db" "SELECT workdir FROM run_resources WHERE run='$id'")
+[[ -f $workdir/input ]]
 recursive-servitor stop --run-id "$id"
 wait "$submission" && exit 1
+[[ ! -e $workdir ]]
 [[ $(cat attempts) = attempt ]]
 [[ $(sqlite3 "$db" "SELECT state FROM runs WHERE id='$id'") = stopped ]]
 echo 'ok 5 - stop terminates a runner during retry backoff'
+
+# A parent runner is stopped while its scheduler is waiting inside at.
+unset RECURSIVE_SERVITOR_CLI_RUN_ID
+export RECURSIVE_SERVITOR_CLI_RUN_ID=abcd
+"$rec" create '' codex now 0 ''
+cat > at <<'SH'
+#!/bin/sh
+if [ "$1" = -c ]; then
+  printf 'RECURSIVE_SERVITOR_CLI_RUN_ID=%s; export RECURSIVE_SERVITOR_CLI_RUN_ID\n' "$(cat child-id)"
+  exit
+fi
+echo "$RECURSIVE_SERVITOR_CLI_RUN_ID" > child-id
+exec /bin/sleep 15
+SH
+printf '#!/bin/sh\necho "95 tomorrow"\n' > atq
+chmod +x atq
+sh -c 'recursive-servitor schedule codex task 0 0; exit $?' &
+runner=$!
+"$rec" provider codex '' 0 "$runner"
+for i in {1..300}; do [[ -s child-id ]] && break; /bin/sleep .01; done
+child_id=$(cat child-id)
+recursive-servitor stop abcd
+wait "$runner" && exit 1
+[[ $(cat removed) = 95 ]]
+[[ $(sqlite3 "$db" "SELECT state FROM runs WHERE id='$child_id'") = stopped ]]
+echo 'ok 6 - stop reconciles a queued child after terminating its submitter'

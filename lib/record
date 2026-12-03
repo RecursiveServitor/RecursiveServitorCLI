@@ -11,6 +11,17 @@ quote() {
   fi
 }
 id=$(quote "$RECURSIVE_SERVITOR_CLI_RUN_ID")
+resource_sql=
+process_identity() {
+    identity=''
+    if [[ $1 =~ ^[0-9]+$ && -r /proc/$1/stat ]]; then
+      stat=$(<"/proc/$1/stat")
+      read -ra fields <<< "${stat##*) }"
+      if [[ ${fields[0]:-Z} != Z && -n ${fields[19]:-} ]]; then
+        identity="$(</proc/sys/kernel/random/boot_id)/${fields[19]}"
+      fi
+    fi
+}
 name_event=
 role_event=
 receipt_check=
@@ -29,6 +40,8 @@ case $action in
     done
     project=$(quote "$project_path")
     parent=$(quote "$1")
+    process_identity "$PPID"
+    resource_sql="INSERT INTO run_resources(run,submitter,identity) VALUES($id,$PPID,$(quote "$identity"));"
     guard_id=$parent
     provider=$(quote "$2")
     when=$(quote "$3")
@@ -82,13 +95,12 @@ case $action in
       UPDATE runs SET state='rejected',detail=$(quote "$1"),updated=unixepoch() WHERE id=$id AND state='submitting';"
     ;;
   *)
-    identity=''
-    if [[ ${4:-} =~ ^[0-9]+$ && -r /proc/$4/stat ]]; then
-      stat=$(<"/proc/$4/stat")
-      read -ra fields <<< "${stat##*) }"
-      if [[ ${fields[0]:-Z} != Z && -n ${fields[19]:-} ]]; then
-        identity="$(</proc/sys/kernel/random/boot_id)/${fields[19]}"
-      fi
+    process_identity "${4:-}"
+    if [[ $action == starting && -n ${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT:-} ]]; then
+      workdir=${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT%/*}
+      stamp=$(stat -c '%d:%i' -- "$workdir")
+      resource_sql="INSERT INTO run_resources(run,workdir,stamp) VALUES($id,$(quote "$workdir"),$(quote "$stamp"))
+        ON CONFLICT(run) DO UPDATE SET workdir=excluded.workdir,stamp=excluded.stamp;"
     fi
     sql="UPDATE runs SET state=$(quote "$action"),detail=$(quote "$1"),
       output=$(quote "${@:2:1}"),skip=$(quote "${@:3:1}"),pid=$(quote "${@:4:1}"),
@@ -98,12 +110,14 @@ esac
 result=$(sqlite3 -batch -bail -cmd '.timeout 10000' "$dir/runs.sqlite3" <<SQL
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS stopped(run TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS run_resources(run TEXT PRIMARY KEY,submitter INTEGER,identity TEXT,workdir TEXT,stamp TEXT);
 CREATE TEMP TABLE stop_guard(ok INTEGER CONSTRAINT branch_was_stopped CHECK(ok=1));
 INSERT INTO stop_guard SELECT 0 FROM stopped WHERE run=$guard_id;
 $sql
 INSERT INTO events SELECT id,updated,state,detail FROM runs WHERE id=$id AND changes()>0;
 $name_event
 $role_event
+$resource_sql
 ${receipt_check}
 COMMIT;
 SQL

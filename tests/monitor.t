@@ -72,7 +72,12 @@ done
 watch_view() {
   (cd "$1" && timeout 1 recursive-servitor monitor --watch) > view || [[ $? = 124 ]]
 }
+watch_view .
+[[ $(grep -Ec 's    (Review migrations #2|New task #1)$' view) = 4 ]]
 watch_view main
+linked_id=$(sqlite3 "$db" "SELECT run FROM events WHERE state='name' AND detail='linked ''tree'")
+(cd main && recursive-servitor monitor --run-id "${linked_id:0:8}") | grep -Fq "$linked_id"
+(cd unrelated && recursive-servitor monitor --run-id "$linked_id") | grep -Fq "$linked_id"
 grep -Fxq "$tmp/main" view
 grep -Fxq "$tmp/linked 'tree" view
 grep -Eq '^ID +STATE +GEN +UPDATED +RUN$' view
