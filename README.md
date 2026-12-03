@@ -19,6 +19,8 @@ Add the export line to your shell configuration to keep it across sessions. Upda
 
 A provider is an executable adapter in `providers/`. The scheduler runs it in the submitting directory and sends the assembled prompt on standard input. It captures stdout and stderr together and uses the adapter’s exit status to decide whether to invoke a fallback.
 
+The bundled `codex-sol-medium` adapter explicitly selects GPT-6.2 Sol (`gpt-6.2-sol`) at medium reasoning effort. The original `codex` adapter continues to use native Codex defaults. Select the configured adapter with `--provider codex-sol-medium`; both inherit the native sandbox and approval configuration.
+
 To add a provider, place its adapter in `providers/` and mark it executable. For example, `chmod +x providers/my-agent` makes `recursive-servitor schedule --provider my-agent --prompt "Review the changes" --generation 1 --countdown 0` available. RSCLI discovers adapters before each submission and lists them in delegation instructions. Use lowercase ASCII letters or digits, optionally separated by single hyphens or underscores.
 
 ## Use from any project
