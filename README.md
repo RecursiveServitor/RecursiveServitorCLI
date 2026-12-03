@@ -28,7 +28,17 @@ The bundled Codex adapters provide distinct execution strategies:
 | `codex-sol-medium` | `gpt-6.2-sol` | medium |
 | `codex-sol-low` | `gpt-6.2-sol` | low |
 
-Select an adapter with `--provider`, for example `--provider codex-sol-medium`. All inherit the native Codex sandbox and approval configuration. The GPT-6.2 adapters require Codex CLI 0.166.0 or later and access to the selected model.
+Select an adapter with `--provider`, for example `--provider codex-sol-medium`. The adapters above inherit the native Codex sandbox and approval configuration. All GPT-6.2 adapters require Codex CLI 0.166.0 or later and access to the selected model.
+
+### Forge providers
+
+| Provider | Model | Reasoning effort |
+| --- | --- | --- |
+| `codex-astra-high-forge` | `gpt-6.2-astra` | high |
+| `codex-sol-medium-forge` | `gpt-6.2-sol` | medium |
+| `codex-sol-low-forge` | `gpt-6.2-sol` | low |
+
+**Warning:** Use these adapters only on the dedicated Forge VM. They disable Codex sandboxing (`--sandbox danger-full-access`), suppress approval prompts (`--ask-for-approval never`), and run with all permissions of the `debian` account on that host. Do not use them on shared machines.
 
 To add a provider, place its adapter in `providers/` and mark it executable. For example, `chmod +x providers/my-agent` makes `recursive-servitor schedule --provider my-agent --prompt "Review the changes" --generation 1 --countdown 0` available. RSCLI discovers adapters before each submission and lists them in delegation instructions. Use lowercase ASCII letters or digits, optionally separated by single hyphens or underscores.
 
