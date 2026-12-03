@@ -7,7 +7,7 @@ cd "$tmp"
 export XDG_STATE_HOME="$tmp/state" PATH="$tmp:$root/bin:$PATH"
 rec=$root/lib/record
 unset RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN
-echo '1..4'
+echo '1..5'
 printf '#!/bin/sh\ncat > queued\necho "job 42 at tomorrow" >&2\n' > at
 chmod +x at
 recursive-servitor schedule codex task 0 1 2>receipt
@@ -72,3 +72,18 @@ recursive-servitor stop eeee
 [[ $(cat removed) = 94 ]]
 [[ $(sqlite3 "$db" "SELECT state FROM runs WHERE id='eeee'") = stopped ]]
 echo 'ok 4 - interrupted cleanup stays visible until a successful retry'
+
+unset RECURSIVE_SERVITOR_CLI_RUN_ID RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK
+printf '#!/bin/sh\nexec sh\n' > at
+printf '#!/bin/sh\ncat >/dev/null\necho attempt >> attempts\nexit 75\n' > codex
+printf '#!/bin/sh\necho "$RECURSIVE_SERVITOR_CLI_RUN_ID" > backing-off\nexec /bin/sleep 10\n' > sleep
+chmod +x codex sleep
+recursive-servitor schedule codex task 0 0 >backoff-log 2>&1 &
+submission=$!
+for i in {1..300}; do [[ -s backing-off ]] && break; /bin/sleep .01; done
+id=$(cat backing-off)
+recursive-servitor stop --run-id "$id"
+wait "$submission" && exit 1
+[[ $(cat attempts) = attempt ]]
+[[ $(sqlite3 "$db" "SELECT state FROM runs WHERE id='$id'") = stopped ]]
+echo 'ok 5 - stop terminates a runner during retry backoff'

@@ -33,7 +33,8 @@ Usage: recursive-servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --
   --role PATH       Include role instructions. Default name is the filename without its last extension.
   --file PATH       Append a text file. Repeat to append files in order.
   --at TIME         Choose the start time (default: now + 1 minute).
-  --reuse           Inherit the current executor's provider and input. Optional handoff
+  --reuse           Inherits the current role and excludes --role.
+                    Inherit the current executor's provider and input. Optional handoff
                     text comes first after the inherited input, followed by new files.
   --continue        Run a piped job and continue with its output. Requires an executor
                     and --provider. Use --prompt, --role and --file only with task input.
@@ -103,6 +104,7 @@ else
 fi
 task=${options[--prompt]:-}
 if (( reuse )); then
+  [[ -z $role_path ]] || fail '--reuse inherits the current role. To switch roles, schedule a fresh task with --role.'
   [[ ! -v options[--provider] && $continuation == 0 ]] || fail '--reuse inherits its provider and cannot be combined with --continue.'
   [[ $# -le 1 ]] || fail '--reuse takes at most one handoff prompt.'
   [[ -v RECURSIVE_SERVITOR_CLI_GENERATION && -r ${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT:-} && -n ${RECURSIVE_SERVITOR_CLI_WORKER:-} ]] || fail '--reuse requires a RecursiveServitorCLI executor.'
@@ -252,7 +254,7 @@ while :; do
     tail -n 1 "$output" | grep -Eiq 'connection (reset by peer|timed out)|temporary failure in name resolution|ECONNRESET|ETIMEDOUT|EAI_AGAIN|stream disconnected before completion'
   }
   if [ "$retry_delay" -le 10 ] && transient_failure; then
-    record provider_error "${worker##*/} exited $status; retrying in ${retry_delay}s" "$output" 0 "$"
+    record provider_error "${worker##*/} exited $status; retrying in ${retry_delay}s" "$output" 0 "$$"
     sleep "$retry_delay"
     retry_delay=$((retry_delay * 2))
     continue

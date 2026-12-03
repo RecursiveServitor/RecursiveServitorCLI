@@ -92,6 +92,8 @@ cat > codex <<'SH'
 set -eu
 cat > "role-input-$RECURSIVE_SERVITOR_CLI_GENERATION"
 if [ "$RECURSIVE_SERVITOR_CLI_COUNTDOWN" = 1 ]; then
+  if recursive-servitor schedule --reuse --role 'roles/db reviewer.md' 2>invalid-role; then exit 1; fi
+  grep -Fq 'To switch roles' invalid-role
   recursive-servitor schedule --reuse
 fi
 SH
