@@ -229,6 +229,13 @@ record() { "$RECURSIVE_SERVITOR_CLI_RECORDER" "$@"; }
 export RECURSIVE_SERVITOR_CLI_CALLER_PROMPT="$RECURSIVE_SERVITOR_CLI_RUN_DIR/prompt"
 export RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST="$RECURSIVE_SERVITOR_CLI_RUN_DIR/manifest"
 record starting "$RECURSIVE_SERVITOR_CLI_WORKER" '' 0 "$$"
+# The recorder has already resolved inherited names, counters, and roles.
+sqlite3 -batch -bail -cmd '.timeout 10000' "${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/runs.sqlite3" <<SQL >> "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer"
+SELECT 'Name: ' || coalesce(max(CASE state WHEN 'name' THEN detail END) || ' #' ||
+  coalesce(max(CASE state WHEN 'name_counter' THEN detail END), '1'), '(unnamed)') || char(10) ||
+  'Role: ' || coalesce(max(CASE state WHEN 'role' THEN detail END), '(none)')
+FROM events WHERE run='$RECURSIVE_SERVITOR_CLI_RUN_ID';
+SQL
 append_literal() {
   printf 'literal ' >> "$RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST"
   base64 -w0 < "$1" >> "$RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST"

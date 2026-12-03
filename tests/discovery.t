@@ -12,7 +12,7 @@ printf '#!/bin/sh\ncat\n' > providers/my-agent
 printf '#!/bin/sh\nexit 3\n' > providers/other
 touch providers/disabled
 chmod +x at providers/my-agent providers/other
-echo '1..5'
+echo '1..6'
 ./schedule my-agent task 1 1 > result
 grep -q 'schedule --provider my-agent' result
 grep 'Available providers:' result | grep -qw other
@@ -59,3 +59,11 @@ for flag in provider prompt generation countdown name role file at reuse continu
 done
 grep -q '^  -h, --help ' help
 echo 'ok 5 - schedule help describes each named option'
+
+printf 'role instructions\n' > 'Orc role.md'
+./schedule --role 'Orc role.md' --name Orc --provider my-agent --generation 0 --countdown 1
+grep -Fxq 'Name: Orc #1' input-0
+grep -Fxq 'Name: Orc #2' input-1
+grep -Fxq 'Role: Orc role.md' input-0
+grep -Fxq 'Role: Orc role.md' input-1
+echo 'ok 6 - root and reused prompts show the recorded name, counter, and role'
