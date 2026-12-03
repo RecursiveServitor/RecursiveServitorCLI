@@ -65,7 +65,7 @@ Each executor can schedule multiple children with `recursive-servitor schedule -
 A running executor can submit a command and choose which provider handles its result.
 
 ```sh
-recursive-servitor job --command dotnet --arg build --arg -c --arg Release | recursive-servitor schedule --at "now + 5 minutes" --provider copilot --continue
+recursive-servitor job --resource build-test --command dotnet --arg build --arg -c --arg Release | recursive-servitor schedule --at "now + 5 minutes" --provider copilot --continue
 ```
 
 The command runs in the submitting directory at the requested time. When it exits, the selected provider starts immediately, including on failure. Its prompt contains the caller’s original task and attached files, then the command, combined stdout and stderr, exit status, and a fresh RecursiveServitorCLI footer. Further jobs carry earlier results forward.
@@ -123,3 +123,17 @@ GNU Affero General Public License, version 3 or later (AGPL-3.0-or-later). See [
 Run `recursive-servitor stop --run-id ID` with the ID from the receipt or a unique prefix from the monitor. Use the root ID for the entire chain. The command records the stop in SQLite before cleaning up. Future submissions and queued starts in that branch are refused, including retries and fallback. Finished work and files are retained.
 
 On Linux, stop uses Perl and pidfds to terminate a recorded runner and its attached process tree. Independently detached processes and remote work may need separate cleanup. The monitor shows `stopping` while cleanup is pending. If submission is still in progress, its queue receipt triggers cleanup when it arrives. If the submitter has exited, stop checks the queue for the run ID. It removes recorded runner temporary files after process cleanup succeeds. If cleanup is interrupted or fails, repeat `stop` with the same ID. A queue entry whose ownership cannot be verified is fenced from starting work. The stop fence also applies to previously queued scripts that use this checkout's recorder.
+
+
+## Shared build/test resource queue
+
+Builds and tests can be submitted as jobs with an explicit resource class:
+
+```sh
+recursive-servitor job --resource build-test --command dotnet --arg build --arg BabyServitor.slnx |
+  recursive-servitor schedule --provider codex-sol-medium --continue
+```
+
+`build-test` is a single shared slot for the current Unix account. It is coordinated by an OS file lock under `${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/resources/`, outside the repository, so every project and Git worktree on the host shares the same queue. A job waits for the slot, runs while holding it, then releases it before its continuation provider starts. Queue wait and command execution time are reported separately in the job result. Process exit or termination releases the lock automatically.
+
+Use this class for `dotnet build`, `dotnet test`, Baby Servitor Smoke suites and Acceptance suites. Do not run those resource-intensive operations directly from a provider shell. Ordinary commands and jobs without a resource class remain parallel. The current lock serializes access but does not promise strict FIFO ordering.

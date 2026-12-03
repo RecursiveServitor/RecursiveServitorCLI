@@ -1,0 +1,97 @@
+#!/bin/bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+cd "$tmp"
+export PATH="$tmp:$root/bin:$PATH"
+export XDG_STATE_HOME="$tmp/state" QUEUE_DIR="$tmp/queue" TEST_DIR="$tmp"
+export RECURSIVE_SERVITOR_CLI_GENERATION=0 RECURSIVE_SERVITOR_CLI_COUNTDOWN=3
+export RECURSIVE_SERVITOR_CLI_CALLER_PROMPT="$tmp/parent-prompt"
+export RECURSIVE_SERVITOR_CLI_WORKER="$root/providers/codex"
+unset RECURSIVE_SERVITOR_CLI_RUN_ID RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST
+mkdir queue
+printf 'parent task\n' > "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"
+cat > at <<'SH'
+#!/bin/bash
+set -eu
+id=$RECURSIVE_SERVITOR_CLI_RUN_ID
+export -p > "$QUEUE_DIR/$id.env"
+pwd > "$QUEUE_DIR/$id.cwd"
+cat > "$QUEUE_DIR/$id.script"
+printf '%s\n' "$id" >> "$QUEUE_DIR/order"
+n=$(wc -l < "$QUEUE_DIR/order")
+echo "job $n at tomorrow" >&2
+SH
+cat > codex <<'SH'
+#!/bin/sh
+cat > "$TEST_DIR/provider-$RECURSIVE_SERVITOR_CLI_RUN_ID"
+SH
+chmod +x at codex
+
+run_queued() (
+  id=$1
+  source "$QUEUE_DIR/$id.env"
+  cd -- "$(cat "$QUEUE_DIR/$id.cwd")"
+  exec /bin/sh "$QUEUE_DIR/$id.script"
+)
+
+echo '1..6'
+if recursive-servitor job --resource unknown --command true >/dev/null 2>unknown-error; then
+  echo 'unknown resource unexpectedly accepted' >&2
+  exit 1
+fi
+grep -Fq "Unknown resource class 'unknown'" unknown-error
+echo 'ok 1 - unsupported resource classes are rejected'
+
+resource_command='if ! mkdir "$TEST_DIR/active"; then echo overlap >> "$TEST_DIR/overlap"; exit 91; fi; echo start >> "$TEST_DIR/events"; sleep 0.6; echo end >> "$TEST_DIR/events"; rmdir "$TEST_DIR/active"'
+unlocked_command='if [ -d "$TEST_DIR/active" ]; then echo ran-during-lock > "$TEST_DIR/unlocked-marker"; else echo ran-after-lock > "$TEST_DIR/unlocked-marker"; fi'
+recursive-servitor job --resource build-test --command /bin/bash --arg -c --arg "$resource_command" | recursive-servitor schedule --provider codex --continue --at now >/dev/null 2>first-receipt
+first=$(sed -n 's/^recursive-servitor monitor //p' first-receipt)
+recursive-servitor job --resource build-test --command /bin/bash --arg -c --arg "$resource_command" | recursive-servitor schedule --provider codex --continue --at now >/dev/null 2>second-receipt
+second=$(sed -n 's/^recursive-servitor monitor //p' second-receipt)
+recursive-servitor job --command /bin/bash --arg -c --arg "$unlocked_command" | recursive-servitor schedule --provider codex --continue --at now >/dev/null 2>unlocked-receipt
+unlocked=$(sed -n 's/^recursive-servitor monitor //p' unlocked-receipt)
+[[ -n $first && -n $second && -n $unlocked ]]
+recursive-servitor job --resource build-test --command /bin/bash | recursive-servitor schedule --provider codex --continue --at now >/dev/null 2>no-args-receipt
+no_args=$(sed -n 's/^recursive-servitor monitor //p' no-args-receipt)
+run_queued "$no_args" > no-args-run.out 2>&1
+grep -Fxq 'Exit status: 0' "provider-$no_args"
+echo 'ok 2 - named jobs with no arguments do not acquire a spurious empty argument'
+echo 'ok 3 - job resource metadata survives the NUL-delimited continuation handoff'
+
+run_queued "$first" > first-run.out 2>&1 &
+first_pid=$!
+for ((i=0; i<100; i++)); do
+  [[ -d active ]] && break
+  sleep 0.02
+done
+[[ -d active ]] || { echo 'first resource job never entered its critical section' >&2; exit 1; }
+run_queued "$second" > second-run.out 2>&1 &
+second_pid=$!
+run_queued "$unlocked" > unlocked-run.out 2>&1
+wait "$first_pid"
+wait "$second_pid"
+[[ ! -e overlap ]]
+[[ $(wc -l < events) = 4 ]]
+[[ $(sed -n '1p' events) = start && $(sed -n '2p' events) = end ]]
+[[ $(sed -n '3p' events) = start && $(sed -n '4p' events) = end ]]
+echo 'ok 4 - build-test jobs share one exclusive lock across concurrent runners'
+
+grep -Fxq ran-during-lock unlocked-marker
+grep -Fxq 'Exit status: 0' "provider-$unlocked"
+! grep -Fq 'Resource: build-test' "provider-$unlocked"
+db=$XDG_STATE_HOME/recursiveservitorcli/runs.sqlite3
+for id in "$first" "$second"; do
+  grep -Fq 'Resource: build-test' "provider-$id"
+  grep -Eq '^Queue wait: [0-9]+ ms$' "provider-$id"
+  grep -Eq '^Execution time: [0-9]+ ms$' "provider-$id"
+  grep -Fxq 'Exit status: 0' "provider-$id"
+  states=$(sqlite3 "$db" "SELECT group_concat(state, ',') FROM (SELECT state FROM events WHERE run='$id' AND state IN ('resource_wait','resource_acquired','job') ORDER BY rowid);")
+  [[ $states == resource_wait,resource_acquired,job ]]
+done
+[[ $(sqlite3 "$db" "SELECT count(*) FROM events WHERE run='$unlocked' AND state LIKE 'resource_%';") = 0 ]]
+echo 'ok 5 - queue wait and execution time are captured separately; monitor records admission transitions'
+grep -Fq 'Resource: none' "provider-$unlocked"
+grep -Fxq 'Exit status: 0' "provider-$unlocked"
+echo 'ok 6 - unclassified jobs bypass the build-test queue and retain normal continuation behavior'

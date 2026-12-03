@@ -1,28 +1,56 @@
 #!/bin/bash
 set -eu
+
 case ${1:-} in
-  --command|--arg)
+  --command|--arg|--resource)
     unset command
+    resource=none
+    resource_set=0
     args=()
     while (( $# )); do
       [[ $# -ge 2 ]] || { echo "Missing value for $1." >&2; exit 2; }
       case $1 in
-        --command) [[ ! -v command ]] || exit 2; command=$2 ;;
+        --command) [[ ! -v command ]] || { echo 'Duplicate --command.' >&2; exit 2; }; command=$2 ;;
         --arg) args+=("$2") ;;
+        --resource)
+          (( resource_set == 0 )) || { echo 'Duplicate --resource.' >&2; exit 2; }
+          resource=$2
+          resource_set=1
+          ;;
         *) echo "Unknown job option: $1" >&2; exit 2 ;;
       esac
       shift 2
     done
-    set -- "${command:-}" "${args[@]}"
+    [[ -n ${command:-} ]] || { echo 'Expected --command CMD.' >&2; exit 2; }
+    case $resource in
+      none|build-test) ;;
+      *) echo "Unknown resource class '$resource'. Available: build-test" >&2; exit 2 ;;
+    esac
+    # Versioned NUL-delimited envelope. schedule --continue also accepts
+    # pre-envelope positional job streams for backward compatibility.
+    printf '%s\0%s\0%s\0' RECURSIVE_SERVITOR_CLI_JOB_V1 "$resource" "$command"
+    if (( ${#args[@]} )); then printf '%s\0' "${args[@]}"; fi
+    exit 0
     ;;
   -h|--help)
     cat <<'HELP'
-Usage: recursive-servitor job --command CMD [--arg ARG ...]
-Encode a command and its arguments for a scheduled continuation. From an executor:
+Usage: recursive-servitor job [--resource CLASS] --command CMD [--arg ARG ...]
+       recursive-servitor job command [arg ...]
 
-  recursive-servitor job --command make --arg test | recursive-servitor schedule --provider NAME --continue
+Encode a command for a scheduled continuation. Named arguments preserve
+empty values and spaces. Resource classes are admitted by the shared job
+runner, across all projects and worktrees:
+
+  build-test   Serialize builds, tests, smoke suites and acceptance suites.
+
+Example:
+  recursive-servitor job --resource build-test --command dotnet --arg build --arg BabyServitor.slnx |
+    recursive-servitor schedule --provider NAME --continue
+
+Legacy positional form remains available for unclassified jobs.
 HELP
     exit 0 ;;
 esac
+
 [ -n "${1:-}" ] || { echo 'Usage: recursive-servitor job command [arg ...]' >&2; exit 2; }
 printf '%s\0' "$@"
