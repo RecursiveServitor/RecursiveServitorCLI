@@ -56,9 +56,9 @@ printf 'common-child\n' > common
 printf 'notes-child\n' > 'sub/new notes'
 run_queued "$child"
 sed '/^\[RecursiveServitorCLI\]/,$d' "delivered-$child" | sed '/^$/d' > body
-printf '%s\n' 'literal task' "[File: $tmp/role instructions]" 'role-child' "[File: $tmp/common]" 'common-child' 'literal handoff' "[File: $tmp/sub/new notes]" 'notes-child' > expected
+printf '%s\n' 'literal task' "[File: $tmp/role instructions]" 'role-child' 'literal handoff' "[File: $tmp/sub/new notes]" 'notes-child' > expected
 cmp expected body
-echo 'ok 2 - reuse retains absolute paths, order and literals across cwd changes'
+echo 'ok 2 - reuse retains role and literals, replaces files across cwd changes'
 printf 'role-job\n' > 'role instructions'
 run_queued "$job"
 grep -Fxq role-job "delivered-$job"

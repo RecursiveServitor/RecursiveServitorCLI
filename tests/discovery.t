@@ -43,7 +43,7 @@ echo second > 'new notes'
 echo third > final
 ./schedule --file original --countdown 1 --provider my-agent --generation 0 --prompt 'parent task'
 sed '/^\[RecursiveServitorCLI\]/,$d' input-1 | sed '/^$/d' > body
-printf '%s\n' 'parent task' "[File: $tmp/original]" updated 'Check the rollback next' "[File: $tmp/new notes]" second "[File: $tmp/final]" third > expected
+printf '%s\n' 'parent task' 'Check the rollback next' "[File: $tmp/new notes]" second "[File: $tmp/final]" third > expected
 cmp expected body
 sed '/^\[RecursiveServitorCLI\]/,$d' inherited | sed '/^$/d' > body
 printf '%s\n' 'parent task' "[File: $tmp/original]" updated > expected
@@ -51,7 +51,7 @@ cmp expected body
 [[ $(grep -Fxc '[RecursiveServitorCLI]' input-1) = 1 ]]
 grep -Fxq 'Countdown: 0' input-1
 grep -Fq 'schedule --reuse' input-0
-echo 'ok 4 - reuse reloads inherited files and appends new inputs in order'
+echo 'ok 4 - reuse reloads inherited files or replaces the list in order'
 
 ./bin/recursive-servitor schedule --help > help
 for flag in provider prompt generation countdown name role file at reuse continue; do

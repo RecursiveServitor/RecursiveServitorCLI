@@ -14,16 +14,18 @@ run_name=
 role_name=
 role_path=
 files=()
+file_kinds=()
+file_override=0
 at_time='now + 1 minute'
 while :; do
   case ${1:-} in
     -h|--help)
       cat <<'HELP'
-Usage: recursive-servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --role PATH | both) [--generation N] [--countdown N|unbounded]
-       recursive-servitor schedule --reuse [--file PATH ...] [--name LABEL] [--at TIME] [--prompt TEXT] [--countdown N|unbounded]
+Usage: recursive-servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --role PATH ... | both) [--generation N] [--countdown N|unbounded]
+       recursive-servitor schedule --reuse [--provider NAME] [--role PATH ...] [--file PATH ...] [--name LABEL] [--at TIME] [--prompt TEXT] [--countdown N|unbounded]
        recursive-servitor job --command CMD [--arg ARG ...] | recursive-servitor schedule [OPTIONS] --provider NAME --continue
 
-  --provider NAME   Select an installed provider for a fresh task or piped job.
+  --provider NAME   Select an installed provider (overrides the inherited provider with --reuse).
   --prompt TEXT     Optional with --role. Set the task, or append a handoff instruction with --reuse.
   --generation N    Root's starting generation (0 or greater). If omitted, prompt for it.
   --countdown N|unbounded
@@ -31,12 +33,14 @@ Usage: recursive-servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --
                     Root defaults to unbounded. Children default to parent minus 1
                     (or unbounded), and may explicitly reduce that depth.
   --name LABEL      Start a naming sequence at #1. Overrides the default from --role.
-  --role PATH       Load role instructions at execution. Default name is the filename without its last extension.
-  --file PATH       Load a text file at execution. Repeat to append files in order.
+  --role PATH       Load role instructions at execution. Repeat in order; with
+                    --reuse, replace the entire inherited role list.
+  --file PATH       Load text files at execution. With --reuse, replace the inherited file list.
   --at TIME         Choose the start time (default: now + 1 minute).
-  --reuse           Inherits the current role and excludes --role.
-                    Inherit the current executor's provider and input. Optional handoff
-                    text comes first after the inherited input, followed by new files.
+  --reuse           Inherit provider, roles, files and task input unless overridden.
+                    --prompt appends a handoff; --file replaces all ordinary files.
+                    --role replaces only the role list. The last explicit role
+                    determines the default name (filename without last extension).
   --continue        Run a piped job and continue with its output. Requires an executor
                     and --provider. Use --prompt, --role and --file only with task input.
   -h, --help        Show this help and exit.
@@ -61,11 +65,15 @@ HELP
     --file|--role)
       [ -f "${2:-}" ] || fail "Expected a regular text file after $1."
       if [[ $1 == --role ]]; then
-        [[ -z $role_name ]] || fail 'Supply only one --role.'
+        # The final role is the primary role for naming and monitor metadata.
         role_path=$2
         filename=${2##*/}
         role_name=${filename%.*}
         role_name=${role_name:-$filename}
+        file_kinds+=(role)
+      else
+        file_kinds+=(file)
+        file_override=1
       fi
       # Preserve the named path (including symlinks), relative to the submitting directory.
       if [[ $2 == /* ]]; then files+=("$2"); else files+=("$PWD/$2"); fi
@@ -106,11 +114,10 @@ else
 fi
 task=${options[--prompt]:-}
 if (( reuse )); then
-  [[ -z $role_path ]] || fail '--reuse inherits the current role. To switch roles, schedule a fresh task with --role.'
-  [[ ! -v options[--provider] && $continuation == 0 ]] || fail '--reuse inherits its provider and cannot be combined with --continue.'
+  [[ $continuation == 0 ]] || fail '--reuse cannot be combined with --continue.'
   [[ $# -le 1 ]] || fail '--reuse takes at most one handoff prompt.'
   [[ -v RECURSIVE_SERVITOR_CLI_GENERATION && -r ${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT:-} && -n ${RECURSIVE_SERVITOR_CLI_WORKER:-} ]] || fail '--reuse requires a RecursiveServitorCLI executor.'
-  provider=${RECURSIVE_SERVITOR_CLI_WORKER##*/}
+  provider=${options[--provider]-${RECURSIVE_SERVITOR_CLI_WORKER##*/}}
 else
   provider=${options[--provider]:-}
 fi
@@ -173,13 +180,12 @@ export RECURSIVE_SERVITOR_CLI_FALLBACK=$fallback
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
-  printf -v delegation 'To delegate, run %q schedule --provider %q --prompt "task" once per child. Add --countdown N to bound a child chain: N must be nonnegative and strictly less than your own countdown if finite. Omit it to inherit the default (parent minus one, or unbounded). Available providers: %s. For a new role, pass --role path/to/reviewer.md with an optional task prompt. It includes the instructions and defaults the name to reviewer. For the same role, use --reuse without repeating --role. Omit --name to continue the current naming sequence. Pass --name "short description" to start a new sequence at #1. Set the start time with --at "now + 5 minutes"; the default is one minute from now. Add --file path to include a text file; repeat for more files. To continue this task, run %q schedule --reuse. Append an instruction with --prompt "handoff" and files with --file path. To schedule a job, run %q job command [arg ...] | %q schedule --provider NAME --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli" "$cli"
+  printf -v delegation 'To delegate, run %q schedule --provider %q --prompt "task" once per child. Add --countdown N to bound a child chain: N must be nonnegative and strictly less than your own countdown if finite. Omit it to inherit the default (parent minus one, or unbounded). Available providers: %s. For a new role, pass --role path/to/common.md --role path/to/reviewer.md with an optional task prompt. Role files are included in order; the last determines the default name. Use --reuse to inherit the current task; --provider overrides the provider, and any --role arguments replace the entire inherited role list independently of --file. Omit --name and --role to continue the current naming sequence. Pass --name "short description" to start a new sequence at #1. Set the start time with --at "now + 5 minutes"; the default is one minute from now. Add --file path to include a text file; repeat for more files. To continue this task, run %q schedule --reuse. Append an instruction with --prompt "handoff". If you supply --file paths with --reuse, they replace the inherited ordinary file list; repeat --file to supply the complete new list. To schedule a job, run %q job command [arg ...] | %q schedule --provider NAME --continue. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli" "$cli"
 fi
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT
-# A manifest is an ordered stream of typed, base64-encoded records.
-# Literal records preserve prompts and execution evidence byte-for-byte; file
-# records retain paths rather than contents. Never evaluate manifest data.
+# A v2 manifest distinguishes role references from ordinary file references.
+# Literal records preserve prompts and evidence byte-for-byte. Never evaluate data.
 manifest=$RECURSIVE_SERVITOR_CLI_RUN_DIR/manifest
 : > "$manifest"
 append_record() {
@@ -189,11 +195,29 @@ append_record() {
 }
 if (( reuse || continuation )); then
   if [[ -n ${RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST:-} ]]; then
-    cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST" > "$manifest"
+    parent_manifest=$RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST
+    if (( reuse )) && { (( file_override )) || [[ -n $role_path ]]; }; then
+      # Legacy manifests did not distinguish role from attachments. Do not
+      # silently keep obsolete instructions or guess which reference is a role.
+      IFS= read -r version < "$parent_manifest" || fail 'Cannot read inherited input manifest.'
+      [[ $version == 'format 2' ]] || fail 'Cannot replace role or files in a legacy input manifest; schedule a fresh task.'
+      while IFS=' ' read -r kind payload; do
+        if [[ $kind == role && -n $role_path ]]; then continue; fi
+        if [[ $kind == file ]] && (( file_override )); then continue; fi
+        printf '%s %s\n' "$kind" "$payload"
+      done < "$parent_manifest" > "$manifest"
+    else
+      cat -- "$parent_manifest" > "$manifest"
+    fi
   else
-    # An executor queued before this upgrade only has its legacy snapshot.
+    # Legacy queued executors expose only their materialized snapshot.
+    if (( reuse )) && { (( file_override )) || [[ -n $role_path ]]; }; then
+      fail 'Cannot replace role or files in a legacy input snapshot; schedule a fresh task.'
+    fi
     append_record literal < "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" > "$manifest"
   fi
+else
+  printf 'format 2\n' > "$manifest"
 fi
 if (( continuation )); then
   { printf '\n\n[Job]\nCommand:'; printf ' %q' "${job[@]}"; printf '\nOutput:\n'; } | append_record literal >> "$manifest"
@@ -203,8 +227,8 @@ elif (( reuse )); then
 else
   printf '%s' "$task" | append_record literal >> "$manifest"
 fi
-for path in "${files[@]}"; do
-  printf '%s' "$path" | append_record file >> "$manifest"
+for i in "${!files[@]}"; do
+  printf '%s' "${files[i]}" | append_record "${file_kinds[i]}" >> "$manifest"
 done
 parent_run=${RECURSIVE_SERVITOR_CLI_RUN_ID:-}
 read -r RECURSIVE_SERVITOR_CLI_RUN_ID < /proc/sys/kernel/random/uuid
@@ -271,7 +295,8 @@ render() {
   while IFS=' ' read -r kind payload; do
     case "$kind" in
       literal) printf '%s' "$payload" | base64 -d || return 1 ;;
-      file)
+      format) [ "$payload" = 2 ] || return 1 ;;
+      role|file)
         path=$(printf '%s' "$payload" | base64 -d && printf '.') || return 1
         path=${path%.}
         printf '\n\n[File: %s]\n' "$path"
