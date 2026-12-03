@@ -36,7 +36,7 @@ run_queued() (
   exec /bin/sh "$QUEUE_DIR/$id.script"
 )
 
-echo '1..6'
+echo '1..8'
 if recursive-servitor job --resource unknown --command true >/dev/null 2>unknown-error; then
   echo 'unknown resource unexpectedly accepted' >&2
   exit 1
@@ -67,6 +67,11 @@ for ((i=0; i<100; i++)); do
   sleep 0.02
 done
 [[ -d active ]] || { echo 'first resource job never entered its critical section' >&2; exit 1; }
+db=$XDG_STATE_HOME/recursiveservitorcli/runs.sqlite3
+runner_pid=$(sqlite3 "$db" "SELECT pid FROM runs WHERE id='$first'")
+runner_identity=$(sqlite3 "$db" "SELECT identity FROM runs WHERE id='$first'")
+[[ $runner_pid =~ ^[0-9]+$ && -n $runner_identity ]]
+echo 'ok 4 - resource job records a verifiable runner PID and process identity'
 run_queued "$second" > second-run.out 2>&1 &
 second_pid=$!
 run_queued "$unlocked" > unlocked-run.out 2>&1
@@ -76,7 +81,7 @@ wait "$second_pid"
 [[ $(wc -l < events) = 4 ]]
 [[ $(sed -n '1p' events) = start && $(sed -n '2p' events) = end ]]
 [[ $(sed -n '3p' events) = start && $(sed -n '4p' events) = end ]]
-echo 'ok 4 - build-test jobs share one exclusive lock across concurrent runners'
+echo 'ok 5 - build-test jobs share one exclusive lock across concurrent runners'
 
 grep -Fxq ran-during-lock unlocked-marker
 grep -Fxq 'Exit status: 0' "provider-$unlocked"
@@ -91,7 +96,25 @@ for id in "$first" "$second"; do
   [[ $states == resource_wait,resource_acquired,job ]]
 done
 [[ $(sqlite3 "$db" "SELECT count(*) FROM events WHERE run='$unlocked' AND state LIKE 'resource_%';") = 0 ]]
-echo 'ok 5 - queue wait and execution time are captured separately; monitor records admission transitions'
+echo 'ok 6 - queue wait and execution time are captured separately; monitor records admission transitions'
 grep -Fq 'Resource: none' "provider-$unlocked"
 grep -Fxq 'Exit status: 0' "provider-$unlocked"
-echo 'ok 6 - unclassified jobs bypass the build-test queue and retain normal continuation behavior'
+echo 'ok 7 - unclassified jobs bypass the build-test queue and retain normal continuation behavior'
+
+stop_command='echo started > "$TEST_DIR/stoppable-started"; exec sleep 30'
+recursive-servitor job --resource build-test --command /bin/bash --arg -c --arg "$stop_command" | recursive-servitor schedule --provider codex --continue --at now >/dev/null 2>stoppable-receipt
+stoppable=$(sed -n 's/^recursive-servitor monitor //p' stoppable-receipt)
+run_queued "$stoppable" > stoppable-run.out 2>&1 &
+stoppable_pid=$!
+for ((i=0; i<100; i++)); do
+  [[ -f stoppable-started ]] && break
+  sleep 0.02
+done
+[[ -f stoppable-started ]]
+runner_pid=$(sqlite3 "$db" "SELECT pid FROM runs WHERE id='$stoppable'")
+runner_identity=$(sqlite3 "$db" "SELECT identity FROM runs WHERE id='$stoppable'")
+[[ $runner_pid =~ ^[0-9]+$ && -n $runner_identity ]]
+recursive-servitor stop --run-id "$stoppable"
+wait "$stoppable_pid" || true
+[[ $(sqlite3 "$db" "SELECT state FROM runs WHERE id='$stoppable'") = stopped ]]
+echo 'ok 8 - resource runner can be stopped by its recorded PID and releases its lock'

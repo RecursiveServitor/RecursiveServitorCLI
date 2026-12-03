@@ -335,14 +335,14 @@ if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" ]; then
     if ! command -v flock >/dev/null 2>&1; then
       printf 'Resource queue unavailable: util-linux flock is required. Job was not run.\n' > "$evidence"
       status=127
-      record resource_error 'build-test requires flock; job not run' "$evidence" 0 "$"
+      record resource_error 'build-test requires flock; job not run' "$evidence" 0 "$$"
     elif ! (umask 077; mkdir -p -- "$resource_dir"); then
       printf 'Resource queue unavailable: cannot create %s. Job was not run.\n' "$resource_dir" > "$evidence"
       status=1
-      record resource_error "cannot create build-test lock directory: $resource_dir" "$evidence" 0 "$"
+      record resource_error "cannot create build-test lock directory: $resource_dir" "$evidence" 0 "$$"
     else
       wait_started=$(date +%s%N)
-      record resource_wait 'build-test' "$evidence" 0 "$"
+      record resource_wait 'build-test' "$evidence" 0 "$$"
       if flock --exclusive --close "$resource_dir/build-test.lock" bash -c '
         set -eu
         job_file=$1
@@ -353,8 +353,8 @@ if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" ]; then
         mapfile -d "" -t argv < "$job_file"
         acquired=$(date +%s%N)
         wait_ms=$(((acquired - wait_started) / 1000000))
-        "$recorder" resource_acquired "build-test; queue wait ${wait_ms}ms" "" 0 "$"
-        "$recorder" job "$description" "$evidence" 0 "$"
+        "$recorder" resource_acquired "build-test; queue wait ${wait_ms}ms" "" 0 "$$"
+        "$recorder" job "$description" "$evidence" 0 "$$"
         printf "Resource: build-test\nQueue wait: %s ms\n" "$wait_ms"
         started=$acquired
         if "${argv[@]}"; then status=0; else status=$?; fi
@@ -368,7 +368,7 @@ if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" ]; then
       fi
     fi
   else
-    record job "$RECURSIVE_SERVITOR_CLI_JOB" "$evidence" 0 "$"
+    record job "$RECURSIVE_SERVITOR_CLI_JOB" "$evidence" 0 "$$"
     bash -c 'mapfile -d "" -t argv < "$1" && exec -- "${argv[@]}"' bash "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" </dev/null > "$evidence" 2>&1 || status=$?
   fi
   printf '\nExit status: %s\n' "$status" >> "$evidence"
