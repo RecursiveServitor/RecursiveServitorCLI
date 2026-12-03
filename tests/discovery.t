@@ -32,7 +32,7 @@ cat > providers/my-agent <<'SH'
 set -eu
 cat > "input-$RECURSIVE_SERVITOR_CLI_GENERATION"
 if [ "$RECURSIVE_SERVITOR_CLI_COUNTDOWN" = 1 ]; then
-  rm original
+  echo updated > original
   ./bin/recursive-servitor schedule --reuse
   cp input-1 inherited
   ./bin/recursive-servitor schedule --reuse --file 'new notes' --prompt 'Check the rollback next' --file final
@@ -43,15 +43,15 @@ echo second > 'new notes'
 echo third > final
 ./schedule --file original --countdown 1 --provider my-agent --generation 0 --prompt 'parent task'
 sed '/^\[RecursiveServitorCLI\]/,$d' input-1 | sed '/^$/d' > body
-printf '%s\n' 'parent task' '[File: original]' first 'Check the rollback next' '[File: new notes]' second '[File: final]' third > expected
+printf '%s\n' 'parent task' "[File: $tmp/original]" updated 'Check the rollback next' "[File: $tmp/new notes]" second "[File: $tmp/final]" third > expected
 cmp expected body
 sed '/^\[RecursiveServitorCLI\]/,$d' inherited | sed '/^$/d' > body
-printf '%s\n' 'parent task' '[File: original]' first > expected
+printf '%s\n' 'parent task' "[File: $tmp/original]" updated > expected
 cmp expected body
 [[ $(grep -Fxc '[RecursiveServitorCLI]' input-1) = 1 ]]
 grep -Fxq 'Countdown: 0' input-1
 grep -Fq 'schedule --reuse' input-0
-echo 'ok 4 - reuse inherits the parent snapshot and appends files in order'
+echo 'ok 4 - reuse reloads inherited files and appends new inputs in order'
 
 ./bin/recursive-servitor schedule --help > help
 for flag in provider prompt generation countdown name role file at reuse continue; do

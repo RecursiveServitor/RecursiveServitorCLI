@@ -30,8 +30,8 @@ Usage: recursive-servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --
                     Root's remaining depth (default: unbounded). Use 0 for a leaf.
                     Children advance generation and decrement a finite countdown.
   --name LABEL      Start a naming sequence at #1. Overrides the default from --role.
-  --role PATH       Include role instructions. Default name is the filename without its last extension.
-  --file PATH       Append a text file. Repeat to append files in order.
+  --role PATH       Load role instructions at execution. Default name is the filename without its last extension.
+  --file PATH       Load a text file at execution. Repeat to append files in order.
   --at TIME         Choose the start time (default: now + 1 minute).
   --reuse           Inherits the current role and excludes --role.
                     Inherit the current executor's provider and input. Optional handoff
@@ -66,7 +66,8 @@ HELP
         role_name=${filename%.*}
         role_name=${role_name:-$filename}
       fi
-      files+=("$2")
+      # Preserve the named path (including symlinks), relative to the submitting directory.
+      if [[ $2 == /* ]]; then files+=("$2"); else files+=("$PWD/$2"); fi
       ;;
     *) break ;;
   esac
@@ -167,29 +168,35 @@ else
 fi
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT
-prompt=$RECURSIVE_SERVITOR_CLI_RUN_DIR/prompt
-if [ "${#job[@]}" -gt 0 ]; then
-  cp -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$prompt"
-  printf '\n\n[Job]\nCommand:' >> "$prompt"
-  printf ' %q' "${job[@]}" >> "$prompt"
-  printf '\nOutput:\n' >> "$prompt"
-  printf '%s\0' "${job[@]}" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job"
-else
-  {
-    if (( reuse )); then
-      cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"
-      if [[ -n $task ]]; then
-        printf '\n\n%s' "$task"
-      fi
-    else
-      printf '%s' "$task"
-    fi
-    for path in "${files[@]}"; do
-      printf '\n\n[File: %s]\n' "$path"
-      cat < "$path"
-    done
-  } > "$prompt"
+# A manifest is an ordered stream of typed, base64-encoded records.
+# Literal records preserve prompts and execution evidence byte-for-byte; file
+# records retain paths rather than contents. Never evaluate manifest data.
+manifest=$RECURSIVE_SERVITOR_CLI_RUN_DIR/manifest
+: > "$manifest"
+append_record() {
+  printf '%s ' "$1"
+  base64 -w0
+  printf '\n'
+}
+if (( reuse || continuation )); then
+  if [[ -n ${RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST:-} ]]; then
+    cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST" > "$manifest"
+  else
+    # An executor queued before this upgrade only has its legacy snapshot.
+    append_record literal < "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" > "$manifest"
+  fi
 fi
+if (( continuation )); then
+  { printf '\n\n[Job]\nCommand:'; printf ' %q' "${job[@]}"; printf '\nOutput:\n'; } | append_record literal >> "$manifest"
+  printf '%s\0' "${job[@]}" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job"
+elif (( reuse )); then
+  if [[ -n $task ]]; then printf '\n\n%s' "$task" | append_record literal >> "$manifest"; fi
+else
+  printf '%s' "$task" | append_record literal >> "$manifest"
+fi
+for path in "${files[@]}"; do
+  printf '%s' "$path" | append_record file >> "$manifest"
+done
 parent_run=${RECURSIVE_SERVITOR_CLI_RUN_ID:-}
 read -r RECURSIVE_SERVITOR_CLI_RUN_ID < /proc/sys/kernel/random/uuid
 printf '\n\n[RecursiveServitorCLI]\nGeneration: %s\nCountdown: %s\nInspect this run and its children: %q monitor --run-id %q\n%s\n' \
@@ -201,17 +208,17 @@ if (( ${#job[@]} )); then
   printf -v RECURSIVE_SERVITOR_CLI_JOB '%q ' "${job[@]}"
   export RECURSIVE_SERVITOR_CLI_JOB
 fi
-unset RECURSIVE_SERVITOR_CLI_TASK RECURSIVE_SERVITOR_CLI_CALLER_PROMPT
+unset RECURSIVE_SERVITOR_CLI_TASK RECURSIVE_SERVITOR_CLI_CALLER_PROMPT RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST
 export RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN RECURSIVE_SERVITOR_CLI_WORKER
 
-# Finish the script before submitting it so a failed snapshot cannot be queued.
+# Finish the script before submitting it so a failed manifest cannot be queued.
 {
   cat <<'JOB'
 set -eu
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT
 JOB
-  for input in prompt footer job; do
+  for input in manifest footer job; do
     [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/$input" ] || continue
     printf 'base64 -d > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/%s" <<_PAYLOAD_\n' "$input"
     base64 -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR/$input"
@@ -220,12 +227,60 @@ JOB
   cat <<'JOB'
 record() { "$RECURSIVE_SERVITOR_CLI_RECORDER" "$@"; }
 export RECURSIVE_SERVITOR_CLI_CALLER_PROMPT="$RECURSIVE_SERVITOR_CLI_RUN_DIR/prompt"
+export RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST="$RECURSIVE_SERVITOR_CLI_RUN_DIR/manifest"
 record starting "$RECURSIVE_SERVITOR_CLI_WORKER" '' 0 "$$"
+append_literal() {
+  printf 'literal ' >> "$RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST"
+  base64 -w0 < "$1" >> "$RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST"
+  printf '\n' >> "$RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST"
+  cat -- "$1" >> "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"
+}
+save_recovery() {
+  trap - EXIT
+  printf 'Recovery inputs in %s until saved.\n' "$RECURSIVE_SERVITOR_CLI_RUN_DIR" >&2
+  recovery_dir=${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/failures
+  mkdir -p -- "$recovery_dir"
+  recovery=$(mktemp -- "$recovery_dir/run.XXXXXXXXXX")
+  cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer" > "$recovery"
+  if [ "${1:-}" = input ]; then
+    printf '\n[Unresolved input manifest (base64 records)]\n' >> "$recovery"
+    cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST" >> "$recovery"
+  fi
+  record failed "$recovery"
+  rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"
+}
+# Resolve live files once per scheduled turn. Retries/fallbacks use the same
+# delivered snapshot, while descendants inherit the paths and literal evidence.
+render() {
+  while IFS=' ' read -r kind payload; do
+    case "$kind" in
+      literal) printf '%s' "$payload" | base64 -d || return 1 ;;
+      file)
+        path=$(printf '%s' "$payload" | base64 -d && printf '.') || return 1
+        path=${path%.}
+        printf '\n\n[File: %s]\n' "$path"
+        if [ ! -f "$path" ] || ! cat -- "$path"; then
+          printf '\nCannot read required input file: %s\n' "$path"
+          printf 'Cannot read required input file: %s\n' "$path" >&2
+          return 1
+        fi
+        ;;
+      *) printf '\nInvalid input manifest record: %s\n' "$kind"; return 1 ;;
+    esac
+  done < "$RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST"
+}
+if ! render > "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"; then
+  save_recovery input
+  printf 'Input resolution failed. Recovery file: %s\n' "$recovery" >&2
+  exit 2
+fi
+evidence=$RECURSIVE_SERVITOR_CLI_RUN_DIR/evidence
 if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" ]; then
-  record job "$RECURSIVE_SERVITOR_CLI_JOB" "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$(stat -c %s "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT")" "$$"
+  record job "$RECURSIVE_SERVITOR_CLI_JOB" "$evidence" 0 "$$"
   status=0
-  bash -c 'mapfile -d "" -t argv < "$1" && exec -- "${argv[@]}"' bash "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" </dev/null >> "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" 2>&1 || status=$?
-  printf '\nExit status: %s\n' "$status" >> "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"
+  bash -c 'mapfile -d "" -t argv < "$1" && exec -- "${argv[@]}"' bash "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" </dev/null > "$evidence" 2>&1 || status=$?
+  printf '\nExit status: %s\n' "$status" >> "$evidence"
+  append_literal "$evidence"
 fi
 worker=$RECURSIVE_SERVITOR_CLI_WORKER
 fallback=$RECURSIVE_SERVITOR_CLI_FALLBACK
@@ -247,7 +302,8 @@ while :; do
     printf '\n\n[Provider failure: %s, exit status: %s]\n' "${worker##*/}" "$status"
     cat -- "$output"
     printf '\nThe provider may have completed actions or queued children. Check existing work before continuing.\n'
-  } >> "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"
+  } > "$evidence"
+  append_literal "$evidence"
   transient_failure() {
     [ "$status" -eq 75 ] && return 0
     [ "$status" -lt 126 ] || return 1
@@ -266,16 +322,8 @@ while :; do
     retry_delay=5
     continue
   fi
-  # Keep the working copy if persisting the recovery file fails.
-  trap - EXIT
-  printf 'Recovery inputs in %s until saved.\n' "$RECURSIVE_SERVITOR_CLI_RUN_DIR" >&2
-  recovery_dir=${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/failures
-  mkdir -p -- "$recovery_dir"
-  recovery=$(mktemp -- "$recovery_dir/run.XXXXXXXXXX")
-  cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer" > "$recovery"
-  record failed "$recovery"
+  save_recovery
   printf 'Provider failed. Recovery file: %s\n' "$recovery" >&2
-  rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"
   exit "$status"
 done
 JOB

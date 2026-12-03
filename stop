@@ -108,7 +108,7 @@ sub clean_directory {
             && $dir =~ m{/recursiveservitorcli\.[[:alnum:]]+\z}) {
         problem("Cannot verify run directory for $r->{id}\n"); return;
     }
-    for my $name (qw(prompt footer job input output)) {
+    for my $name (qw(prompt footer job input output manifest evidence)) {
         unlink "$dir/$name" or $!{ENOENT} or problem("Cannot remove $dir/$name: $!\n");
     }
     rmdir $dir or $!{ENOENT} or problem("Cannot remove $dir: $!\n");
