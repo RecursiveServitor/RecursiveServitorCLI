@@ -15,6 +15,8 @@ If you previously added the repository root to `PATH`, replace that entry with i
 
 Add the export line to your shell configuration to keep it across sessions. Update with `git -C "$HOME/RecursiveServitorCLI" pull --ff-only`.
 
+For a runnable multi-role workflow with semantic provider aliases, see the [example delivery team](docs/example-team/README.md).
+
 ## Providers
 
 A provider is an executable adapter in `providers/`. The scheduler runs it in the submitting directory and sends the assembled prompt on standard input. It captures stdout and stderr together and uses the adapter’s exit status to decide whether to invoke a fallback.

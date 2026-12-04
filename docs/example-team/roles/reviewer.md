@@ -1,0 +1,1 @@
+Review the candidate against the supplied base and acceptance criterion. Inspect the diff, the regression check and its reported outcome. On a defect, finish with the affected code, expected behavior, and evidence. On acceptance, queue one integrator with common.md and integrator.md and pass the exact approved commit, target branch, criterion and test evidence.

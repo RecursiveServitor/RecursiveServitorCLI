@@ -1,0 +1,1 @@
+Read the task and inspect the target checkout. Identify the acceptance criterion, target branch, and current base commit. Choose provider `worker` for a routine change or `worker-high` for difficult implementation work. Queue one child with common.md and worker.md. Give it the scope, criterion, base, target branch, and chosen worker provider. End your turn after dispatch.
