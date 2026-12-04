@@ -173,6 +173,35 @@ sub snapshot {
         print $indent,describe($r,$queue),"\n";
     }
 }
+# Paint detail rows at fixed screen positions. A long timeline must never
+# scroll the terminal while a refresh is being drawn.
+my @previous_rows;
+my ($previous_height, $previous_width) = (0, 0);
+sub paint_detail {
+    my ($frame) = @_;
+    my $size = pack('S4', 0, 0, 0, 0);
+    ioctl(STDOUT, 0x5413, $size); # Linux TIOCGWINSZ
+    my ($height, $width) = unpack('S2', $size);
+    $height ||= 24;
+    $width ||= 80;
+    my @lines = split /\n/, $frame;
+    # Pin the run summary and follow the newest events and output below it.
+    if (@lines > $height) {
+        splice @lines, 1, @lines - $height;
+    }
+    my $resized = $height != $previous_height || $width != $previous_width;
+    my $out = '';
+    for my $i (0 .. $height - 1) {
+        my $line = $lines[$i] // '';
+        next if !$resized && $line eq ($previous_rows[$i] // '');
+        $out .= sprintf("\e[%d;1H\e[2K%s", $i + 1, $line);
+    }
+    # Disable wrapping only while writing the frame. Absolute positioning
+    # avoids a newline on the last row, including when a line fills it.
+    print "\e[?7l", $out, "\e[?7h" if length $out;
+    @previous_rows = @lines;
+    ($previous_height, $previous_width) = ($height, $width);
+}
 $|=1;
 while (1) {
     if ($watch && -t STDOUT) {
@@ -183,8 +212,12 @@ while (1) {
             snapshot();
             close STDOUT or die "Finish snapshot: $!";
         }
-        $frame =~ s/\n/\e[K\n/g;
-        print "\e[H", Encode::decode_utf8($frame), "\e[J";
+        if (defined $prefix) {
+            paint_detail(Encode::decode_utf8($frame));
+        } else {
+            $frame =~ s/\n/\e[K\n/g;
+            print "\e[H", Encode::decode_utf8($frame), "\e[J";
+        }
     } else {
         snapshot();
     }

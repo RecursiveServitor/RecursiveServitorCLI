@@ -8,7 +8,7 @@ export PATH="$tmp:$root/bin:$PATH" XDG_STATE_HOME="$tmp/state" TEST_DIR="$tmp"
 unset RECURSIVE_SERVITOR_CLI_RUN_ID RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN
 unset RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK
 db=$XDG_STATE_HOME/recursiveservitorcli/runs.sqlite3
-echo '1..7'
+echo '1..8'
 recursive-servitor monitor | grep -q 'No recorded runs'
 [[ ! -e $db ]]
 echo 'ok 1 - first read creates no database'
@@ -126,3 +126,13 @@ for state in failed rejected; do
   recursive-servitor monitor --run-id "$linked_id" | grep "$state" >/dev/null
 done
 echo 'ok 7 - failed and rejected runs age out of the overview and remain in history'
+
+export DETAIL_ID=$linked_id
+script -qec 'stty rows 3 cols 42; timeout 3 recursive-servitor monitor --watch --run-id "$DETAIL_ID"' /dev/null > detail-tty || [[ $? = 124 ]]
+perl -0777 -ne '
+    die "detail scrolled" if /[\r\n]/;
+    die "missing initial detail rows" unless /\e\[1;1H.*\e\[2;1H.*\e\[3;1H/;
+    die "unchanged detail row repainted" unless (() = /\e\[3;1H/g) == 1;
+    die "summary did not refresh" unless (() = /\e\[1;1H/g) >= 2;
+' detail-tty
+echo 'ok 8 - narrow run watch updates the summary without scrolling or repainting stable rows'
