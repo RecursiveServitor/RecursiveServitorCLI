@@ -74,6 +74,9 @@ The command runs in the submitting directory at the requested time. When it exit
 
 ## Monitor runs
 
+In an interactive `monitor --watch`, use Up/Down to select a run, Left/Right to collapse or expand its branch, and Enter to inspect its timeline and live output. Up/Down scroll the inspector. Escape returns to the selected run and `q` quits. The `job_exit` event records the command status separately from provider completion.
+
+
 The optional `recursive-servitor monitor` command also requires Perl with its standard modules.
 
 Run `recursive-servitor monitor` in the same Git worktree (or the same submission directory outside Git). It groups queued and running invocations and unresolved outcomes under their root. Completed intermediate generations stay collapsed. Siblings have separate run IDs. Children inherit the root's project even if they change directories.

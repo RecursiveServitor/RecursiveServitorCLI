@@ -376,6 +376,7 @@ if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" ]; then
     record job "$RECURSIVE_SERVITOR_CLI_JOB" "$evidence" 0 "$$"
     bash -c 'mapfile -d "" -t argv < "$1" && exec -- "${argv[@]}"' bash "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" </dev/null > "$evidence" 2>&1 || status=$?
   fi
+  record job_exit "$status" "$evidence" 0 "$$"
   printf '\nExit status: %s\n' "$status" >> "$evidence"
   append_literal "$evidence"
 fi

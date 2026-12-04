@@ -8,7 +8,7 @@ export PATH="$tmp:$root/bin:$PATH" XDG_STATE_HOME="$tmp/state" TEST_DIR="$tmp"
 unset RECURSIVE_SERVITOR_CLI_RUN_ID RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN
 unset RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK
 db=$XDG_STATE_HOME/recursiveservitorcli/runs.sqlite3
-echo '1..8'
+echo '1..9'
 recursive-servitor monitor | grep -q 'No recorded runs'
 [[ ! -e $db ]]
 echo 'ok 1 - first read creates no database'
@@ -136,3 +136,20 @@ perl -0777 -ne '
     die "summary did not refresh" unless (() = /\e\[1;1H/g) >= 2;
 ' detail-tty
 echo 'ok 8 - narrow run watch updates the summary without scrolling or repainting stable rows'
+
+(
+  sleep 0.4
+  printf '\e[D'
+  sleep 0.2
+  printf '\e[C\e[B\r'
+  sleep 0.4
+  printf '\e'
+  sleep 0.2
+  printf q
+) | script -qec 'stty rows 18 cols 150; exec timeout 8 recursive-servitor monitor --watch' /dev/null > interactive
+grep -Fq '+ Review migrations #1' interactive
+grep -Fq 'Esc back' interactive
+grep -Fq 'Parent ' interactive
+grep -Fq $'\e[75G\e[K| ' interactive
+grep -Fq 'Enter inspect' interactive
+echo 'ok 9 - terminal watch folds, expands, selects a child, inspects it and quits'

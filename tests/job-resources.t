@@ -85,6 +85,7 @@ echo 'ok 5 - build-test jobs share one exclusive lock across concurrent runners'
 
 grep -Fxq ran-during-lock unlocked-marker
 grep -Fxq 'Exit status: 0' "provider-$unlocked"
+recursive-servitor monitor --run-id "$unlocked" | grep '  job_exit  0$' >/dev/null
 ! grep -Fq 'Resource: build-test' "provider-$unlocked"
 db=$XDG_STATE_HOME/recursiveservitorcli/runs.sqlite3
 for id in "$first" "$second"; do

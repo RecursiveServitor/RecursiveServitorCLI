@@ -5,16 +5,19 @@ use FindBin;
 use lib "$FindBin::Bin/lib";
 use Runs;
 use Getopt::Long qw(GetOptions);
-use POSIX qw(strftime);
+use POSIX qw(strftime ICANON ECHO TCSANOW VMIN VTIME);
+use IO::Select;
 use Encode qw(encode_utf8);
 binmode STDOUT, ':encoding(UTF-8)';
-my ($watch,$all,$help,$prefix);
+my ($watch,$all,$help);
+our $prefix;
 my $usage = "Usage: recursive-servitor monitor [--watch] [--all] [--run-id ID]\n";
 GetOptions('run-id=s'=>\$prefix,'watch'=>\$watch,'all'=>\$all,'help|h'=>\$help) or die $usage;
 if ($help) {
     print $usage, <<'HELP';
 Show active runs and failures from the last five minutes. Supply a run ID or unique prefix for its timeline.
   --watch  Refresh every two seconds. In the main checkout, include linked worktrees.
+           In a terminal: Up/Down select, Left/Right fold or expand, Enter inspects, Esc returns, q quits.
   --all    Include historical roots and older failures in the overview.
 HELP
     exit;
@@ -22,6 +25,9 @@ HELP
 die $usage if defined($prefix) && @ARGV;
 $prefix = $ARGV[0] if @ARGV;
 die $usage if @ARGV > 1 || defined($prefix) && $prefix !~ /^[0-9a-f-]+$/;
+my $interactive = $watch && !defined($prefix) && -t STDIN && -t STDOUT;
+my (@ids, %folded, %branches);
+my ($selected, $index, $top, $scroll) = ('', 0, 0, 0);
 my $project = Runs::project();
 sub project_filter {
     my $local = 'project=' . Runs::quote_sql($project);
@@ -91,7 +97,14 @@ sub watch_chain {
     my @stack = ([$visible{$root},0]);
     while (@stack) {
         my ($r,$depth) = @{pop @stack};
-        watch_row($r,$queue,'  ' x $depth);
+        my $indent = '  ' x $depth;
+        if ($interactive) {
+            push @ids, $r->{id};
+            $branches{$r->{id}} = exists $children{$r->{id}};
+            $indent .= $branches{$r->{id}} ? ($folded{$r->{id}} ? '+ ' : '- ') : '  ';
+        }
+        watch_row($r,$queue,$indent);
+        next if $folded{$r->{id}};
         push @stack, map { [$_,$depth+1] } reverse @{$children{$r->{id}} // []};
     }
 }
@@ -101,7 +114,7 @@ sub snapshot {
     my $where = $exact ? '1' : project_filter();
     my $rows = Runs::query(1, defined($prefix)
         ? "$select_run WHERE $where AND id LIKE '$prefix%' LIMIT 2"
-        : "$select_run WHERE $where AND (state IN ('submitting','queued','starting','job','provider','provider_error','stopping')"
+        : "$select_run WHERE $where AND (state IN ('submitting','queued','starting','job','job_exit','resource_wait','resource_acquired','provider','provider_error','stopping')"
           . " OR (state IN ('failed','rejected')" . ($all ? "" : " AND updated > unixepoch() - 300") . ")"
           . ($all ? " OR id=root" : "") . ") ORDER BY project,root,branch,generation,id");
     my $queue;
@@ -177,7 +190,16 @@ sub snapshot {
 # scroll the terminal while a refresh is being drawn.
 my @previous_rows;
 my ($previous_height, $previous_width) = (0, 0);
-sub paint_detail {
+sub capture_frame {
+    my $frame = '';
+    local *STDOUT;
+    open STDOUT, '>:encoding(UTF-8)', \$frame or die "Buffer snapshot: $!";
+    snapshot();
+    close STDOUT or die "Finish snapshot: $!";
+    return Encode::decode_utf8($frame);
+}
+
+sub paint_frame {
     my ($frame) = @_;
     my $size = pack('S4', 0, 0, 0, 0);
     ioctl(STDOUT, 0x5413, $size); # Linux TIOCGWINSZ
@@ -185,6 +207,51 @@ sub paint_detail {
     $height ||= 24;
     $width ||= 80;
     my @lines = split /\n/, $frame;
+    if ($interactive) {
+        my $hint = defined $prefix ? 'Up/Down scroll   Esc back   q quit'
+                                  : 'Up/Down select   Left/Right fold/expand   Enter inspect   q quit';
+        my $available = $height > 1 ? $height - 1 : 1;
+        if (defined $prefix) {
+            my $excess = @lines > $available ? @lines - $available : 0;
+            $scroll = $excess if $scroll > $excess;
+            splice @lines, -$scroll if $scroll;
+            splice @lines, 1, $excess - $scroll if $excess > $scroll;
+            if ($width >= 132) {
+                local $prefix;
+                my @tree = split /\n/, capture_frame();
+                my @row = grep { $tree[$_] =~ /^[0-9a-f]{8}  / } 0 .. $#tree;
+                my ($pos) = grep { $ids[$_] eq $selected } 0 .. $#ids;
+                my $start = $top;
+                if (defined $pos) {
+                    my $y = $row[$pos];
+                    $tree[$y] = '> ' . $tree[$y];
+                    $start = $y if $start > $y;
+                    $start = $y - $available + 1 if $y >= $start + $available;
+                }
+                my $divider = int($width / 2);
+                for my $i (0 .. $available - 1) {
+                    my $left = substr($tree[$start + $i] // '', 0, $divider - 1);
+                    $lines[$i] = $left . "\e[" . $divider . "G\e[K| " . ($lines[$i] // '');
+                }
+            }
+        } elsif (@ids) {
+            my %position = map { $ids[$_] => $_ } 0 .. $#ids;
+            $index = $position{$selected} if exists $position{$selected};
+            $index = $#ids if $index > $#ids;
+            $selected = $ids[$index];
+            my @row = grep { $lines[$_] =~ /^[0-9a-f]{8}  / } 0 .. $#lines;
+            my $y = $row[$index];
+            $lines[$y] = '> ' . $lines[$y];
+            for my $i (0 .. $#lines) { $lines[$i] = '  ' . $lines[$i] unless $i == $y }
+            $top = $y if $top > $y;
+            $top = $y - $available + 1 if $y >= $top + $available;
+            @lines = splice @lines, $top, $available;
+        } else {
+            $selected = '';
+            $index = $top = 0;
+        }
+        push @lines, $hint if $height > 1;
+    }
     # Pin the run summary and follow the newest events and output below it.
     if (@lines > $height) {
         splice @lines, 1, @lines - $height;
@@ -202,25 +269,66 @@ sub paint_detail {
     @previous_rows = @lines;
     ($previous_height, $previous_width) = ($height, $width);
 }
+my ($saved_term, $input);
+END {
+    if ($saved_term) {
+        $saved_term->setattr(0, TCSANOW);
+        print "\e[?25h\e[?1049l";
+    }
+}
 $|=1;
+if ($interactive) {
+    my $mode = POSIX::Termios->new;
+    $mode->getattr(0);
+    $saved_term = POSIX::Termios->new;
+    $saved_term->getattr(0);
+    $mode->setlflag($mode->getlflag & ~(ICANON | ECHO));
+    $mode->setcc(VMIN, 1);
+    $mode->setcc(VTIME, 0);
+    $mode->setattr(0, TCSANOW);
+    $SIG{$_} = sub { exit } for qw(INT TERM HUP);
+    $input = IO::Select->new(\*STDIN);
+    print "\e[?1049h\e[?25l";
+}
+sub next_key {
+    return '' unless $input->can_read(2);
+    return 'q' unless sysread(STDIN, my $key, 1);
+    if ($key eq "\e" && $input->can_read(0.08)) {
+        sysread(STDIN, my $intro, 1);
+        if (($intro eq '[' || $intro eq 'O') && $input->can_read(0.08)) {
+            sysread(STDIN, my $arrow, 1);
+            return { A=>'up', B=>'down', C=>'right', D=>'left' }->{$arrow} // '';
+        }
+    }
+    return $key;
+}
 while (1) {
     if ($watch && -t STDOUT) {
-        my $frame = '';
-        {
-            local *STDOUT;
-            open STDOUT, '>:encoding(UTF-8)', \$frame or die "Buffer snapshot: $!";
-            snapshot();
-            close STDOUT or die "Finish snapshot: $!";
-        }
-        if (defined $prefix) {
-            paint_detail(Encode::decode_utf8($frame));
+        @ids = (); %branches = ();
+        my $frame = capture_frame();
+        if ($interactive || defined $prefix) {
+            paint_frame($frame);
         } else {
             $frame =~ s/\n/\e[K\n/g;
-            print "\e[H", Encode::decode_utf8($frame), "\e[J";
+            print "\e[H", $frame, "\e[J";
         }
     } else {
         snapshot();
     }
     last unless $watch;
-    sleep 2;
+    unless ($interactive) { sleep 2; next }
+    my $key = next_key();
+    last if $key eq 'q';
+    if (defined $prefix) {
+        if ($key eq "\e") { undef $prefix; $scroll = 0 }
+        ++$scroll if $key eq 'up';
+        --$scroll if $key eq 'down' && $scroll;
+    } elsif (@ids) {
+        --$index if $key eq 'up' && $index;
+        ++$index if $key eq 'down' && $index < $#ids;
+        $selected = $ids[$index];
+        $folded{$selected} = 1 if $key eq 'left' && $branches{$selected};
+        delete $folded{$selected} if $key eq 'right';
+        $prefix = $selected if $key eq "\n" || $key eq "\r";
+    }
 }
