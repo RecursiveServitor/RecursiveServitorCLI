@@ -16,7 +16,7 @@ role_path=
 files=()
 file_kinds=()
 file_override=0
-at_time='now + 1 minute'
+at_time=
 while :; do
   case ${1:-} in
     -h|--help)
@@ -41,6 +41,7 @@ Usage: recursive-servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --
                     --prompt appends a handoff; --file replaces all ordinary files.
                     --role replaces only the role list. The last explicit role
                     determines the default name (filename without last extension).
+  --after-job ID    Run after the identified job publishes its result. Defaults to --at now.
   --continue        Run a piped job and continue with its output. Requires an executor
                     and --provider. Use --prompt, --role and --file only with task input.
                     Jobs tagged build-test wait for the shared host-wide build/test slot.
@@ -48,7 +49,7 @@ Usage: recursive-servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --
 HELP
       exit 0
       ;;
-    --provider|--prompt|--generation|--countdown)
+    --provider|--prompt|--generation|--countdown|--after-job)
       [[ $# -ge 2 ]] || fail "Missing value for $1."
       [[ ! -v options[$1] ]] || fail "Duplicate option: $1"
       options[$1]=$2
@@ -84,6 +85,12 @@ HELP
   shift 2
 done
 
+after_job=${options[--after-job]-}
+if [[ -v options[--after-job] ]]; then
+  [[ $after_job =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || fail 'Expected a full job UUID after --after-job.'
+  at_time=${at_time:-now}
+fi
+at_time=${at_time:-now + 1 minute}
 run_name=${run_name:-$role_name}
 scheduler=$(realpath -- "$0")
 provider_dir=${scheduler%/*}/providers
@@ -126,6 +133,7 @@ require_provider "$provider"
 job=()
 job_resource=none
 if (( continuation )); then
+  [[ -z $after_job ]] || fail 'Use --after-job or --continue for one run.'
   [ -r "${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT:-}" ] && [[ -v RECURSIVE_SERVITOR_CLI_GENERATION ]] || fail 'Jobs must be submitted by a RecursiveServitorCLI executor.'
   [[ ! -v options[--prompt] && ${#files[@]} == 0 ]] || fail 'Usage: recursive-servitor job [--resource build-test] --command CMD [--arg ARG ...] | recursive-servitor schedule [--name label] [--at "time"] --provider NAME --continue'
   while IFS= read -r -d '' arg; do
@@ -196,7 +204,7 @@ export RECURSIVE_SERVITOR_CLI_FALLBACK=$fallback
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
-  printf -v delegation 'To delegate, run %q schedule --provider %q --prompt "task" once per child. Add --countdown N to bound a child chain: N must be nonnegative and strictly less than your own countdown if finite. Omit it to inherit the default (parent minus one, or unbounded). Available providers: %s. For a new role, pass --role path/to/common.md --role path/to/reviewer.md with an optional task prompt. Role files are included in order; the last determines the default name. Use --reuse to inherit the current task; --provider overrides the provider, and any --role arguments replace the entire inherited role list independently of --file. Omit --name and --role to continue the current naming sequence. Pass --name "short description" to start a new sequence at #1. Set the start time with --at "now + 5 minutes"; the default is one minute from now. Add --file path to include a text file; repeat for more files. To continue this task, run %q schedule --reuse. Append an instruction with --prompt "handoff". If you supply --file paths with --reuse, they replace the inherited ordinary file list; repeat --file to supply the complete new list. To run a build or test, run %q job --resource build-test --command CMD [--arg ARG ...] | %q schedule --provider NAME --continue. Each continuation accepts one job. To review several checks together, run them in one script and submit that script as the job. Use --command without --resource for ordinary jobs. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli" "$cli"
+  printf -v delegation 'To delegate, run %q schedule --provider %q --prompt "task" once per child. Add --countdown N to bound a child chain: N must be nonnegative and strictly less than your own countdown if finite. Omit it to inherit the default (parent minus one, or unbounded). Available providers: %s. For a new role, pass --role path/to/common.md --role path/to/reviewer.md with an optional task prompt. Role files are included in order; the last determines the default name. Use --reuse to inherit the current task; --provider overrides the provider, and any --role arguments replace the entire inherited role list independently of --file. Omit --name and --role to continue the current naming sequence. Pass --name "short description" to start a new sequence at #1. Set the start time with --at "now + 5 minutes"; the default is one minute from now. Add --file path to include a text file; repeat for more files. To continue this task, run %q schedule --reuse. Append an instruction with --prompt "handoff". If you supply --file paths with --reuse, they replace the inherited ordinary file list; repeat --file to supply the complete new list. To run a build or test, run %q job --resource build-test --command CMD [--arg ARG ...] | %q schedule --provider NAME --continue. Each continuation accepts one job. To review several checks together, run them in one script and submit that script as the job. Use --command without --resource for ordinary jobs. Share the Job ID printed on submission. Any executor can use schedule --after-job ID with a task and provider, or with --reuse, to consume the result once ready. Choose any available provider for the continuation. You can also finish the task yourself.' "$cli" "$provider" "${providers[*]}" "$cli" "$cli" "$cli"
 fi
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT
@@ -252,8 +260,12 @@ printf '\n\n[RecursiveServitorCLI]\nGeneration: %s\nCountdown: %s\nInspect this 
   "$generation" "$countdown" "$cli" "$RECURSIVE_SERVITOR_CLI_RUN_ID" "$delegation" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer"
 
 export RECURSIVE_SERVITOR_CLI_RUN_ID
+unset RECURSIVE_SERVITOR_CLI_JOB_ID
+export RECURSIVE_SERVITOR_CLI_AFTER_JOB=$after_job
 export RECURSIVE_SERVITOR_CLI_RECORDER=${scheduler%/*}/lib/record
 if (( continuation )); then
+  read -r RECURSIVE_SERVITOR_CLI_JOB_ID < /proc/sys/kernel/random/uuid
+  export RECURSIVE_SERVITOR_CLI_JOB_ID
   printf -v RECURSIVE_SERVITOR_CLI_JOB '%q ' "${job[@]}"
   export RECURSIVE_SERVITOR_CLI_JOB
   export RECURSIVE_SERVITOR_CLI_JOB_RESOURCE=$job_resource
@@ -327,12 +339,21 @@ render() {
     esac
   done < "$RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST"
 }
+evidence=$RECURSIVE_SERVITOR_CLI_RUN_DIR/evidence
+if [ -n "${RECURSIVE_SERVITOR_CLI_AFTER_JOB:-}" ]; then
+  record job_wait "$RECURSIVE_SERVITOR_CLI_AFTER_JOB" '' 0 "$$"
+  if ! perl "${RECURSIVE_SERVITOR_CLI_RECORDER%/*}/await-job" "$RECURSIVE_SERVITOR_CLI_AFTER_JOB" > "$evidence" 2>&1; then
+    cp -- "$evidence" "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"
+    save_recovery input
+    exit 1
+  fi
+fi
 if ! render > "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"; then
   save_recovery input
   printf 'Input resolution failed. Recovery file: %s\n' "$recovery" >&2
   exit 2
 fi
-evidence=$RECURSIVE_SERVITOR_CLI_RUN_DIR/evidence
+if [ -n "${RECURSIVE_SERVITOR_CLI_AFTER_JOB:-}" ]; then append_literal "$evidence"; fi
 if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" ]; then
   status=0
   if [ "${RECURSIVE_SERVITOR_CLI_JOB_RESOURCE:-none}" = build-test ]; then
@@ -376,8 +397,11 @@ if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" ]; then
     record job "$RECURSIVE_SERVITOR_CLI_JOB" "$evidence" 0 "$$"
     bash -c 'mapfile -d "" -t argv < "$1" && exec -- "${argv[@]}"' bash "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" </dev/null > "$evidence" 2>&1 || status=$?
   fi
-  record job_exit "$status" "$evidence" 0 "$$"
   printf '\nExit status: %s\n' "$status" >> "$evidence"
+  results=${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/job-results
+  (umask 077; mkdir -p -- "$results"; cp -- "$evidence" "$results/$RECURSIVE_SERVITOR_CLI_JOB_ID.tmp")
+  mv -- "$results/$RECURSIVE_SERVITOR_CLI_JOB_ID.tmp" "$results/$RECURSIVE_SERVITOR_CLI_JOB_ID"
+  record job_exit "$status" "$evidence" 0 "$$"
   append_literal "$evidence"
 fi
 worker=$RECURSIVE_SERVITOR_CLI_WORKER
@@ -434,6 +458,7 @@ if LC_MESSAGES=C at -- "$at_time" < "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission"
   at_id=$(sed -nE 's/^job ([0-9]+) at .*/\1/p' <<< "$receipt")
   at_date=$(sed -nE 's/^job [0-9]+ at (.*)$/\1/p' <<< "$receipt")
   "$RECURSIVE_SERVITOR_CLI_RECORDER" queued "$at_id" "$at_date"
+  if (( continuation )); then printf 'Job ID: %s\n' "$RECURSIVE_SERVITOR_CLI_JOB_ID" >&2; fi
   printf 'recursive-servitor monitor %s\n' "$RECURSIVE_SERVITOR_CLI_RUN_ID" >&2
 else
   status=$?

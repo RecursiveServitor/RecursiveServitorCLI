@@ -89,6 +89,19 @@ Run `recursive-servitor monitor` in the same Git worktree (or the same submissio
 
 New submissions write local metadata to `${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/runs.sqlite3`. The monitor reads it on demand. A missing runner or queued job is shown with an unknown outcome. Runs submitted before this feature have no record. SQLite retains metadata after completion. Successful provider output is only available live.
 
+### Subscribe to an existing job
+
+A successful `job | schedule --continue` submission prints a separate **Job ID** on stderr. The producer's run timeline also includes a `job_id` event. Share the full job UUID with any executor using the same account and state directory.
+
+```sh
+recursive-servitor schedule --after-job "$job_id" --provider reviewer \
+  --role roles/common.md --role roles/reviewer.md --prompt "Review the build result"
+```
+
+Use `--reuse --after-job "$job_id"` to carry the subscriber's own task forward. Each submission creates one child of the caller with normal generation and countdown rules. The scheduler records the dependency at creation. Its runner starts at `now` by default (or the requested `--at` time) and waits locally without invoking a provider or acquiring a build slot. Once the result exists it loads the current role and attachment files and starts the provider. Late subscribers read the same result immediately at runner startup. A nonzero command exit is delivered as evidence; stopping the producer before publication fails the waiting run. Stopping a subscriber follows its own run tree.
+
+Job results, including combined output and exit status, are retained under the RSCLI state directory in `job-results/`. Each waiting runner checks once per second. Jobs submitted before this feature have no shareable ID.
+
 ## Provider failures
 
 Every adapter supports `RECURSIVE_SERVITOR_CLI_<NAME>_FALLBACK`. Uppercase the adapter name and replace each hyphen with two underscores (`my-agent` becomes `MY__AGENT`). For example, `export RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK=copilot` sends failed Codex turns to Copilot. Set `RECURSIVE_SERVITOR_CLI_COPILOT_FALLBACK=codex` for the reverse direction.

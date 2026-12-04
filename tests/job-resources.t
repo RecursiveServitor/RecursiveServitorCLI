@@ -36,7 +36,7 @@ run_queued() (
   exec /bin/sh "$QUEUE_DIR/$id.script"
 )
 
-echo '1..10'
+echo '1..14'
 if recursive-servitor job --resource unknown --command true >/dev/null 2>unknown-error; then
   echo 'unknown resource unexpectedly accepted' >&2
   exit 1
@@ -142,3 +142,71 @@ for format in counted v1 raw; do
   done
 done
 echo 'ok 10 - counted and legacy streams preserve literal arguments'
+
+source_parent=$(cat /proc/sys/kernel/random/uuid)
+review_parent=$(cat /proc/sys/kernel/random/uuid)
+for parent in "$source_parent" "$review_parent"; do
+  RECURSIVE_SERVITOR_CLI_RUN_ID=$parent "$root/lib/record" create '' codex now 0 ''
+done
+export RECURSIVE_SERVITOR_CLI_RUN_ID=$source_parent
+recursive-servitor job sh -c 'echo ran >> "$TEST_DIR/count"; echo shared-output; exit 7' |
+  recursive-servitor schedule --provider codex --continue 2>source-receipt
+owner=$(tail -n1 queue/order)
+job_id=$(sed -n 's/^Job ID: //p' source-receipt)
+[[ -n $job_id && $job_id != "$owner" ]]
+export RECURSIVE_SERVITOR_CLI_RUN_ID=$review_parent
+subscribe() {
+  recursive-servitor schedule --after-job "$job_id" --provider codex --role role.md --prompt "$1" 2>sub-receipt
+}
+echo 'Subscriber role' > role.md
+subscribe 'cancel this subscriber only'
+discard=$(tail -n1 queue/order)
+run_queued "$discard" > discarded-log 2>&1 &
+discard_pid=$!
+for ((i=0;i<100;i++)); do
+  [[ $(sqlite3 -cmd '.timeout 5000' "$db" "SELECT state FROM runs WHERE id='$discard'") == job_wait ]] && break
+  sleep .02
+done
+recursive-servitor stop --run-id "$discard"
+wait "$discard_pid" || true
+[[ ! -e provider-$discard && $(sqlite3 "$db" "SELECT state FROM runs WHERE id='$discard'") == stopped ]]
+subscribe early
+early=$(tail -n1 queue/order)
+run_queued "$early" > early-log 2>&1 &
+waiter=$!
+for ((i=0;i<100;i++)); do
+  [[ $(sqlite3 -cmd '.timeout 5000' "$db" "SELECT state FROM runs WHERE id='$early'") == job_wait ]] && break
+  sleep .02
+done
+[[ ! -e provider-$early ]]
+subscribe second
+second=$(tail -n1 queue/order)
+run_queued "$owner"
+wait "$waiter"
+run_queued "$second"
+subscribe late
+late=$(tail -n1 queue/order)
+run_queued "$late"
+for run in "$early" "$second" "$late"; do
+  [[ $(sqlite3 "$db" "SELECT parent FROM runs WHERE id='$run'") = "$review_parent" ]]
+  grep -Fxq 'Subscriber role' "provider-$run"
+  grep -Fxq shared-output "provider-$run"
+  grep -Fxq 'Exit status: 7' "provider-$run"
+done
+[[ $(cat count) == ran ]]
+echo 'ok 11 - independent early and late subscribers receive the same failed result once per run'
+
+job_id=$(sqlite3 "$db" "SELECT id FROM jobs WHERE run='$stoppable'")
+subscribe cancelled
+cancelled=$(tail -n1 queue/order)
+if run_queued "$cancelled"; then exit 1; fi
+[[ ! -e provider-$cancelled && $(sqlite3 "$db" "SELECT state FROM runs WHERE id='$cancelled'") == failed ]]
+echo 'ok 12 - stopped source fails subscribers without starting a provider'
+
+job_id=$(cat /proc/sys/kernel/random/uuid)
+before=$(wc -l < queue/order)
+if subscribe unknown; then exit 1; fi
+[[ $(wc -l < queue/order) = "$before" ]]
+grep -q unknown_job_id sub-receipt
+echo 'ok 13 - unknown job rolls back subscriber registration before scheduling'
+echo 'ok 14 - cancelling an independent subscriber leaves the producer and siblings runnable'

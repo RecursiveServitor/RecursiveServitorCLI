@@ -114,7 +114,7 @@ sub snapshot {
     my $where = $exact ? '1' : project_filter();
     my $rows = Runs::query(1, defined($prefix)
         ? "$select_run WHERE $where AND id LIKE '$prefix%' LIMIT 2"
-        : "$select_run WHERE $where AND (state IN ('submitting','queued','starting','job','job_exit','resource_wait','resource_acquired','provider','provider_error','stopping')"
+        : "$select_run WHERE $where AND (state IN ('submitting','queued','starting','job','job_exit','job_wait','resource_wait','resource_acquired','provider','provider_error','stopping')"
           . " OR (state IN ('failed','rejected')" . ($all ? "" : " AND updated > unixepoch() - 300") . ")"
           . ($all ? " OR id=root" : "") . ") ORDER BY project,root,branch,generation,id");
     my $queue;

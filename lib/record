@@ -25,6 +25,7 @@ process_identity() {
 name_event=
 role_event=
 receipt_check=
+job_sql=
 guard_id=$id
 action=$1
 shift
@@ -42,6 +43,16 @@ case $action in
     parent=$(quote "$1")
     process_identity "$PPID"
     resource_sql="INSERT INTO run_resources(run,submitter,identity) VALUES($id,$PPID,$(quote "$identity"));"
+    if [[ -n ${RECURSIVE_SERVITOR_CLI_JOB_ID:-} ]]; then
+      job=$(quote "$RECURSIVE_SERVITOR_CLI_JOB_ID")
+      job_sql="INSERT INTO jobs(id,run,command,resource) VALUES($job,$id,$(quote "$RECURSIVE_SERVITOR_CLI_JOB"),$(quote "$RECURSIVE_SERVITOR_CLI_JOB_RESOURCE"));
+        INSERT INTO events VALUES($id,unixepoch(),'job_id',$job);"
+    elif [[ -n ${RECURSIVE_SERVITOR_CLI_AFTER_JOB:-} ]]; then
+      job=$(quote "$RECURSIVE_SERVITOR_CLI_AFTER_JOB")
+      job_sql="CREATE TEMP TABLE dependency(ok INTEGER CONSTRAINT unknown_job_id CHECK(ok=1));
+        INSERT INTO dependency SELECT EXISTS(SELECT 1 FROM jobs WHERE id=$job);
+        INSERT INTO events VALUES($id,unixepoch(),'after_job',$job);"
+    fi
     guard_id=$parent
     provider=$(quote "$2")
     when=$(quote "$3")
@@ -95,8 +106,14 @@ case $action in
       UPDATE runs SET state='rejected',detail=$(quote "$1"),updated=unixepoch() WHERE id=$id AND state='submitting';"
     ;;
   *)
+    if [[ $action == job_exit && -n ${RECURSIVE_SERVITOR_CLI_JOB_ID:-} ]]; then
+      job_sql="UPDATE jobs SET exit_status=$(quote \"$1\") WHERE run=$id;"
+    fi
     process_identity "${4:-}"
     if [[ $action == starting && -n ${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT:-} ]]; then
+      if [[ -n ${RECURSIVE_SERVITOR_CLI_JOB_ID:-} ]]; then
+        job_sql="UPDATE jobs SET runner=$4,identity=$(quote "$identity") WHERE run=$id;"
+      fi
       workdir=${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT%/*}
       stamp=$(stat -c '%d:%i' -- "$workdir")
       resource_sql="INSERT INTO run_resources(run,workdir,stamp) VALUES($id,$(quote "$workdir"),$(quote "$stamp"))
@@ -109,12 +126,14 @@ case $action in
 esac
 result=$(sqlite3 -batch -bail -cmd '.timeout 10000' "$dir/runs.sqlite3" <<SQL
 BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,run TEXT UNIQUE,command TEXT,resource TEXT,runner INTEGER,identity TEXT,exit_status INTEGER);
 CREATE TABLE IF NOT EXISTS stopped(run TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS run_resources(run TEXT PRIMARY KEY,submitter INTEGER,identity TEXT,workdir TEXT,stamp TEXT);
 CREATE TEMP TABLE stop_guard(ok INTEGER CONSTRAINT branch_was_stopped CHECK(ok=1));
 INSERT INTO stop_guard SELECT 0 FROM stopped WHERE run=$guard_id;
 $sql
 INSERT INTO events SELECT id,updated,state,detail FROM runs WHERE id=$id AND changes()>0;
+$job_sql
 $name_event
 $role_event
 $resource_sql

@@ -1,0 +1,32 @@
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use Runs;
+use File::Copy qw(copy);
+
+$| = 1;
+my ($id) = @ARGV;
+my $runner_gone = 0;
+my $job = Runs::quote_sql($id);
+my $result = "$Runs::dir/job-results/$id";
+while (1) {
+    my ($row) = @{Runs::query(1, "SELECT j.exit_status,j.command,j.resource,j.runner,j.identity,r.state,
+        EXISTS(SELECT 1 FROM stopped WHERE run=j.run) AS stopped
+        FROM jobs j JOIN runs r ON r.id=j.run WHERE j.id=$job")};
+    die "Unknown job $id\n" unless $row;
+    if (defined $row->{exit_status}) {
+        binmode STDOUT;
+        print "\n\n[Job $id]\nResource: $row->{resource}\nCommand: $row->{command}\nOutput:\n";
+        copy($result, \*STDOUT) or die "Read job result: $!\n";
+        exit 0;
+    }
+    die "Job $id ended without a result ($row->{state})\n"
+        if $row->{stopped} || $row->{state} =~ /^(?:failed|finished|rejected|stopped)$/;
+    if ($row->{runner} && Runs::identity($row->{runner}) ne $row->{identity}) {
+        # Completion may have committed between the query and the PID check.
+        next unless $runner_gone++;
+        die "Runner for job $id exited without publishing a result\n";
+    }
+    sleep 1;
+}
