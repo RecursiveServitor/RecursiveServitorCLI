@@ -1,6 +1,12 @@
 #!/bin/bash
 set -eu
 
+emit_job() {
+  local resource=$1
+  shift
+  printf '%s\0' RECURSIVE_SERVITOR_CLI_JOB_V2 "$resource" "$#" "$@"
+}
+
 case ${1:-} in
   --command|--arg|--resource)
     unset command
@@ -26,10 +32,7 @@ case ${1:-} in
       none|build-test) ;;
       *) echo "Unknown resource class '$resource'. Available: build-test" >&2; exit 2 ;;
     esac
-    # Versioned NUL-delimited envelope. schedule --continue also accepts
-    # pre-envelope positional job streams for backward compatibility.
-    printf '%s\0%s\0%s\0' RECURSIVE_SERVITOR_CLI_JOB_V1 "$resource" "$command"
-    if (( ${#args[@]} )); then printf '%s\0' "${args[@]}"; fi
+    emit_job "$resource" "$command" "${args[@]}"
     exit 0
     ;;
   -h|--help)
@@ -37,7 +40,7 @@ case ${1:-} in
 Usage: recursive-servitor job [--resource CLASS] --command CMD [--arg ARG ...]
        recursive-servitor job command [arg ...]
 
-Encode a command for a scheduled continuation. Named arguments preserve
+Pipe exactly one job into each schedule --continue invocation. Named arguments preserve
 empty values and spaces. Resource classes are admitted by the shared job
 runner, across all projects and worktrees:
 
@@ -53,4 +56,4 @@ HELP
 esac
 
 [ -n "${1:-}" ] || { echo 'Usage: recursive-servitor job command [arg ...]' >&2; exit 2; }
-printf '%s\0' "$@"
+emit_job none "$@"

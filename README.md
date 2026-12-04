@@ -70,7 +70,7 @@ recursive-servitor job --resource build-test --command dotnet --arg build --arg 
 
 The command runs in the submitting directory at the requested time. When it exits, the selected provider starts immediately, including on failure. Its prompt contains the caller’s original task and attached files, then the command, combined stdout and stderr, exit status, and a fresh RecursiveServitorCLI footer. Further jobs carry earlier results forward.
 
-`recursive-servitor job` writes the command and its arguments as a NUL-delimited stream. `recursive-servitor schedule` queues them for later execution. Shell quoting preserves argument boundaries, including spaces and empty arguments. Each submission retains its own ordered input manifest (literal prompts, live file references and immutable execution evidence) so the caller can exit or schedule other jobs. A continuation counts as one child. A leaf cannot submit a job.
+`recursive-servitor job` writes the command and its arguments as a NUL-delimited stream. `recursive-servitor schedule` queues them for later execution. Shell quoting preserves argument boundaries, including spaces and empty arguments. Each submission retains its own ordered input manifest (literal prompts, live file references and immutable execution evidence) so the caller can exit or schedule other jobs. Pipe exactly one job into each `schedule --continue` invocation. Submit separate pipelines for separate commands. A continuation counts as one child. A leaf cannot submit a job.
 
 ## Monitor runs
 

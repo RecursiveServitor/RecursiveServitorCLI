@@ -36,7 +36,7 @@ run_queued() (
   exec /bin/sh "$QUEUE_DIR/$id.script"
 )
 
-echo '1..8'
+echo '1..10'
 if recursive-servitor job --resource unknown --command true >/dev/null 2>unknown-error; then
   echo 'unknown resource unexpectedly accepted' >&2
   exit 1
@@ -118,3 +118,26 @@ recursive-servitor stop --run-id "$stoppable"
 wait "$stoppable_pid" || true
 [[ $(sqlite3 "$db" "SELECT state FROM runs WHERE id='$stoppable'") = stopped ]]
 echo 'ok 8 - resource runner can be stopped by its recorded PID and releases its lock'
+
+before=$(wc -l < queue/order)
+{ recursive-servitor job true; recursive-servitor job --command false; } > combined
+if recursive-servitor schedule --provider codex --continue < combined 2>error; then exit 1; fi
+grep -Fq 'exactly one job' error
+[[ $(wc -l < queue/order) = "$before" ]]
+echo 'ok 9 - concatenated positional and named submissions fail before queueing'
+
+for format in counted v1 raw; do
+  argv=(printf '<%s>\n' '' 'two words' RECURSIVE_SERVITOR_CLI_JOB_V2)
+  case $format in
+    counted) recursive-servitor job "${argv[@]}" > payload ;;
+    v1) printf '%s\0' RECURSIVE_SERVITOR_CLI_JOB_V1 none "${argv[@]}" > payload ;;
+    raw) printf '%s\0' "${argv[@]}" > payload ;;
+  esac
+  recursive-servitor schedule --provider codex --continue < payload 2>receipt
+  id=$(tail -n1 queue/order)
+  run_queued "$id"
+  for value in '<>' '<two words>' '<RECURSIVE_SERVITOR_CLI_JOB_V2>'; do
+    grep -Fxq "$value" "provider-$id"
+  done
+done
+echo 'ok 10 - counted and legacy streams preserve literal arguments'
