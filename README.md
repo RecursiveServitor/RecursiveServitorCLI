@@ -78,6 +78,7 @@ The command runs in the submitting directory at the requested time. When it exit
 
 In an interactive `monitor --watch`, use Up/Down to select a run, Left/Right to collapse or expand its branch, and Enter to inspect its timeline and live output. Up/Down scroll the inspector. Escape returns to the selected run and `q` quits. The `job_exit` event records the command status separately from provider completion.
 
+Jobs that write large logs to their own files can opt in to live display. The job receives `RECURSIVE_SERVITOR_CLI_JOB_LIVE_LOG`, a private registration path. Atomically publish two NUL-terminated fields there: the log's `stat -c '%d:%i'` identity and its absolute path. The monitor reads the final 8 KiB directly from that same regular file while the job runs. Invalid or unavailable registrations fall back to normal job output. This does not change the durable result or the continuation input; the runner removes the registration before starting the provider.
 
 The optional `recursive-servitor monitor` command also requires Perl with its standard modules.
 

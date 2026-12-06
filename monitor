@@ -7,6 +7,7 @@ use Runs;
 use Getopt::Long qw(GetOptions);
 use POSIX qw(strftime ICANON ECHO TCSANOW VMIN VTIME);
 use IO::Select;
+use Fcntl qw(O_RDONLY O_NONBLOCK O_NOFOLLOW);
 use Encode qw(encode_utf8);
 binmode STDOUT, ':encoding(UTF-8)';
 my ($watch,$all,$help);
@@ -108,6 +109,27 @@ sub watch_chain {
         push @stack, map { [$_,$depth+1] } reverse @{$children{$r->{id}} // []};
     }
 }
+# The job may register its existing output file for display only. Bind the
+# registration to the file identity so a reused scratch path cannot show
+# another job's output. Neither this file nor its contents enter the prompt.
+sub live_job_log {
+    my ($r) = @_;
+    return unless $r->{state} eq 'job' && $r->{output};
+    my $registration = encode_utf8($r->{output}) . '.live';
+    sysopen(my $ref, $registration, O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+        or return;
+    return unless -f $ref && -O $ref && -s $ref <= 16384;
+    my $size = read $ref, my $data, 16385;
+    return unless defined $size && $size <= 16384;
+    my ($identity, $path) = $data =~ /\A([0-9]+:[0-9]+)\0(\/[^\0]+)\0\z/;
+    return unless defined $path;
+    sysopen(my $log, $path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW) or return;
+    my @stat = stat $log;
+    return unless @stat && -f $log && -O $log
+        && "$stat[0]:$stat[1]" eq $identity;
+    return $log;
+}
+
 sub snapshot {
     unless (-e $Runs::db) { print "No recorded runs.\n"; return }
     my $exact = defined($prefix) && $prefix =~ /\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/;
@@ -135,8 +157,11 @@ sub snapshot {
         for (@$events) { print clock_time($_->{time}),"  $_->{state}  ",safe($_->{detail}),"\n" }
         my $children=Runs::query(1,"SELECT id,state FROM runs WHERE parent='$r->{id}' ORDER BY rowid");
         for (@$children) { print "Child $_->{id}  $_->{state}\n" }
-        if ($r->{output} && open my $log,'<:raw',encode_utf8($r->{output})) {
-            my $start = $r->{skip} || 0;
+        my $live = live_job_log($r);
+        my $log;
+        if (($log = $live) || ($r->{output} && open $log,'<:raw',encode_utf8($r->{output}))) {
+            print "Live job output (last 8 KiB)\n" if $live;
+            my $start = $live ? 0 : ($r->{skip} || 0);
             my $end = -s $log;
             $start = $end-8192 if $end-$start > 8192;
             seek $log,$start,0;

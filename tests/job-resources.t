@@ -25,6 +25,7 @@ echo "job $n at tomorrow" >&2
 SH
 cat > codex <<'SH'
 #!/bin/sh
+[ -z "${RECURSIVE_SERVITOR_CLI_JOB_LIVE_LOG+x}" ] || exit 92
 cat > "$TEST_DIR/provider-$RECURSIVE_SERVITOR_CLI_RUN_ID"
 SH
 chmod +x at codex
@@ -36,7 +37,7 @@ run_queued() (
   exec /bin/sh "$QUEUE_DIR/$id.script"
 )
 
-echo '1..14'
+echo '1..16'
 if recursive-servitor job --resource unknown --command true >/dev/null 2>unknown-error; then
   echo 'unknown resource unexpectedly accepted' >&2
   exit 1
@@ -210,3 +211,60 @@ if subscribe unknown; then exit 1; fi
 grep -q unknown_job_id sub-receipt
 echo 'ok 13 - unknown job rolls back subscriber registration before scheduling'
 echo 'ok 14 - cancelling an independent subscriber leaves the producer and siblings runnable'
+
+# The registered log is separate from the durable result. Inspect the active
+# job from inside its command so no timing assumptions are needed.
+cat > live-job <<'SH'
+#!/bin/bash
+set -euo pipefail
+log="$TEST_DIR/live log"
+ref=${RECURSIVE_SERVITOR_CLI_JOB_LIVE_LOG:?}
+id=$RECURSIVE_SERVITOR_CLI_RUN_ID
+inspect() { recursive-servitor monitor --run-id "$id" > "$TEST_DIR/live-view"; }
+register() { printf '%s\0%s\0' "$(stat -c '%d:%i' "$1")" "$1" > "$ref"; }
+echo normal-result
+printf 'old-display-only\n' > "$log"
+head -c 9000 /dev/zero | tr '\0' x >> "$log"
+printf '\nfirst-display-only\n' >> "$log"
+register "$log"
+inspect
+grep -Fq 'Live job output (last 8 KiB)' "$TEST_DIR/live-view"
+grep -Fxq first-display-only "$TEST_DIR/live-view"
+! grep -Fq old-display-only "$TEST_DIR/live-view" || exit 1
+printf 'second-display-only\n' >> "$log"
+inspect
+grep -Fxq second-display-only "$TEST_DIR/live-view"
+# Keep the old inode alive while replacing the path.
+mv "$log" "$log.old"
+echo wrong-identity > "$log"
+inspect
+! grep -Fq wrong-identity "$TEST_DIR/live-view" || exit 1
+grep -Fxq normal-result "$TEST_DIR/live-view"
+rm "$log"
+ln -s "$log.old" "$log"
+register "$log.old"
+printf '%s\0%s\0' "$(stat -c '%d:%i' "$log.old")" "$log" > "$ref"
+inspect
+! grep -Fq first-display-only "$TEST_DIR/live-view" || exit 1
+grep -Fxq normal-result "$TEST_DIR/live-view"
+rm "$ref"
+printf 'malformed' > "$ref"
+inspect
+grep -Fxq normal-result "$TEST_DIR/live-view"
+rm -f "$ref" "$log" "$log.old"
+echo end-result
+SH
+for mode in none build-test; do
+  recursive-servitor job --resource "$mode" --command /bin/bash --arg "$tmp/live-job" |
+    recursive-servitor schedule --provider codex --continue 2>live-receipt
+  live_run=$(tail -n1 queue/order)
+  live_job=$(sed -n 's/^Job ID: //p' live-receipt)
+  run_queued "$live_run"
+  grep -Fxq normal-result "provider-$live_run"
+  grep -Fxq end-result "provider-$live_run"
+  grep -Fxq 'Exit status: 0' "provider-$live_run"
+  ! grep -Fq display-only "provider-$live_run" || exit 1
+  ! grep -Fq display-only "$XDG_STATE_HOME/recursiveservitorcli/job-results/$live_job" || exit 1
+done
+echo 'ok 15 - active job display follows the existing bounded log and rejects stale identities, symlinks and malformed references'
+echo 'ok 16 - classified and ordinary jobs retain only their normal result in continuation input and durable evidence'

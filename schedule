@@ -355,6 +355,7 @@ if ! render > "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"; then
 fi
 if [ -n "${RECURSIVE_SERVITOR_CLI_AFTER_JOB:-}" ]; then append_literal "$evidence"; fi
 if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" ]; then
+  export RECURSIVE_SERVITOR_CLI_JOB_LIVE_LOG=$evidence.live
   status=0
   if [ "${RECURSIVE_SERVITOR_CLI_JOB_RESOURCE:-none}" = build-test ]; then
     resource_dir=${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/resources
@@ -397,6 +398,8 @@ if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" ]; then
     record job "$RECURSIVE_SERVITOR_CLI_JOB" "$evidence" 0 "$$"
     bash -c 'mapfile -d "" -t argv < "$1" && exec -- "${argv[@]}"' bash "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job" </dev/null > "$evidence" 2>&1 || status=$?
   fi
+  unset RECURSIVE_SERVITOR_CLI_JOB_LIVE_LOG
+  rm -f -- "$evidence.live"
   printf '\nExit status: %s\n' "$status" >> "$evidence"
   results=${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/job-results
   (umask 077; mkdir -p -- "$results"; cp -- "$evidence" "$results/$RECURSIVE_SERVITOR_CLI_JOB_ID.tmp")
