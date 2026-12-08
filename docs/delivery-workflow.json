@@ -1,0 +1,28 @@
+{
+  "initial": "specification",
+  "states": ["specification","writing_tests","defining_work","implementing","testing","reviewing","integrating","blocked","done","cancelled"],
+  "terminal": ["done", "cancelled"],
+  "transitions": [
+    {"from": "specification", "name": "publish_spec", "to": "writing_tests", "requires": ["spec"]},
+    {"from": "writing_tests", "name": "record_suite", "to": "defining_work", "requires": ["suite"]},
+    {"from": "defining_work", "name": "pin_work", "to": "implementing", "requires": ["work", "suite"]},
+    {"from": "implementing", "name": "submit_candidate", "to": "testing", "requires": ["candidate"]},
+    {"from": "implementing", "name": "worker_failed", "to": "blocked", "requires": ["failure"]},
+    {"from": "blocked", "name": "retry_work", "to": "implementing", "requires": ["resolution"]},
+    {"from": "testing", "name": "tests_failed", "to": "implementing", "requires": ["candidate", "suite", "report"]},
+    {"from": "testing", "name": "tests_passed", "to": "reviewing", "requires": ["candidate", "suite", "report"]},
+    {"from": "reviewing", "name": "request_changes", "to": "implementing", "requires": ["candidate", "findings"]},
+    {"from": "reviewing", "name": "approve", "to": "integrating", "requires": ["candidate", "verdict"]},
+    {"from": "integrating", "name": "retry_integration", "to": "integrating", "requires": ["candidate", "failure"]},
+    {"from": "integrating", "name": "retest_candidate", "to": "testing", "requires": ["candidate", "integration_record"]},
+    {"from": "integrating", "name": "record_integration", "to": "done", "requires": ["candidate", "integrated_commit", "verification"]},
+    {"from": "specification", "name": "cancel", "to": "cancelled", "requires": ["reason"]},
+    {"from": "writing_tests", "name": "cancel", "to": "cancelled", "requires": ["reason"]},
+    {"from": "defining_work", "name": "cancel", "to": "cancelled", "requires": ["reason"]},
+    {"from": "implementing", "name": "cancel", "to": "cancelled", "requires": ["reason"]},
+    {"from": "testing", "name": "cancel", "to": "cancelled", "requires": ["reason"]},
+    {"from": "reviewing", "name": "cancel", "to": "cancelled", "requires": ["reason"]},
+    {"from": "integrating", "name": "cancel", "to": "cancelled", "requires": ["reason"]},
+    {"from": "blocked", "name": "cancel", "to": "cancelled", "requires": ["reason"]}
+  ]
+}

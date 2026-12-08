@@ -5,9 +5,8 @@ use FindBin;
 use lib "$FindBin::Bin/lib";
 use Runs;
 use ProjectScope;
+use StateDB;
 use Encode qw(decode FB_CROAK LEAVE_SRC);
-use File::Path qw(make_path);
-use File::Temp qw(tempfile);
 use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
 use JSON::PP;
 
@@ -114,53 +113,6 @@ umask 0077;
 my $project = qsql(ProjectScope::key());
 my $db = "$Runs::dir/telos.sqlite3";
 
-# Feed SQL on stdin so Markdown bodies are not constrained by argv size.
-sub query {
-    my ($sql, $readonly) = @_;
-    my ($input) = tempfile(UNLINK => 1);
-    print {$input} "PRAGMA foreign_keys=ON;\n", $sql, "\n" or die "SQLite input: $!\n";
-    seek($input, 0, 0) or die "SQLite input: $!\n";
-    my ($errors) = tempfile(UNLINK => 1);
-    my $pid = open my $pipe, '-|';
-    die "Fork SQLite: $!\n" unless defined $pid;
-    if (!$pid) {
-        open STDERR, '>&', $errors or die "SQLite stderr: $!\n";
-        open STDIN, '<&', $input or die "SQLite stdin: $!\n";
-        exec 'sqlite3', ($readonly ? '-readonly' : ()), '-batch', '-bail',
-            '-cmd', '.timeout 10000', '-json', $db or die "sqlite3: $!\n";
-    }
-    local $/;
-    my $out = <$pipe> // '';
-    unless (close $pipe) {
-        seek($errors, 0, 0) or die "SQLite errors: $!\n";
-        my $error = <$errors> // "sqlite3 failed\n";
-        if ($error =~ /(?:database is locked|database table is locked|database schema is locked)/i) {
-            print STDERR "Telos database is busy\n";
-            exit 75;
-        }
-        die $error;
-    }
-    return length($out) ? decode_json($out) : [];
-}
-
-sub init_db {
-    my $version = -f $db ? query('PRAGMA user_version;', 1)->[0]{user_version} : 0;
-    return if $version == 1;
-    die "Unsupported Telos schema version $version\n" if $version != 0;
-    make_path($Runs::dir);
-    open my $fh, '<', "$FindBin::Bin/lib/telos.sql" or die "Telos schema: $!\n";
-    local $/;
-    my $schema = <$fh>;
-    query("BEGIN IMMEDIATE;\n$schema\nCOMMIT;", 0);
-}
-
-# Named CHECK failures abort the whole write before any output is published.
-sub guard {
-    my ($name, $condition) = @_;
-    return "CREATE TEMP TABLE guard_$name (ok INTEGER CONSTRAINT $name CHECK (ok=1));
-            INSERT INTO guard_$name VALUES(CASE WHEN ($condition) THEN 1 ELSE 0 END);";
-}
-
 sub spec_row {
     my ($where) = @_;
     return "SELECT s.id,s.title,s.created_at,s.current_revision,r.revision,r.body,r.published_at
@@ -195,7 +147,7 @@ sub publish_spec {
         die "--title applies to the first publication\n" if defined $opt{title};
         $id = qsql(required('id'));
         my $expected = number('expected', 1);
-        $sql = guard('spec_revision_conflict', "EXISTS (SELECT 1 FROM specs
+        $sql = StateDB::guard('spec_revision_conflict', "EXISTS (SELECT 1 FROM specs
             WHERE project=$project AND id=$id AND current_revision=$expected)");
         $sql .= "UPDATE specs SET current_revision=current_revision+1 WHERE id=$id;";
     } else {
@@ -215,7 +167,7 @@ sub create_work {
     my $instructions = markdown('instructions-file');
     my $criteria = markdown('criteria-file');
     my $id = qsql(uuid());
-    return guard('unknown_spec_revision', "EXISTS (SELECT 1 FROM specs s
+    return StateDB::guard('unknown_spec_revision', "EXISTS (SELECT 1 FROM specs s
         JOIN spec_revisions r ON r.spec_id=s.id
         WHERE s.project=$project AND s.id=$spec AND r.revision=$rev)")
         . "INSERT INTO work_items(id,spec_id,spec_revision,created_at,current_revision)
@@ -236,7 +188,7 @@ sub acceptance_row {
 sub change_work {
     my $id = qsql(required('id'));
     my $expected = number('expected', 1);
-    my $sql = guard('work_revision_conflict', "EXISTS (SELECT 1 FROM telos_work WHERE
+    my $sql = StateDB::guard('work_revision_conflict', "EXISTS (SELECT 1 FROM telos_work WHERE
         project=$project AND id=$id AND revision=$expected AND revision=current_revision AND state='open')");
     if ($command eq 'work revise') {
         my $instructions = markdown('instructions-file');
@@ -252,7 +204,7 @@ sub change_work {
         my @evidence = map { qsql($_) } sort keys %evidence;
         die "Supply at least one --evidence ID\n" unless @evidence;
         my $ids = join(',', @evidence);
-        $sql .= guard('evidence_revision_conflict', "(SELECT count(*) FROM evidence v
+        $sql .= StateDB::guard('evidence_revision_conflict', "(SELECT count(*) FROM evidence v
             JOIN executions e ON e.seq=v.execution WHERE e.project=$project AND e.work_id=$id
             AND e.work_revision=$expected AND v.id IN ($ids))=" . scalar(@evidence));
         return $sql . "INSERT INTO acceptances VALUES($id,$expected,unixepoch(),$rationale);
@@ -265,11 +217,11 @@ sub change_work {
 sub create_execution {
     my $id = qsql(required('id'));
     my ($work, $rev) = parse_ref();
-    return guard('unknown_work_revision', "EXISTS (SELECT 1 FROM telos_work
+    return StateDB::guard('unknown_work_revision', "EXISTS (SELECT 1 FROM telos_work
         WHERE project=$project AND id=$work AND revision=$rev)")
         . "INSERT INTO executions(project,id,work_id,work_revision) VALUES($project,$id,$work,$rev)
            ON CONFLICT(project,id) DO NOTHING;"
-        . guard('execution_id_conflict', "EXISTS (SELECT 1 FROM executions WHERE project=$project
+        . StateDB::guard('execution_id_conflict', "EXISTS (SELECT 1 FROM executions WHERE project=$project
            AND id=$id AND work_id=$work AND work_revision=$rev)")
         . execution_row("id=$id");
 }
@@ -297,7 +249,7 @@ sub update_execution {
     die "Supply execution metadata or --status\n" unless @set;
     my $where = join(' AND ', "project=$project", "id=$id", @conditions);
     my $set = join(',', @set);
-    return guard('execution_update_conflict', "EXISTS (SELECT 1 FROM executions WHERE $where)")
+    return StateDB::guard('execution_update_conflict', "EXISTS (SELECT 1 FROM executions WHERE $where)")
         . "UPDATE executions SET $set WHERE project=$project AND id=$id;"
         . execution_row("id=$id");
 }
@@ -309,7 +261,7 @@ sub add_evidence {
     my $note = defined $opt{'note-file'} ? markdown('note-file') : 'NULL';
     my $id = qsql(uuid());
     my $where = "project=$project AND id=$execution";
-    return guard('unknown_execution', "EXISTS (SELECT 1 FROM executions WHERE $where)")
+    return StateDB::guard('unknown_execution', "EXISTS (SELECT 1 FROM executions WHERE $where)")
         . "INSERT INTO evidence SELECT $id,seq,$kind,$ref,$note FROM executions WHERE $where;"
         . evidence_rows("v.id=$id");
 }
@@ -364,8 +316,8 @@ my %reads = (
 );
 my $write = $writes{$command};
 my $sql = ($write // $reads{$command})->();
-init_db();
-my $rows = $write ? query("BEGIN IMMEDIATE;\n$sql\nCOMMIT;", 0) : query($sql, 1);
+StateDB::init($db, "$FindBin::Bin/lib/telos.sql");
+my $rows = $write ? StateDB::transaction($db, $sql) : StateDB::query($db, $sql, 1);
 die "No matching Telos record\n" if !@$rows && $command =~ /(?:show|resolve|acceptance)\z/;
 my $json = JSON::PP->new->utf8->canonical;
 for my $row (@$rows) {

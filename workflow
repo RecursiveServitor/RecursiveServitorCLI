@@ -1,0 +1,365 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/lib";
+use Runs;
+use ProjectScope;
+use StateDB;
+use Encode qw(decode encode FB_CROAK LEAVE_SRC);
+use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
+use JSON::PP;
+
+my $help = <<'HELP';
+Usage: recursive-servitor workflow COMMAND [options]
+  definition publish --id ID --expected REV --file PATH
+  definition list
+  definition show --id ID [--revision REV]
+  instance start --id ID --definition ID --revision REV [--ref NAME=VALUE ...]
+  instance list [--active]
+  instance show --id ID
+  transition list --id INSTANCE
+  transition history --id INSTANCE
+  transition apply --id INSTANCE --expected SEQ --operation-id ID --name NAME [--ref NAME=VALUE ...]
+  handoff register --id INSTANCE --sequence SEQ --name NAME --ref REF --provider NAME
+      [--tag TAG ...] [--after ITEM_ID ...]
+  handoff list [--id INSTANCE] [--sequence SEQ] [--unlinked]
+  handoff show --key KEY
+  handoff attach --key KEY --queue-id ID
+
+Definition files are JSON (use - for stdin). The first revision uses --expected 0.
+Output is one JSON object per line. A busy database exits with status 75.
+HELP
+
+my %options = (
+    'definition publish' => [qw(id=s expected=s file=s)],
+    'definition list' => [],
+    'definition show' => [qw(id=s revision=s)],
+    'instance start' => [qw(id=s definition=s revision=s ref=s@)],
+    'instance list' => [qw(active)],
+    'instance show' => [qw(id=s)],
+    'transition list' => [qw(id=s)],
+    'transition history' => [qw(id=s)],
+    'transition apply' => [qw(id=s expected=s operation-id=s name=s ref=s@)],
+    'handoff register' => [qw(id=s sequence=s name=s ref=s provider=s tag=s@ after=s@)],
+    'handoff list' => [qw(id=s sequence=s unlinked)],
+    'handoff show' => [qw(key=s)],
+    'handoff attach' => [qw(key=s queue-id=s)],
+);
+if (@ARGV && ($ARGV[0] =~ /\A(?:-h|--help)\z/ || $ARGV[-1] eq '--help')) {
+    print $help;
+    exit;
+}
+my $command = join(' ', splice(@ARGV, 0, 2));
+my %opt;
+die $help unless exists $options{$command}
+    && GetOptionsFromArray(\@ARGV, \%opt, @{$options{$command}}) && !@ARGV;
+
+sub utf8 { return decode('UTF-8', $_[0], FB_CROAK | LEAVE_SRC); }
+sub qsql { return Runs::quote_sql(encode('UTF-8', $_[0], FB_CROAK | LEAVE_SRC)); }
+sub required {
+    my ($key) = @_;
+    die "Missing --$key\n" unless defined $opt{$key} && length $opt{$key};
+    return $opt{$key};
+}
+sub value { return qsql(utf8(required($_[0]))); }
+sub number {
+    my ($key, $min) = @_;
+    my $n = required($key);
+    die "Invalid --$key\n" unless $n =~ /\A[0-9]{1,18}\z/ && $n >= $min;
+    return 0 + $n;
+}
+sub name {
+    my ($value) = @_;
+    die "Expected a name using letters, digits, underscores or hyphens\n"
+        unless defined $value && !ref($value) && $value =~ /\A[a-zA-Z0-9_][a-zA-Z0-9_-]*\z/;
+    return $value;
+}
+sub names {
+    my ($values) = @_;
+    die "Expected a list of names\n" unless ref($values) eq 'ARRAY';
+    my %seen;
+    for my $value (@$values) {
+        name($value);
+        die "Duplicate name $value\n" if $seen{$value}++;
+    }
+    return @$values;
+}
+sub fields {
+    my ($obj, @allowed) = @_;
+    die "Expected a JSON object\n" unless ref($obj) eq 'HASH';
+    my %allowed = map { $_ => 1 } @allowed;
+    for my $key (keys %$obj) {
+        die "Unknown definition field $key\n" unless $allowed{$key};
+    }
+}
+
+umask 0077;
+my $project = Runs::quote_sql(ProjectScope::key());
+my $db = "$Runs::dir/workflow.sqlite3";
+my $json = JSON::PP->new->canonical;
+
+sub definition_rows {
+    my ($where) = @_;
+    return "SELECT d.id,d.revision,d.initial,d.published_at,
+        (SELECT json_group_array(name) FROM (SELECT name FROM states
+            WHERE project=d.project AND definition=d.id AND revision=d.revision ORDER BY name)) AS states,
+        (SELECT json_group_array(name) FROM (SELECT name FROM states
+            WHERE project=d.project AND definition=d.id AND revision=d.revision AND terminal=1 ORDER BY name)) AS terminal,
+        (SELECT json_group_array(json_object('name',e.name,'from',e.source,'to',e.destination,
+            'requires',json((SELECT json_group_array(name) FROM (SELECT name FROM required_refs
+                WHERE project=e.project AND definition=e.definition AND revision=e.revision
+                    AND source=e.source AND edge=e.name ORDER BY name)))))
+         FROM (SELECT * FROM edges WHERE project=d.project AND definition=d.id AND revision=d.revision
+               ORDER BY source,name) e) AS transitions
+        FROM definitions d WHERE d.project=$project AND $where ORDER BY d.id,d.revision;";
+}
+
+sub latest_definition {
+    return 'd.revision=(SELECT max(revision) FROM definitions WHERE project=d.project AND id=d.id)';
+}
+
+sub publish_definition {
+    my $id = value('id');
+    my $expected = number('expected', 0);
+    my $revision = $expected + 1;
+    my $path = required('file');
+    my $fh = \*STDIN;
+    if ($path ne '-') {
+        open $fh, '<:raw', $path or die "$path: $!\n";
+    }
+    local $/;
+    my $body = decode_json(<$fh> // '');
+    fields($body, qw(initial states terminal transitions));
+    my $initial = name($body->{initial});
+    my @states = names($body->{states});
+    my %states = map { $_ => 1 } @states;
+    my %terminal = map { $_ => 1 } names($body->{terminal} // []);
+    die "Initial and terminal states must be declared\n"
+        if !$states{$initial} || grep { !$states{$_} } keys %terminal;
+    die "Expected a list of transitions\n" unless ref($body->{transitions}) eq 'ARRAY';
+
+    my $scope = "$project,$id,$revision";
+    my $sql = StateDB::guard('definition_revision_conflict',
+        "coalesce((SELECT max(revision) FROM definitions WHERE project=$project AND id=$id),0)=$expected");
+    $sql .= "INSERT INTO definitions VALUES($scope," . qsql($initial) . ",unixepoch());";
+    for my $state (@states) {
+        $sql .= "INSERT INTO states VALUES($scope," . qsql($state) . "," . ($terminal{$state} // 0) . ");";
+    }
+    my %edges;
+    for my $edge (@{$body->{transitions}}) {
+        fields($edge, qw(name from to requires));
+        my ($from, $to, $edge_name) = map { name($edge->{$_}) } qw(from to name);
+        die "Transition $edge_name uses an undeclared state\n" unless $states{$from} && $states{$to};
+        die "Terminal state $from has an outgoing transition\n" if $terminal{$from};
+        die "Duplicate transition $edge_name from $from\n" if $edges{$from}{$edge_name}++;
+        my $edge_scope = join(',', $scope, qsql($from), qsql($edge_name));
+        $sql .= "INSERT INTO edges VALUES($edge_scope," . qsql($to) . ");";
+        for my $ref (names($edge->{requires} // [])) {
+            $sql .= "INSERT INTO required_refs VALUES($edge_scope," . qsql($ref) . ");";
+        }
+    }
+    return $sql . definition_rows("d.id=$id AND d.revision=$revision");
+}
+
+sub request_refs {
+    my $sql = 'CREATE TEMP TABLE request_refs(name TEXT PRIMARY KEY, ref TEXT NOT NULL);';
+    my %seen;
+    for my $pair (@{$opt{ref} // []}) {
+        my ($key, $ref) = split /=/, utf8($pair), 2;
+        name($key);
+        die "Missing value for reference $key\n" unless defined $ref && length $ref;
+        die "Duplicate reference $key\n" if $seen{$key}++;
+        $sql .= "INSERT INTO request_refs VALUES(" . qsql($key) . "," . qsql($ref) . ");";
+    }
+    return $sql;
+}
+
+sub same_refs {
+    my ($stored) = @_;
+    my $request = 'SELECT name,ref FROM request_refs';
+    return "NOT EXISTS ($stored EXCEPT $request) AND NOT EXISTS ($request EXCEPT $stored)";
+}
+
+sub instance_rows {
+    my ($where, $start_receipt) = @_;
+    my $state = $start_receipt ? 'd.initial' : 'i.state';
+    my $sequence = $start_receipt ? '0' : 'i.sequence';
+    return "SELECT i.id,i.definition,i.revision,$state AS state,$sequence AS sequence,i.started_at,s.terminal,
+            (SELECT json_group_object(name,ref) FROM instance_refs
+                WHERE project=i.project AND instance=i.id) AS refs
+        FROM instances i JOIN definitions d
+            ON d.project=i.project AND d.id=i.definition AND d.revision=i.revision
+        JOIN states s ON s.project=i.project AND s.definition=i.definition AND s.revision=i.revision AND s.name=$state
+        WHERE i.project=$project AND $where ORDER BY i.started_at,i.id;";
+}
+
+sub start_instance {
+    my ($id, $def, $rev) = (value('id'), value('definition'), number('revision', 1));
+    my $instance = "project=$project AND id=$id";
+    my $refs = "SELECT name,ref FROM instance_refs WHERE project=$project AND instance=$id";
+    return request_refs()
+        . "CREATE TEMP TABLE new_instance AS SELECT * FROM definitions
+            WHERE project=$project AND id=$def AND revision=$rev
+                  AND NOT EXISTS (SELECT 1 FROM instances WHERE $instance);
+           INSERT INTO instances(project,id,definition,revision,state,started_at)
+           SELECT project,$id,id,revision,initial,unixepoch() FROM new_instance;
+           INSERT INTO instance_refs SELECT n.project,$id,r.name,r.ref FROM new_instance n CROSS JOIN request_refs r;"
+        . StateDB::guard('instance_start_conflict', "EXISTS (SELECT 1 FROM instances WHERE $instance
+            AND definition=$def AND revision=$rev) AND " . same_refs($refs))
+        . instance_rows("i.id=$id", 1);
+}
+
+sub transition_rows {
+    my ($where) = @_;
+    return "SELECT t.instance,t.sequence-1 AS expected,t.sequence,t.operation_id,t.name,t.source,t.destination,t.applied_at,
+            (SELECT json_group_object(name,ref) FROM transition_refs
+                WHERE project=t.project AND instance=t.instance AND sequence=t.sequence) AS refs
+            FROM transitions t WHERE t.project=$project AND $where ORDER BY t.sequence;";
+}
+
+sub available_transitions {
+    my $id = value('id');
+    return "SELECT i.sequence,e.name,e.source,e.destination,
+            (SELECT json_group_array(name) FROM (SELECT name FROM required_refs
+                WHERE project=e.project AND definition=e.definition AND revision=e.revision
+                    AND source=e.source AND edge=e.name ORDER BY name)) AS requires
+        FROM instances i JOIN edges e ON e.project=i.project AND e.definition=i.definition
+            AND e.revision=i.revision AND e.source=i.state WHERE i.project=$project AND i.id=$id ORDER BY e.name;";
+}
+
+sub apply_transition {
+    my ($id, $op, $edge, $expected) = (value('id'), value('operation-id'), value('name'), number('expected', 0));
+    my $instance = "project=$project AND id=$id";
+    my $lookup = "SELECT sequence FROM transitions WHERE project=$project AND instance=$id AND operation_id=$op";
+    my $stored = "SELECT name,ref FROM transition_refs WHERE project=$project AND instance=$id AND sequence=($lookup)";
+    return request_refs()
+        . StateDB::guard('transition_replay_conflict', "NOT EXISTS ($lookup) OR
+            (EXISTS (SELECT 1 FROM transitions WHERE project=$project AND instance=$id AND operation_id=$op
+               AND sequence=$expected+1 AND name=$edge) AND " . same_refs($stored) . ")")
+        . "CREATE TEMP TABLE new_transition AS
+           SELECT i.project,i.id AS instance,i.sequence+1 AS sequence,$op AS operation_id,e.name,e.source,e.destination
+           FROM instances i JOIN edges e ON e.project=i.project AND e.definition=i.definition
+               AND e.revision=i.revision AND e.source=i.state AND e.name=$edge
+           WHERE i.project=$project AND i.id=$id AND i.sequence=$expected AND NOT EXISTS ($lookup)
+             AND NOT EXISTS (
+                 SELECT 1 FROM required_refs r WHERE r.project=e.project AND r.definition=e.definition
+                     AND r.revision=e.revision AND r.source=e.source AND r.edge=e.name
+                     AND NOT EXISTS (SELECT 1 FROM request_refs WHERE name=r.name));"
+        . StateDB::guard('transition_state_or_reference_conflict', "EXISTS ($lookup) OR EXISTS (SELECT 1 FROM new_transition)")
+        . "INSERT INTO transitions SELECT *,unixepoch() FROM new_transition;
+           INSERT INTO transition_refs SELECT n.project,n.instance,n.sequence,r.name,r.ref
+               FROM new_transition n CROSS JOIN request_refs r;
+           UPDATE instances SET state=(SELECT destination FROM new_transition),sequence=sequence+1
+               WHERE $instance AND EXISTS (SELECT 1 FROM new_transition);"
+        . transition_rows("t.instance=$id AND t.operation_id=$op");
+}
+
+sub handoff_rows {
+    my ($where) = @_;
+    my $sql = "SELECT h.instance,h.sequence,h.name,h.submission_key,h.ref,h.provider,h.queue_id,h.created_at,
+                      i.sequence AS current_sequence,s.terminal";
+    for my $field (['tag','tags'], ['after','prerequisites']) {
+        my ($kind, $column) = @$field;
+        $sql .= ", (SELECT json_group_array(value) FROM (SELECT value FROM handoff_inputs
+                WHERE project=h.project AND submission_key=h.submission_key AND kind='$kind' ORDER BY value)) AS $column";
+    }
+    return $sql . " FROM handoffs h JOIN instances i ON i.project=h.project AND i.id=h.instance
+        JOIN states s ON s.project=i.project AND s.definition=i.definition AND s.revision=i.revision AND s.name=i.state
+        WHERE h.project=$project AND $where ORDER BY h.instance,h.sequence,h.name;";
+}
+
+sub register_handoff {
+    my ($id, $sequence, $dispatch, $ref, $provider) =
+        (value('id'), number('sequence', 0), value('name'), value('ref'), value('provider'));
+    open my $random, '<', '/proc/sys/kernel/random/uuid' or die "uuid: $!\n";
+    chomp(my $uuid = <$random>);
+    my $key = qsql("workflow:$uuid");
+    my $which = "h.instance=$id AND h.sequence=$sequence AND h.name=$dispatch";
+    my $where = "h.project=$project AND $which";
+    my $sql = 'CREATE TEMP TABLE request_inputs(kind TEXT, value TEXT, PRIMARY KEY (kind,value));';
+    for my $kind (qw(tag after)) {
+        for my $input (@{$opt{$kind} // []}) {
+            $sql .= "INSERT OR IGNORE INTO request_inputs VALUES('$kind'," . qsql(utf8($input)) . ");";
+        }
+    }
+    my $stored = "SELECT kind,value FROM handoff_inputs WHERE project=$project
+        AND submission_key=(SELECT submission_key FROM handoffs h WHERE $where)";
+    my $requested = 'SELECT kind,value FROM request_inputs';
+    return $sql . "INSERT INTO handoffs(project,instance,sequence,name,submission_key,ref,provider,created_at)
+        SELECT i.project,i.id,i.sequence,$dispatch,$key,$ref,$provider,unixepoch()
+        FROM instances i JOIN states s ON s.project=i.project AND s.definition=i.definition
+            AND s.revision=i.revision AND s.name=i.state
+        WHERE i.project=$project AND i.id=$id AND i.sequence=$sequence AND s.terminal=0
+            AND NOT EXISTS (SELECT 1 FROM handoffs h WHERE $where);
+        INSERT INTO handoff_inputs SELECT h.project,h.submission_key,r.kind,r.value
+            FROM handoffs h CROSS JOIN request_inputs r WHERE h.project=$project AND h.submission_key=$key;"
+        . StateDB::guard('handoff_registration_conflict', "EXISTS (SELECT 1 FROM handoffs h WHERE $where
+            AND ref=$ref AND provider=$provider) AND NOT EXISTS ($stored EXCEPT $requested)
+            AND NOT EXISTS ($requested EXCEPT $stored)")
+        . handoff_rows($which);
+}
+
+sub list_handoffs {
+    my @where = ('1');
+    push @where, 'h.instance=' . value('id') if defined $opt{id};
+    push @where, 'h.sequence=' . number('sequence', 0) if defined $opt{sequence};
+    push @where, 'h.queue_id IS NULL' if $opt{unlinked};
+    return handoff_rows(join(' AND ', @where));
+}
+
+sub attach_handoff {
+    my ($key, $id) = (value('key'), value('queue-id'));
+    my $stored = StateDB::query($db, handoff_rows("h.submission_key=$key"), 1)->[0]
+        or die "No matching workflow handoff\n";
+    # Queue lookup precedes the Workflow write transaction. The keyed receipt is immutable.
+    open my $queue, '-|', "$FindBin::Bin/queue", 'first', '--key', required('key') or die "queue: $!\n";
+    my $line = <$queue>;
+    unless (close $queue) {
+        exit 75 if $? == (75 << 8);
+        die "Queue lookup failed\n";
+    }
+    my $receipt = defined $line ? decode_json($line) : {};
+    die "Queue receipt does not match workflow handoff\n"
+        unless defined $receipt->{id} && $receipt->{id} eq utf8(required('queue-id'))
+            && $receipt->{ref} eq $stored->{ref} && $receipt->{provider} eq $stored->{provider}
+            && $json->encode($receipt->{tags}) eq $json->encode($json->decode($stored->{tags}))
+            && $json->encode($receipt->{prerequisites}) eq $json->encode($json->decode($stored->{prerequisites}));
+    my $where = "project=$project AND submission_key=$key";
+    return StateDB::guard('handoff_receipt_conflict', "EXISTS (SELECT 1 FROM handoffs h WHERE $where
+        AND (queue_id IS NULL OR queue_id=$id))")
+        . "UPDATE handoffs SET queue_id=$id WHERE $where;"
+        . handoff_rows("h.submission_key=$key");
+}
+
+my %writes = (
+    'definition publish' => \&publish_definition,
+    'instance start' => \&start_instance,
+    'transition apply' => \&apply_transition,
+    'handoff register' => \&register_handoff,
+    'handoff attach' => \&attach_handoff,
+);
+my %reads = (
+    'definition list' => sub { definition_rows(latest_definition()) },
+    'definition show' => sub { definition_rows('d.id=' . value('id') . ' AND ' .
+        (defined $opt{revision} ? 'd.revision=' . number('revision', 1) : latest_definition())) },
+    'instance list' => sub { instance_rows($opt{active} ? 's.terminal=0' : '1') },
+    'instance show' => sub { instance_rows('i.id=' . value('id')) },
+    'transition list' => \&available_transitions,
+    'transition history' => sub { transition_rows('t.instance=' . value('id')) },
+    'handoff list' => \&list_handoffs,
+    'handoff show' => sub { handoff_rows('h.submission_key=' . value('key')) },
+);
+StateDB::init($db, "$FindBin::Bin/lib/workflow.sql");
+my $write = $writes{$command};
+my $sql = ($write // $reads{$command})->();
+my $rows = $write ? StateDB::transaction($db, $sql) : StateDB::query($db, $sql, 1);
+die "No matching Workflow record\n" if !@$rows && $command =~ / show\z/;
+for my $row (@$rows) {
+    for my $field (qw(states terminal transitions refs requires tags prerequisites)) {
+        next unless exists $row->{$field};
+        next if $field eq 'terminal' && $command !~ /\Adefinition /;
+        $row->{$field} = $json->decode($row->{$field});
+    }
+    print encode_json($row), "\n";
+}

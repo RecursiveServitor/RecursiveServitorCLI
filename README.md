@@ -216,3 +216,56 @@ known IDs after an interrupted handoff. Abandoned claims are recovered through
 the queue's override, and a failed prerequisite leaves its dependents blocked
 until the caller reissues them with replacement dependencies. Telos returns
 exit status 75 on database contention after a bounded wait.
+
+## Workflow
+
+`recursive-servitor workflow` stores versioned state machines, instances, and
+transition history in `workflow.sqlite3`. It shares Telos and the work
+queue's project scope. Publish a definition from JSON and start an instance
+on an exact revision. For example, from the RSCLI checkout:
+
+```sh
+recursive-servitor workflow definition publish --id delivery --expected 0 \
+  --file docs/delivery-workflow.json
+recursive-servitor workflow instance start --id delivery-42 --definition delivery --revision 1
+recursive-servitor workflow transition list --id delivery-42
+recursive-servitor workflow transition apply --id delivery-42 --expected 0 \
+  --operation-id publish-spec --name publish_spec --ref "spec=$spec_ref"
+```
+
+The [delivery definition](docs/delivery-workflow.json) includes a worker
+failure branch, test and review loops, integration retries, and cancellation.
+A definition names its initial state, states, terminal states, and allowed
+transitions. Each transition can require named references. Callers decide
+which transition to apply and what the referenced evidence establishes.
+Publish a new revision to change the state machine for future instances.
+
+Pass the sequence for the visit that produced a result. Each transition
+advances the sequence, including self-loops. Replay with the same operation
+ID and inputs to recover the original receipt. To pass review findings to
+another executor, read the rejection transition's `refs.findings` and resolve
+the pinned work reference through Telos.
+
+### Recover queue submissions
+
+Register a handoff for an active visit before submitting work. The response
+contains a stable `submission_key` and the saved submission inputs.
+
+```sh
+recursive-servitor workflow handoff register --id delivery-42 --sequence "$sequence" \
+  --name implement --ref "$work_ref" --provider worker-high
+recursive-servitor queue submit --key "$submission_key" --ref "$work_ref" --provider worker-high
+recursive-servitor workflow handoff attach --key "$submission_key" --queue-id "$queue_id"
+```
+
+Take `submission_key` from the handoff and `queue_id` from the queue receipt's
+`id`. Match any registered tags and prerequisites when submitting. Queue keys
+are optional and unique per project. Retrying with the same key and inputs
+returns the same item, even after it has completed. Changed inputs conflict.
+
+Use `workflow instance list --active` and `workflow handoff list --unlinked`
+to find active instances and outstanding receipts. Use `queue first --key`
+to look up a receipt, and `workflow handoff show --key` to check the visit
+against the current sequence before starting queued work. Workflow and queue
+commit independently, and callers handle stale items and work already in
+progress. See `recursive-servitor workflow --help` for the full interface.
