@@ -1,0 +1,374 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/lib";
+use Runs;
+use ProjectScope;
+use Encode qw(decode FB_CROAK LEAVE_SRC);
+use File::Path qw(make_path);
+use File::Temp qw(tempfile);
+use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
+use JSON::PP;
+
+my $help = <<'HELP';
+Usage: recursive-servitor telos COMMAND [options]
+  spec publish [--title TITLE | --id SPEC --expected REV] --body-file PATH
+  spec list
+  spec show --id SPEC [--revision REV]
+  work create --spec-id SPEC --spec-revision REV --instructions-file PATH --criteria-file PATH
+  work revise --id WORK --expected REV --instructions-file PATH --criteria-file PATH
+  work supersede --id WORK --expected REV
+  work accept --id WORK --expected REV --rationale-file PATH --evidence ID [--evidence ID ...]
+  work list [--spec-id SPEC [--spec-revision REV]] [--state STATE]
+  work show --id WORK [--revision REV]
+  work acceptance --id WORK
+  resolve --ref REF
+  execution create --id EXECUTION --ref REF
+  execution update --id EXECUTION [--status STATUS] [--queue-id ID] [--run-id ID]
+      [--provider NAME] [--model NAME] [--started-at SECONDS] [--ended-at SECONDS]
+  execution list --work-id WORK
+  evidence add --execution-id EXECUTION --kind KIND --ref REF [--note-file PATH]
+  evidence list --work-id WORK
+
+Markdown paths accept - for stdin (once per command). Times are Unix seconds.
+Output is one JSON object per line. A busy database exits with status 75.
+HELP
+
+my %options = (
+    'spec publish' => [qw(title=s id=s expected=s body-file=s)],
+    'spec list' => [],
+    'spec show' => [qw(id=s revision=s)],
+    'work create' => [qw(spec-id=s spec-revision=s instructions-file=s criteria-file=s)],
+    'work revise' => [qw(id=s expected=s instructions-file=s criteria-file=s)],
+    'work supersede' => [qw(id=s expected=s)],
+    'work accept' => [qw(id=s expected=s rationale-file=s evidence=s@)],
+    'work list' => [qw(spec-id=s spec-revision=s state=s)],
+    'work show' => [qw(id=s revision=s)],
+    'work acceptance' => [qw(id=s)],
+    resolve => [qw(ref=s)],
+    'execution create' => [qw(id=s ref=s)],
+    'execution update' => [qw(id=s status=s queue-id=s run-id=s provider=s model=s started-at=s ended-at=s)],
+    'execution list' => [qw(work-id=s)],
+    'evidence add' => [qw(execution-id=s kind=s ref=s note-file=s)],
+    'evidence list' => [qw(work-id=s)],
+);
+if (@ARGV && ($ARGV[0] eq '-h' || $ARGV[0] eq '--help' || $ARGV[-1] eq '--help')) {
+    print $help;
+    exit;
+}
+my $command = shift(@ARGV) // '';
+$command .= ' ' . (shift(@ARGV) // '') if $command =~ /\A(?:spec|work|execution|evidence)\z/;
+die $help unless exists $options{$command};
+my %opt;
+GetOptionsFromArray(\@ARGV, \%opt, @{$options{$command}}) && !@ARGV or die $help;
+
+sub qsql { return Runs::quote_sql($_[0]); }
+
+sub required {
+    my ($key) = @_;
+    die "Missing --$key\n" unless defined $opt{$key} && length $opt{$key};
+    return $opt{$key};
+}
+
+sub number {
+    my ($key, $minimum) = @_;
+    my $value = required($key);
+    die "Invalid --$key\n" unless $value =~ /\A[0-9]{1,18}\z/ && $value >= $minimum;
+    return 0 + $value;
+}
+
+my $used_stdin = 0;
+sub markdown {
+    my ($key) = @_;
+    my $path = required($key);
+    my $fh;
+    if ($path eq '-') {
+        die "Only one Markdown field can read stdin\n" if $used_stdin++;
+        $fh = \*STDIN;
+    } else {
+        open $fh, '<:raw', $path or die "$path: $!\n";
+    }
+    local $/;
+    my $body = <$fh> // '';
+    die "$path contains a NUL byte\n" if index($body, "\0") >= 0;
+    eval { decode('UTF-8', $body, FB_CROAK | LEAVE_SRC); 1 }
+        or die "$path is not valid UTF-8\n";
+    return qsql($body);
+}
+
+sub uuid {
+    open my $fh, '<', '/proc/sys/kernel/random/uuid' or die "uuid: $!";
+    chomp(my $id = <$fh>);
+    return $id;
+}
+
+sub parse_ref {
+    my $ref = required('ref');
+    $ref =~ /\Atelos:work:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}):([1-9][0-9]{0,17})\z/
+        or die "Invalid Telos work reference\n";
+    return (qsql($1), $2);
+}
+
+umask 0077;
+my $project = qsql(ProjectScope::key());
+my $db = "$Runs::dir/telos.sqlite3";
+
+# Feed SQL on stdin so Markdown bodies are not constrained by argv size.
+sub query {
+    my ($sql, $readonly) = @_;
+    my ($input) = tempfile(UNLINK => 1);
+    print {$input} "PRAGMA foreign_keys=ON;\n", $sql, "\n" or die "SQLite input: $!\n";
+    seek($input, 0, 0) or die "SQLite input: $!\n";
+    my ($errors) = tempfile(UNLINK => 1);
+    my $pid = open my $pipe, '-|';
+    die "Fork SQLite: $!\n" unless defined $pid;
+    if (!$pid) {
+        open STDERR, '>&', $errors or die "SQLite stderr: $!\n";
+        open STDIN, '<&', $input or die "SQLite stdin: $!\n";
+        exec 'sqlite3', ($readonly ? '-readonly' : ()), '-batch', '-bail',
+            '-cmd', '.timeout 10000', '-json', $db or die "sqlite3: $!\n";
+    }
+    local $/;
+    my $out = <$pipe> // '';
+    unless (close $pipe) {
+        seek($errors, 0, 0) or die "SQLite errors: $!\n";
+        my $error = <$errors> // "sqlite3 failed\n";
+        if ($error =~ /(?:database is locked|database table is locked|database schema is locked)/i) {
+            print STDERR "Telos database is busy\n";
+            exit 75;
+        }
+        die $error;
+    }
+    return length($out) ? decode_json($out) : [];
+}
+
+sub init_db {
+    my $version = -f $db ? query('PRAGMA user_version;', 1)->[0]{user_version} : 0;
+    return if $version == 1;
+    die "Unsupported Telos schema version $version\n" if $version != 0;
+    make_path($Runs::dir);
+    open my $fh, '<', "$FindBin::Bin/lib/telos.sql" or die "Telos schema: $!\n";
+    local $/;
+    my $schema = <$fh>;
+    query("BEGIN IMMEDIATE;\n$schema\nCOMMIT;", 0);
+}
+
+# Named CHECK failures abort the whole write before any output is published.
+sub guard {
+    my ($name, $condition) = @_;
+    return "CREATE TEMP TABLE guard_$name (ok INTEGER CONSTRAINT $name CHECK (ok=1));
+            INSERT INTO guard_$name VALUES(CASE WHEN ($condition) THEN 1 ELSE 0 END);";
+}
+
+sub spec_row {
+    my ($where) = @_;
+    return "SELECT s.id,s.title,s.created_at,s.current_revision,r.revision,r.body,r.published_at
+            FROM specs s JOIN spec_revisions r ON r.spec_id=s.id
+            WHERE s.project=$project AND $where ORDER BY s.created_at,s.id;";
+}
+
+sub work_row {
+    my ($where) = @_;
+    return "SELECT id,spec_id,spec_revision,created_at,state,current_revision,revision,
+                   instructions,criteria,revision_created_at,ref
+            FROM telos_work WHERE project=$project AND $where ORDER BY created_at,id;";
+}
+
+sub execution_row {
+    my ($where) = @_;
+    return "SELECT id,work_id,work_revision,queue_id,run_id,provider,model,started_at,ended_at,status
+            FROM executions WHERE project=$project AND $where ORDER BY seq;";
+}
+
+sub evidence_rows {
+    my ($where) = @_;
+    return "SELECT v.id,e.id AS execution_id,e.work_id,e.work_revision,v.kind,v.ref,v.note
+            FROM evidence v JOIN executions e ON e.seq=v.execution
+            WHERE e.project=$project AND $where ORDER BY e.seq,v.rowid;";
+}
+
+sub publish_spec {
+    my $body = markdown('body-file');
+    my ($id, $sql);
+    if (defined $opt{id}) {
+        die "--title applies to the first publication\n" if defined $opt{title};
+        $id = qsql(required('id'));
+        my $expected = number('expected', 1);
+        $sql = guard('spec_revision_conflict', "EXISTS (SELECT 1 FROM specs
+            WHERE project=$project AND id=$id AND current_revision=$expected)");
+        $sql .= "UPDATE specs SET current_revision=current_revision+1 WHERE id=$id;";
+    } else {
+        die "--expected requires --id\n" if defined $opt{expected};
+        $id = qsql(uuid());
+        my $title = qsql(required('title'));
+        $sql = "INSERT INTO specs VALUES($id,$project,$title,unixepoch(),1);";
+    }
+    return $sql . "INSERT INTO spec_revisions
+        SELECT id,current_revision,$body,unixepoch() FROM specs WHERE id=$id;"
+        . spec_row("s.id=$id AND r.revision=s.current_revision");
+}
+
+sub create_work {
+    my $spec = qsql(required('spec-id'));
+    my $rev = number('spec-revision', 1);
+    my $instructions = markdown('instructions-file');
+    my $criteria = markdown('criteria-file');
+    my $id = qsql(uuid());
+    return guard('unknown_spec_revision', "EXISTS (SELECT 1 FROM specs s
+        JOIN spec_revisions r ON r.spec_id=s.id
+        WHERE s.project=$project AND s.id=$spec AND r.revision=$rev)")
+        . "INSERT INTO work_items(id,spec_id,spec_revision,created_at,current_revision)
+           VALUES($id,$spec,$rev,unixepoch(),1);
+           INSERT INTO work_revisions VALUES($id,1,$instructions,$criteria,unixepoch());"
+        . work_row("id=$id AND revision=current_revision");
+}
+
+sub acceptance_row {
+    my ($id) = @_;
+    return "SELECT a.work_id,a.work_revision,a.decided_at,a.rationale,
+        (SELECT json_group_array(evidence_id)
+         FROM (SELECT evidence_id FROM acceptance_evidence WHERE work_id=a.work_id ORDER BY evidence_id)) AS evidence_ids
+        FROM acceptances a JOIN work_items w ON w.id=a.work_id JOIN specs s ON s.id=w.spec_id
+        WHERE s.project=$project AND a.work_id=$id;";
+}
+
+sub change_work {
+    my $id = qsql(required('id'));
+    my $expected = number('expected', 1);
+    my $sql = guard('work_revision_conflict', "EXISTS (SELECT 1 FROM telos_work WHERE
+        project=$project AND id=$id AND revision=$expected AND revision=current_revision AND state='open')");
+    if ($command eq 'work revise') {
+        my $instructions = markdown('instructions-file');
+        my $criteria = markdown('criteria-file');
+        $sql .= "UPDATE work_items SET current_revision=current_revision+1 WHERE id=$id;
+            INSERT INTO work_revisions SELECT id,current_revision,$instructions,$criteria,unixepoch()
+            FROM work_items WHERE id=$id;";
+    } elsif ($command eq 'work supersede') {
+        $sql .= "UPDATE work_items SET state='superseded' WHERE id=$id;";
+    } else {
+        my $rationale = markdown('rationale-file');
+        my %evidence = map { $_ => 1 } @{$opt{evidence} // []};
+        my @evidence = map { qsql($_) } sort keys %evidence;
+        die "Supply at least one --evidence ID\n" unless @evidence;
+        my $ids = join(',', @evidence);
+        $sql .= guard('evidence_revision_conflict', "(SELECT count(*) FROM evidence v
+            JOIN executions e ON e.seq=v.execution WHERE e.project=$project AND e.work_id=$id
+            AND e.work_revision=$expected AND v.id IN ($ids))=" . scalar(@evidence));
+        return $sql . "INSERT INTO acceptances VALUES($id,$expected,unixepoch(),$rationale);
+            INSERT INTO acceptance_evidence SELECT $id,id FROM evidence WHERE id IN ($ids);
+            UPDATE work_items SET state='accepted' WHERE id=$id;" . acceptance_row($id);
+    }
+    return $sql . work_row("id=$id AND revision=current_revision");
+}
+
+sub create_execution {
+    my $id = qsql(required('id'));
+    my ($work, $rev) = parse_ref();
+    return guard('unknown_work_revision', "EXISTS (SELECT 1 FROM telos_work
+        WHERE project=$project AND id=$work AND revision=$rev)")
+        . "INSERT INTO executions(project,id,work_id,work_revision) VALUES($project,$id,$work,$rev)
+           ON CONFLICT(project,id) DO NOTHING;"
+        . guard('execution_id_conflict', "EXISTS (SELECT 1 FROM executions WHERE project=$project
+           AND id=$id AND work_id=$work AND work_revision=$rev)")
+        . execution_row("id=$id");
+}
+
+sub update_execution {
+    my $id = qsql(required('id'));
+    my (@set, @conditions);
+    for my $field (qw(queue-id run-id provider model started-at ended-at)) {
+        next unless defined $opt{$field};
+        my $value = $field =~ /-at\z/ ? number($field, 0) : qsql(required($field));
+        (my $column = $field) =~ tr/-/_/;
+        push @conditions, "($column IS NULL OR $column=$value)";
+        push @set, "$column=$value";
+    }
+    if (defined $opt{status}) {
+        my $status = required('status');
+        die "Invalid execution status\n" unless $status =~ /\A(?:pending|running|succeeded|failed|cancelled)\z/;
+        my $value = qsql($status);
+        my @from = ($value);
+        push @from, "'pending'" if $status ne 'pending';
+        push @from, "'running'" if $status =~ /\A(?:succeeded|failed|cancelled)\z/;
+        push @conditions, "status IN (" . join(',', @from) . ")";
+        push @set, "status=$value";
+    }
+    die "Supply execution metadata or --status\n" unless @set;
+    my $where = join(' AND ', "project=$project", "id=$id", @conditions);
+    my $set = join(',', @set);
+    return guard('execution_update_conflict', "EXISTS (SELECT 1 FROM executions WHERE $where)")
+        . "UPDATE executions SET $set WHERE project=$project AND id=$id;"
+        . execution_row("id=$id");
+}
+
+sub add_evidence {
+    my $execution = qsql(required('execution-id'));
+    my $kind = qsql(required('kind'));
+    my $ref = qsql(required('ref'));
+    my $note = defined $opt{'note-file'} ? markdown('note-file') : 'NULL';
+    my $id = qsql(uuid());
+    my $where = "project=$project AND id=$execution";
+    return guard('unknown_execution', "EXISTS (SELECT 1 FROM executions WHERE $where)")
+        . "INSERT INTO evidence SELECT $id,seq,$kind,$ref,$note FROM executions WHERE $where;"
+        . evidence_rows("v.id=$id");
+}
+
+sub list_work {
+    my @where = ('revision=current_revision');
+    push @where, 'spec_id=' . qsql(required('spec-id')) if defined $opt{'spec-id'};
+    if (defined $opt{'spec-revision'}) {
+        required('spec-id');
+        push @where, 'spec_revision=' . number('spec-revision', 1);
+    }
+    if (defined $opt{state}) {
+        die "Invalid work state\n" unless $opt{state} =~ /\A(?:open|accepted|superseded)\z/;
+        push @where, 'state=' . qsql($opt{state});
+    }
+    return work_row(join(' AND ', @where));
+}
+
+sub show_spec {
+    my $id = qsql(required('id'));
+    my $rev = defined $opt{revision} ? number('revision', 1) : 's.current_revision';
+    return spec_row("s.id=$id AND r.revision=$rev");
+}
+
+sub show_work {
+    my $id = qsql(required('id'));
+    my $rev = defined $opt{revision} ? number('revision', 1) : 'current_revision';
+    return work_row("id=$id AND revision=$rev");
+}
+
+sub resolve_work {
+    my ($id, $rev) = parse_ref();
+    return "SELECT w.id,w.revision,w.current_revision,w.state,w.ref,w.instructions,w.criteria,
+                   w.spec_id,w.spec_revision,s.title AS spec_title,r.body AS spec_body
+            FROM telos_work w JOIN spec_revisions r ON r.spec_id=w.spec_id AND r.revision=w.spec_revision
+            JOIN specs s ON s.id=w.spec_id WHERE w.project=$project AND w.id=$id AND w.revision=$rev;";
+}
+
+my %writes = (
+    'spec publish' => \&publish_spec, 'work create' => \&create_work,
+    'work revise' => \&change_work, 'work supersede' => \&change_work, 'work accept' => \&change_work,
+    'execution create' => \&create_execution, 'execution update' => \&update_execution,
+    'evidence add' => \&add_evidence,
+);
+my %reads = (
+    'spec list' => sub { spec_row('r.revision=s.current_revision') },
+    'spec show' => \&show_spec, 'work list' => \&list_work, 'work show' => \&show_work,
+    'work acceptance' => sub { acceptance_row(qsql(required('id'))) },
+    resolve => \&resolve_work,
+    'execution list' => sub { execution_row('work_id=' . qsql(required('work-id'))) },
+    'evidence list' => sub { evidence_rows('e.work_id=' . qsql(required('work-id'))) },
+);
+my $write = $writes{$command};
+my $sql = ($write // $reads{$command})->();
+init_db();
+my $rows = $write ? query("BEGIN IMMEDIATE;\n$sql\nCOMMIT;", 0) : query($sql, 1);
+die "No matching Telos record\n" if !@$rows && $command =~ /(?:show|resolve|acceptance)\z/;
+my $json = JSON::PP->new->utf8->canonical;
+for my $row (@$rows) {
+    $row->{evidence_ids} = decode_json($row->{evidence_ids}) if exists $row->{evidence_ids};
+    print $json->encode($row), "\n";
+}

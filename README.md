@@ -175,3 +175,44 @@ Each operation prints one JSON object per returned item. Take `item_id` from the
 List and first are read-only and use submission order. A claim takes the first matching pending item whose prerequisites have all completed. Providers are preferences and tags are arbitrary strings. Callers choose the filters. Repeated `--tag` requires every supplied tag on the item. Repeated `--allow-tag` requires every item tag to be in the supplied set. An empty match succeeds with empty stdout.
 
 Release a claim with `queue release --id "$item_id" --token "$token"` to restore its original place in line. Use `queue fail --id "$item_id" --token "$token" --reason TEXT` for terminal failure. A failed prerequisite leaves its dependents blocked. Claims persist until explicitly resolved. For recovery, substitute `--override` for `--token "$token"` on release, complete or fail. This acts on the claim current at that instant and immediately invalidates its token.
+
+## Telos
+
+`recursive-servitor telos` stores published specs, derived work, executions,
+evidence, and acceptance decisions in `telos.sqlite3` alongside the queue and
+run databases. It shares the work queue's project scope. The author supplies
+Markdown files, and a single Markdown field per command can use `-` for stdin.
+
+```sh
+recursive-servitor telos spec publish --title 'Timer' --body-file spec.md
+recursive-servitor telos work create --spec-id "$spec_id" --spec-revision 1 \
+  --instructions-file task.md --criteria-file criteria.md
+recursive-servitor queue submit --ref "$work_ref" --provider worker-high
+recursive-servitor telos resolve --ref "$work_ref"
+```
+
+Take `spec_id` from the publication's `id` and `work_ref` from the work
+revision's `ref`. The reference resolves to the same instructions, criteria,
+and spec revision after later edits or supersession. Each command returns one
+JSON object per record. See `recursive-servitor telos --help` for the
+available reads and writes.
+
+A dispatcher can record each attempt with `telos execution create --id
+"$execution_id" --ref "$work_ref"`. Reuse the execution ID when replaying the
+creation, and choose a fresh ID for a redispatch. Use `execution update` to
+attach queue and run IDs and report observations. Fields can be filled in as
+they become known. Existing observations and terminal status stay fixed.
+
+Record artifacts with `telos evidence add` and cite their returned IDs with
+`telos work accept`. Acceptance applies to the current work revision and
+cites evidence from that revision. Passing `--expected` to a revision or
+decision write ensures it applies to the revision the caller read.
+
+A queue item that supplies an artifact for review completes when the artifact
+is ready. Downstream work that needs acceptance can depend on a separate step
+that completes after the decision. Execution records never hold a queue
+claim. Queue and Telos writes commit independently, so callers can attach
+known IDs after an interrupted handoff. Abandoned claims are recovered through
+the queue's override, and a failed prerequisite leaves its dependents blocked
+until the caller reissues them with replacement dependencies. Telos returns
+exit status 75 on database contention after a bounded wait.

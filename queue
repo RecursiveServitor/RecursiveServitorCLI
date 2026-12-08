@@ -4,7 +4,7 @@ use warnings;
 use FindBin;
 use lib "$FindBin::Bin/lib";
 use Runs;
-use Cwd qw(abs_path);
+use ProjectScope;
 use File::Path qw(make_path);
 use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
 use JSON::PP;
@@ -57,22 +57,10 @@ sub uuid {
     chomp(my $id = <$fh>);
     return $id;
 }
-sub project_key {
-    my $root = Runs::project();
-    return "dir:$root" unless -e "$root/.git";
-    open my $git, '-|', 'git', '-C', $root, 'rev-parse', '--path-format=absolute',
-        '--git-common-dir' or die "git: $!";
-    local $/;
-    my $path = <$git>;
-    close $git or die "Cannot resolve Git project\n";
-    $path =~ s/\n\z//;
-    return 'git:' . (abs_path($path) // die "Cannot resolve $path\n");
-}
-
 umask 0077;
 make_path($Runs::dir);
 local $Runs::db = "$Runs::dir/queue.sqlite3";
-my $project = Runs::quote_sql(project_key());
+my $project = Runs::quote_sql(ProjectScope::key());
 my $schema = <<'SQL';
 CREATE TABLE IF NOT EXISTS work_items (
     seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, project TEXT NOT NULL,

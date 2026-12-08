@@ -1,0 +1,93 @@
+CREATE TABLE IF NOT EXISTS specs (
+    id TEXT PRIMARY KEY NOT NULL,
+    project TEXT NOT NULL,
+    title TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    current_revision INTEGER NOT NULL,
+    FOREIGN KEY (id, current_revision) REFERENCES spec_revisions(spec_id, revision)
+        DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS telos_specs_project ON specs(project, created_at, id);
+
+CREATE TABLE IF NOT EXISTS spec_revisions (
+    spec_id TEXT NOT NULL REFERENCES specs(id),
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    body TEXT NOT NULL,
+    published_at INTEGER NOT NULL,
+    PRIMARY KEY (spec_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS work_items (
+    id TEXT PRIMARY KEY NOT NULL,
+    spec_id TEXT NOT NULL,
+    spec_revision INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    current_revision INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'accepted', 'superseded')),
+    FOREIGN KEY (spec_id, spec_revision) REFERENCES spec_revisions(spec_id, revision),
+    FOREIGN KEY (id, current_revision) REFERENCES work_revisions(work_id, revision)
+        DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS telos_work_source ON work_items(spec_id, spec_revision, state);
+
+CREATE TABLE IF NOT EXISTS work_revisions (
+    work_id TEXT NOT NULL REFERENCES work_items(id),
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    instructions TEXT NOT NULL,
+    criteria TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (work_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS executions (
+    seq INTEGER PRIMARY KEY,
+    project TEXT NOT NULL,
+    id TEXT NOT NULL,
+    work_id TEXT NOT NULL,
+    work_revision INTEGER NOT NULL,
+    queue_id TEXT,
+    run_id TEXT,
+    provider TEXT,
+    model TEXT,
+    started_at INTEGER,
+    ended_at INTEGER,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'running', 'succeeded', 'failed', 'cancelled')),
+    UNIQUE (project, id),
+    FOREIGN KEY (work_id, work_revision) REFERENCES work_revisions(work_id, revision),
+    CHECK (started_at IS NULL OR ended_at IS NULL OR started_at <= ended_at)
+);
+CREATE INDEX IF NOT EXISTS telos_executions_work ON executions(work_id, seq);
+
+CREATE TABLE IF NOT EXISTS evidence (
+    id TEXT PRIMARY KEY NOT NULL,
+    execution INTEGER NOT NULL REFERENCES executions(seq),
+    kind TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    note TEXT
+);
+CREATE INDEX IF NOT EXISTS telos_evidence_execution ON evidence(execution);
+
+CREATE TABLE IF NOT EXISTS acceptances (
+    work_id TEXT PRIMARY KEY NOT NULL,
+    work_revision INTEGER NOT NULL,
+    decided_at INTEGER NOT NULL,
+    rationale TEXT NOT NULL,
+    FOREIGN KEY (work_id, work_revision) REFERENCES work_revisions(work_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS acceptance_evidence (
+    work_id TEXT NOT NULL REFERENCES acceptances(work_id),
+    evidence_id TEXT NOT NULL REFERENCES evidence(id),
+    PRIMARY KEY (work_id, evidence_id)
+);
+
+CREATE VIEW IF NOT EXISTS telos_work AS
+    SELECT s.project, w.id, w.spec_id, w.spec_revision, w.created_at, w.state,
+           w.current_revision, r.revision, r.instructions, r.criteria,
+           r.created_at AS revision_created_at,
+           'telos:work:' || w.id || ':' || r.revision AS ref
+    FROM work_items w JOIN specs s ON s.id=w.spec_id
+    JOIN work_revisions r ON r.work_id=w.id;
+
+PRAGMA user_version=1;
