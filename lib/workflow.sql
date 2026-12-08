@@ -63,4 +63,9 @@ CREATE TABLE IF NOT EXISTS handoff_inputs (
     PRIMARY KEY (project,submission_key,kind,value),
     FOREIGN KEY (project,submission_key) REFERENCES handoffs(project,submission_key)
 );
-PRAGMA user_version=1;
+CREATE TABLE IF NOT EXISTS visit_reservations (
+    project TEXT NOT NULL, instance TEXT NOT NULL, sequence INTEGER NOT NULL, operation_id TEXT NOT NULL, name TEXT,
+    PRIMARY KEY(project,instance,sequence),
+    FOREIGN KEY(project,instance) REFERENCES instances(project,id)
+);
+PRAGMA user_version=2;

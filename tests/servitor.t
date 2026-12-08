@@ -113,7 +113,7 @@ is(servitor('resume')->{paused},0,'dispatch resumes');
 my $db = "$ENV{XDG_STATE_HOME}/recursiveservitorcli/servitor.sqlite3";
 sub rewind_receipt {
     my ($action) = @_;
-    my ($id,$state) = @$action{qw(id,state)};
+    my ($id,$state) = @$action{qw(id state)};
     my $data = encode_json($action->{data});
     $data =~ s/'/''/g;
     system('sqlite3',$db,"UPDATE actions SET state='$state',data='$data',retry_at=NULL WHERE id='$id';") == 0
@@ -134,13 +134,21 @@ sub cut_publication_receipt {
     die "Publication cut missed: @out\n" unless ($? & 127) == 9 && -f "$tmp/git-cut";
 }
 my %cut = map { $_ => 0 } qw(submission_receipt launch_dispatched transition_receipt);
-my ($launch,$workflow_receipt,$publication);
+my ($launch,$workflow_receipt,$publication,$retried);
 my $deadline = time + 35;
 while (time < $deadline) {
     my $before = servitor('status')->{actions}[0];
+    if ($before && $before->{state} eq 'prepared' && $before->{data}{publication} && !$retried++) {
+        one('workflow','transition','apply','--id','manual','--expected',$before->{sequence},
+            '--operation-id','retry','--name','retry_integration','--ref',"candidate=$c",'--ref','failure=transient');
+        next;
+    }
     if ($before && $before->{state} eq 'publish_requested' && !$publication) {
         cut_publication_receipt();
         $publication = $before->{id};
+        isnt(system($cli,'workflow','transition','apply','--id','manual','--expected',$before->{sequence},
+            '--operation-id','late-cancel','--name','cancel','--ref','reason=operator'),0,
+            'publication reservation survives a crash and fences cancellation');
         is(output('git','rev-parse','refs/heads/delivered'),"$c\n",'Git committed before the controller was killed');
         is(servitor('action','show',$publication)->{state},'publish_requested','publication receipt was not recorded');
         next;
@@ -161,6 +169,7 @@ is(output('git','rev-parse','refs/heads/delivered'),"$c\n",'integrates the teste
 my @history = cli('workflow','transition','history','--id','manual');
 ok(grep($_->{name} eq 'tests_failed',@history),'test failure drove a new attempt');
 ok(grep($_->{name} eq 'request_changes',@history),'review rejection recorded findings');
+ok(grep($_->{name} eq 'retry_integration',@history),'integration retry reuses evidence for the approved candidate');
 my @receipt = grep { $_->{operation_id} eq ($workflow_receipt // '') } @history;
 is(scalar @receipt,1,'lost transition receipt revisits the committed operation once');
 ok($launch && $publication && $cut{submission_receipt},'exercised queue, launch and publication receipt recovery');

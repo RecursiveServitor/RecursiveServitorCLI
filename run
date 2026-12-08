@@ -6,19 +6,33 @@ use lib "$FindBin::Bin/lib";
 use JSON::PP qw(encode_json);
 use Runs;
 
-my $usage = "Usage: recursive-servitor run sessions RUN_ID\n";
+my $usage = "Usage: recursive-servitor run {sessions|show} RUN_ID\n";
 if (@ARGV && ($ARGV[0] eq '--help' || $ARGV[0] eq '-h')) {
     print $usage;
     exit 0;
 }
-die $usage unless @ARGV == 2 && $ARGV[0] eq 'sessions'
+die $usage unless @ARGV == 2 && $ARGV[0] =~ /\A(?:sessions|show)\z/
     && $ARGV[1] =~ /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/;
 my $id = Runs::quote_sql($ARGV[1]);
 my $unknown = "Unknown run: $ARGV[1]\n";
 die $unknown unless -f $Runs::db;
 my %tables = map { $_->{name} => 1 } @{Runs::query(1,
-    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('runs','provider_attempts','run_continuations','provider_resume_modes')")};
+    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('runs','provider_attempts','run_continuations','provider_resume_modes','run_results')")};
 die $unknown unless $tables{runs} && @{Runs::query(1,"SELECT id FROM runs WHERE id=$id")};
+if ($ARGV[0] eq 'show') {
+    my $query = $tables{run_results}
+        ? "SELECT r.id AS run_id,r.state,r.detail,r.pid,r.identity,x.body,x.attempt_id,a.provider
+           FROM runs r LEFT JOIN run_results x ON x.run_id=r.id
+           LEFT JOIN provider_attempts a ON a.attempt_id=x.attempt_id WHERE r.id=$id"
+        : "SELECT id AS run_id,state,detail,pid,identity FROM runs WHERE id=$id";
+    my $row = Runs::query(1,$query)->[0];
+    my $body = delete $row->{body};
+    $row->{result} = JSON::PP->new->decode($body) if defined $body;
+    $row->{runner_lost} = JSON::PP::true if $row->{pid} && $row->{identity}
+        && Runs::identity($row->{pid}) ne $row->{identity};
+    print encode_json($row), "\n";
+    exit;
+}
 exit 0 unless $tables{provider_attempts};
 my $source = $tables{run_continuations}
     ? "(SELECT source_attempt_id FROM run_continuations WHERE run_id=$id)" : 'NULL';

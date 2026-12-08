@@ -1,0 +1,15 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use Digest::SHA qw(sha256_hex);
+use Runs;
+use ProjectScope;
+use ServitorRunner;
+
+my ($id) = @ARGV;
+die "Invalid launch ID\n" unless defined($id) && $id =~ /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/;
+my $dir = "$Runs::dir/servitor/" . sha256_hex(ProjectScope::key());
+my $request = ServitorRunner::read_record("$dir/launches/$id/request.json") or die "Missing dispatch request\n";
+exit(ServitorRunner::dispatch_is_current($request) ? 0 : 1);

@@ -1,0 +1,93 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use File::Temp qw(tempdir);
+use JSON::PP;
+use Test::More;
+
+my $cli = "$FindBin::Bin/../bin/recursive-servitor";
+my $tmp = tempdir(CLEANUP=>1);
+chdir $tmp or die $!;
+local $ENV{PATH} = "$tmp:$ENV{PATH}";
+local $ENV{XDG_STATE_HOME} = "$tmp/state";
+sub put { open my $f,'>',$_[0] or die $!; print {$f} $_[1]; close $f or die $! }
+sub rows {
+    open my $f,'-|',$cli,@_ or die $!;
+    my @rows = map { decode_json($_) } <$f>;
+    close $f or die "@_ failed\n";
+    return @rows;
+}
+sub one { my ($row) = rows(@_); return $row }
+put('at', "#!/bin/sh\nexec /bin/sh\n");
+put('codex', <<'MOCK');
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use JSON::PP;
+local $/;
+my $input = <STDIN>;
+my ($line) = $input =~ /^(\{"contracts".*\})$/m;
+my $r = decode_json($line);
+my $id = '003399ac-7682-46ac-b442-60e94efd549c';
+my $resume = grep { $_ eq 'resume' } @ARGV;
+die "missing or unexpected resume" if !!$resume != ($r->{sequence} == 2);
+my $result = $r->{visit} eq 'review' ? {outcome=>'reject',refs=>{candidate=>'C',findings=>'review-42'}}
+    : $resume ? {outcome=>'done',refs=>{}}
+    : {outcome=>'ready',refs=>{candidate=>'C'}};
+die "missing rework context" if $resume && ($r->{refs}{findings} ne 'review-42' || $r->{work}{instructions} !~ /original task/);
+my ($path) = map { $ARGV[$_+1] } grep { $ARGV[$_] eq '--output-last-message' } 0..$#ARGV;
+open my $out,'>',$path or die $!;
+print {$out} encode_json($result);
+close $out or die $!;
+print encode_json({type=>'thread.started',thread_id=>$id}),"\n";
+MOCK
+chmod 0700, 'at','codex' or die $!;
+put('md','original task');
+my $spec = one(qw(telos spec publish --title Task --body-file md));
+my $work = one(qw(telos work create --spec-id),$spec->{id},qw(--spec-revision 1 --instructions-file md --criteria-file md));
+put('def',encode_json({initial=>'worker',states=>[qw(worker review done)],terminal=>['done'],transitions=>[
+    {from=>'worker',name=>'submit',to=>'review',requires=>['candidate']},
+    {from=>'review',name=>'reject',to=>'worker',requires=>[qw(findings candidate)]},
+    {from=>'worker',name=>'finish',to=>'done',requires=>[]}]}));
+one(qw(workflow definition publish --id flow --expected 0 --file def));
+my $dependency = one(qw(queue submit --ref input --provider other));
+put('policy',encode_json({definition=>'flow',states=>{
+    worker=>{provider=>'codex',tags=>['implementation'],prerequisites=>[$dependency->{id}],outcomes=>{ready=>'submit',done=>'finish'}},
+    review=>{provider=>'codex',outcomes=>{reject=>'reject'}}}}));
+sub start { one(qw(workflow instance start --id),$_[0],qw(--definition flow --revision 1 --ref),"work=$_[1]") }
+start('a-broken','invalid-work-reference');
+start('b-delivery',$work->{ref});
+sub step { one(qw(servitor step --policy policy)) }
+is(step()->{state},'preparation_blocked','bad reference has its own durable blocker');
+for (1..5) {step()}
+my ($first) = rows(qw(servitor action list --instance b-delivery));
+is($first->{state},'linked','independent visit waits for its prerequisite');
+my $item = one(qw(queue first --id),$first->{data}{queue_id});
+is_deeply($item->{tags},['implementation'],'handoff preserves tags');
+my $claim = one(qw(queue claim --id),$dependency->{id});
+one(qw(queue complete --id),$dependency->{id},'--token',$claim->{token},qw(--result ready));
+for (1..65) {
+    step();
+    last if one(qw(workflow instance show --id b-delivery))->{state} eq 'done';
+}
+my @actions = sort { $a->{sequence} <=> $b->{sequence} } rows(qw(servitor action list --instance b-delivery));
+is_deeply([map { $_->{state} } @actions],[('applied') x 3],'provider results drive the review loop');
+my ($original,$review,$rework) = map { $_->{data} } @actions;
+is($rework->{source_attempt},$original->{attempt_id},'rework selects the candidate-producing worker');
+my $attempt = one('run','sessions',$rework->{run_id});
+is($attempt->{session_mode},'resumed','scheduler reports confirmed provider resumption');
+is(one('run','show',$rework->{run_id})->{attempt_id},$attempt->{attempt_id},'durable result identifies its producing attempt');
+start('c-cancel',$work->{ref});
+my $action;
+for (1..12) {
+    step();
+    ($action) = rows(qw(servitor action list --instance c-cancel));
+    last if $action && $action->{state} eq 'launch_requested';
+}
+one(qw(workflow transition apply --id c-cancel --expected 0 --operation-id external --name finish));
+for (1..5) { step() }
+my ($closed) = grep { $_->{id} eq $action->{id} } rows(qw(telos execution list --work-id),$work->{id});
+is($closed->{status},'cancelled','superseded launch closes its Telos execution');
+chdir '/' or die $!;
+done_testing();

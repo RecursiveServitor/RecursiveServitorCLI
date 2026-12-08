@@ -24,6 +24,7 @@ Filters combine with AND:
   --id ID              Match the full queue item ID.
   --key KEY            Match a project-scoped submission key.
   --claim-token TOKEN  Match an item held by this token (list or first).
+  withdraw --id ID --key KEY --reason TEXT  Withdraw a pending keyed submission.
   claim --id ID --token TOKEN  Use a stable claim token and recover its existing claim.
   --provider NAME      Match the preferred provider.
   --tag TAG            Require the item to have this tag (repeatable).
@@ -43,6 +44,7 @@ if ($action =~ /^(?:-h|--help)$/ || (@ARGV == 1 && $ARGV[0] eq '--help')) {
 }
 my %options = (
     submit => [qw(ref=s provider=s key=s tag=s@ after=s@)],
+    withdraw => [qw(id=s key=s reason=s)],
     complete => [qw(id=s token=s override result=s)],
     fail => [qw(id=s token=s override reason=s)],
     release => [qw(id=s token=s override)],
@@ -184,6 +186,11 @@ if ($action eq 'list' || $action eq 'first') {
     $sql = items(selection(), $action eq 'first' ? 'LIMIT 1' : '', 0);
 } elsif ($action eq 'submit') {
     $sql = submit();
+} elsif ($action eq 'withdraw') {
+    my ($id,$key,$reason) = (required('id'),submission_key(),required('reason'));
+    $sql = "UPDATE work_items SET state='failed', reason=$reason WHERE project=$project AND id=$id
+        AND state='pending' AND id=(SELECT item FROM queue_submissions WHERE project=$project AND key=$key);"
+        . items("w.project=$project AND w.id=$id AND changes()=1",'',0);
 } elsif ($action eq 'claim') {
     die "A supplied claim token requires --id\n" if defined $opt{token} && !defined $opt{id};
     die "Claim token must be nonempty\n" if defined $opt{token} && !length $opt{token};

@@ -19,6 +19,9 @@ unless (defined($attempt) && length($attempt) && defined($recorder) && length($r
 my ($exec) = grep { $ARGV[$_] eq 'exec' } 0..$#ARGV;
 die "Missing Codex exec subcommand\n" unless defined $exec;
 splice @ARGV, $exec+1, 0, '--json';
+if (my $path = $ENV{RECURSIVE_SERVITOR_CLI_RESULT_FILE}) {
+    splice @ARGV, $exec+1, 0, '--output-last-message', $path;
+}
 my $requested = $ENV{RECURSIVE_SERVITOR_CLI_RESUME_HANDLE} // '';
 my $source = $ENV{RECURSIVE_SERVITOR_CLI_RESUME_PROVIDER} // '';
 my $provider = basename($ENV{RECURSIVE_SERVITOR_CLI_WORKER} // '');

@@ -20,8 +20,8 @@ Start the controller in the checkout the executors should use.
   "definition": "delivery",
   "states": {
     "implementing": {
-      "executor": "/absolute/path/to/implement",
-      "provider": "worker",
+      "provider": "codex",
+      "tags": ["worker"],
       "outcomes": {"ok": "submit_candidate", "failed": "worker_failed"}
     },
     "reviewing": {
@@ -40,10 +40,19 @@ Start the controller in the checkout the executors should use.
 Add an entry for each visit Servitor should handle. A caller can advance
 unconfigured visits through the Workflow CLI. A null outcome mapping records
 an outcome for the visit and leaves the next transition to the caller. The
-provider is recorded with the queue item and execution. The configured
-executable is the local adapter for that stage.
+provider selects a scheduler adapter for a stage configured with `provider` alone.
+An explicit `executor` selects the local executable protocol. Optional `tags`
+and `prerequisites` arrays are passed through to the Workflow handoff and
+queue item. A pending prerequisite delays the claim.
 
-Adapters read one JSON request from stdin and write one JSON result to stdout.
+Scheduled stages use the action UUID as their launch key. `run show RUN_ID`
+returns the run state and, on structured success, the result, producing attempt
+ID and actual provider. A repeated visit with the same pinned work and a
+candidate produced by an earlier execution of that stage requests continuation
+of that attempt. Both fresh and resumed sessions receive the full current
+request, including outcome mappings, required references, and review findings.
+
+Local adapters read one JSON request from stdin and write one JSON result to stdout.
 Use stderr for logs. The request includes the visit, sequence, launch ID,
 references from Workflow history, and the resolved Telos work revision when
 a `work` reference is available. For example, a reviewer can return:
@@ -65,10 +74,15 @@ no checkout. It requires test and review evidence for the candidate, records
 the expected target commit, and uses Git's compare-and-swap ref update. A
 retry recognizes a candidate already contained in the target. A divergent
 target blocks the action so the project can prepare and review a new
-candidate. The publication stage updates the configured local ref.
+candidate. Before publication Servitor reserves the Workflow visit for the configured
+transition. Cancellation can win before the reservation. Once reserved, the
+publication and its receipt can finish across a controller restart. A failed
+Git precondition releases the reservation so an operator can retry or retest.
+An integration retry for the same candidate retains its original test and
+review evidence.
 
 Queue submissions replay by key, and queue claims replay by the action's
-token. The local runner records the launch request and uses a durable start
+token. A superseded dispatch withdraws its pending item or closes its own claim and cancels any open Telos execution. Preparation failures are recorded against their visit and independent work continues. The local runner records the launch request and uses a durable start
 marker to fence executor entry. If the executor has entered and dies without
 publishing a result, Servitor reports the uncertain launch as blocked. It
 keeps the original attempt available for inspection. Use the existing queue

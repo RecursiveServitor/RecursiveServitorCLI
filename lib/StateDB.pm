@@ -42,10 +42,11 @@ sub transaction {
 }
 
 sub init {
-    my ($db, $schema_path) = @_;
+    my ($db, $schema_path, $target) = @_;
+    $target //= 1;
     my $version = -f $db ? query($db, 'PRAGMA user_version;', 1)->[0]{user_version} : 0;
-    return if $version == 1;
-    die "$db: unsupported schema version $version\n" if $version != 0;
+    return if $version == $target;
+    die "$db: unsupported schema version $version\n" if $version < 0 || $version > $target;
     make_path($Runs::dir);
     open my $fh, '<', $schema_path or die "$schema_path: $!\n";
     local $/;

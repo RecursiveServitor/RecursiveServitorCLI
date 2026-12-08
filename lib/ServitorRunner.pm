@@ -4,7 +4,8 @@ use strict;
 use warnings;
 use Encode qw(encode_utf8);
 use Fcntl qw(:flock);
-use FindBin;
+use File::Basename qw(dirname);
+use ExecutionResult;
 use File::Path qw(make_path);
 use File::Temp qw(tempfile);
 use IO::Handle;
@@ -48,11 +49,19 @@ sub observe {
 sub component_row {
     my ($tool,@args) = @_;
     @args = map { utf8::is_utf8($_) ? encode_utf8($_) : $_ } @args;
-    open my $fh, '-|', "$FindBin::Bin/$tool", @args or die "Inspect $tool: $!\n";
+    open my $fh, '-|', dirname(__FILE__) . "/../$tool", @args or die "Inspect $tool: $!\n";
     local $/;
     my $out = <$fh>;
     close $fh or die "Inspect $tool failed\n";
     return defined $out ? decode_json($out) : undef;
+}
+
+sub dispatch_is_current {
+    my ($request) = @_;
+    my $visit = component_row('workflow','instance','show','--id',$request->{instance});
+    my $claim = component_row('queue','first','--id',$request->{queue_id},
+        '--claim-token',$request->{launch_id});
+    return $visit->{sequence} == $request->{sequence} && $claim;
 }
 
 sub run_once {
@@ -61,10 +70,7 @@ sub run_once {
     return unless flock($lock, LOCK_EX | LOCK_NB);
     return if -f "$dir/started.json" || -f "$dir/result.json";
     chdir $request->{cwd} or die "Executor directory: $!\n";
-    my $visit = component_row('workflow','instance','show','--id',$request->{instance});
-    my $claim = component_row('queue','first','--id',$request->{queue_id},
-        '--claim-token',$request->{launch_id});
-    if ($visit->{sequence} != $request->{sequence} || !$claim) {
+    unless (dispatch_is_current($request)) {
         publish($dir, 'result.json', {outcome => 'dispatch_superseded', refs => {}});
         return;
     }
@@ -78,13 +84,9 @@ sub run_once {
     my $exit = system { $request->{executor} } $request->{executor};
     my $result;
     if ($exit == 0) {
-        $result = eval { read_record("$dir/stdout") };
+        $result = eval { ExecutionResult::read_result("$dir/stdout") };
     }
-    if (ref($result) ne 'HASH' || !defined $result->{outcome} || ref($result->{outcome})
-            || $result->{outcome} !~ /\A[a-zA-Z0-9_-]+\z/ || ref($result->{refs}) ne 'HASH'
-            || grep { !/\A[a-zA-Z0-9_][a-zA-Z0-9_-]*\z/ || !defined($result->{refs}{$_})
-                || ref($result->{refs}{$_}) || !length($result->{refs}{$_})
-                || index($result->{refs}{$_}, "\0") >= 0 } keys %{$result->{refs} // {}}) {
+    unless ($result) {
         $result = {outcome => 'executor_error', refs => {}, wait_status => $exit, log => "$dir/log"};
     }
     publish($dir, 'result.json', $result);

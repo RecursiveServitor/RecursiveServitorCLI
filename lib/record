@@ -99,6 +99,9 @@ case $action in
       job_sql+="INSERT INTO run_continuations VALUES($id,$source);
         INSERT INTO events VALUES($id,unixepoch(),'continues_attempt',$source);"
     fi
+    if [[ -n ${9:-} ]]; then
+      job_sql+="INSERT INTO launch_keys(run_id,digest) VALUES($id,$(quote "$9"));"
+    fi
     guard_id=$parent
     provider=$(quote "$2")
     when=$(quote "$3")
@@ -152,6 +155,14 @@ case $action in
       UPDATE runs SET state='rejected',detail=$(quote "$1"),updated=unixepoch() WHERE id=$id AND state='submitting';"
     ;;
   *)
+    if [[ $action == finished && -n ${5:-} ]]; then
+      # Read JSON on SQLite's side to avoid shell argument limits.
+      job_sql="INSERT INTO run_results(run_id,attempt_id,body) SELECT $id,attempt_id,
+        json(CAST(readfile($(quote "$6")) AS TEXT)) FROM provider_attempts
+        WHERE run_id=$id AND attempt_id=$(quote "$5") AND exit_status=0;
+        CREATE TEMP TABLE result_guard(ok INTEGER CHECK(ok=1));
+        INSERT INTO result_guard VALUES(changes());"
+    fi
     if [[ $action == provider && -n ${5:-} ]]; then
       attempt=$(quote "$5")
       provider=$(quote "$1")
@@ -171,7 +182,11 @@ case $action in
       resource_sql="INSERT INTO run_resources(run,workdir,stamp) VALUES($id,$(quote "$workdir"),$(quote "$stamp"))
         ON CONFLICT(run) DO UPDATE SET workdir=excluded.workdir,stamp=excluded.stamp;"
     fi
-    sql="UPDATE runs SET state=$(quote "$action"),detail=$(quote "$1"),
+    entry_sql=
+    if [[ $action == starting ]]; then
+      entry_sql="INSERT INTO launch_entries SELECT run_id FROM launch_keys WHERE run_id=$id;"
+    fi
+    sql="$entry_sql UPDATE runs SET state=$(quote "$action"),detail=$(quote "$1"),
       output=$(quote "${@:2:1}"),skip=$(quote "${@:3:1}"),pid=$(quote "${@:4:1}"),
       identity=$(quote "$identity"),updated=unixepoch() WHERE id=$id;"
     ;;
@@ -188,6 +203,9 @@ CREATE TABLE IF NOT EXISTS provider_attempts(
 CREATE INDEX IF NOT EXISTS attempts_by_run ON provider_attempts(run_id);
 CREATE TABLE IF NOT EXISTS run_continuations(run_id TEXT PRIMARY KEY, source_attempt_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS provider_resume_modes(attempt_id TEXT PRIMARY KEY, mode TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS launch_entries(run_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS launch_keys(run_id TEXT PRIMARY KEY, digest TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS run_results(run_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_resources(run TEXT PRIMARY KEY,submitter INTEGER,identity TEXT,workdir TEXT,stamp TEXT);
 CREATE TEMP TABLE stop_guard(ok INTEGER CONSTRAINT branch_was_stopped CHECK(ok=1));
 INSERT INTO stop_guard SELECT 0 FROM stopped WHERE run=$guard_id;

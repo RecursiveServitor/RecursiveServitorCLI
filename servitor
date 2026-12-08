@@ -129,9 +129,15 @@ sub policy {
         && defined $config->{definition};
     return unless $config->{definition} eq $instance->{definition};
     for my $stage (values %{$config->{states}}) {
-        die "Each stage requires outcomes and either an executor or a publish_ref\n"
+        die "Each stage requires outcomes and a provider, executor, or publish_ref\n"
             unless ref($stage) eq 'HASH' && ref($stage->{outcomes}) eq 'HASH'
-                && (defined($stage->{executor}) != defined($stage->{publish_ref}));
+                && !(defined($stage->{executor}) && defined($stage->{publish_ref}))
+                && (defined($stage->{executor}) || defined($stage->{publish_ref}) || defined($stage->{provider}));
+        for my $field (qw(tags prerequisites)) {
+            next unless exists $stage->{$field};
+            die "Invalid $field list\n" unless ref($stage->{$field}) eq 'ARRAY'
+                && !grep { !defined || ref || !length } @{$stage->{$field}};
+        }
         if (defined $stage->{executor}) {
             $stage->{executor} = abs_path($stage->{executor}) // die "Cannot resolve executor\n";
             die "Executor is not executable\n" unless -f $stage->{executor} && -x _;
@@ -159,17 +165,21 @@ sub build_publication {
     my $candidate = $refs->{candidate} // '';
     die "Publication requires a full candidate commit ID\n" unless $candidate =~ /\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z/
         && (git_value('rev-parse','--verify',"$candidate^{commit}") // '') eq $candidate;
-    my ($review,@earlier) = reverse @$history;
+    my @earlier = reverse @$history;
+    # A retry of the same candidate preserves the original review and test evidence.
+    shift @earlier while @earlier && $earlier[0]{source} eq 'integrating'
+        && $earlier[0]{destination} eq 'integrating' && ($earlier[0]{refs}{candidate} // '') eq $candidate;
+    my $review = shift @earlier;
     my ($test) = grep { $_->{destination} eq 'reviewing' } @earlier;
     die "Publication requires test and review evidence for this candidate\n"
-        unless $review && $review->{destination} eq 'integrating' && $review->{refs}{candidate} eq $candidate
+        unless $review && $review->{source} eq 'reviewing' && $review->{destination} eq 'integrating' && $review->{refs}{candidate} eq $candidate
             && $review->{refs}{verdict} && $test && $test->{refs}{candidate} eq $candidate && $test->{refs}{report};
     my $expected = git_value('rev-parse','--verify',$ref) // die "Cannot read integration target $ref\n";
     return {ref => $ref, expected => $expected, candidate => $candidate, verification => $test->{refs}{report}};
 }
 
 sub prepare {
-    my ($instance) = @_;
+    my ($instance,$existing) = @_;
     my $config = policy($instance) or return;
     my $stage = $config->{states}{$instance->{state}} or return;
     my $history = rscli('workflow','transition','history','--id',$instance->{id});
@@ -178,7 +188,7 @@ sub prepare {
         $refs{$_} = $edge->{refs}{$_} for keys %{$edge->{refs}};
     }
     my $work = $refs{work} ? rscli('telos','resolve','--ref',$refs{work})->[0] : undef;
-    my $id = uuid();
+    my $id = $existing // uuid();
     my $data = {
         instance => $instance->{id}, sequence => $instance->{sequence}, visit => $instance->{state},
         definition => $instance->{definition}, revision => $instance->{revision}, policy_digest => sha256_hex($utf8->encode($config)), refs => \%refs, work => $work,
@@ -186,14 +196,40 @@ sub prepare {
         outcomes => $stage->{outcomes}, provider => $stage->{provider} // 'local',
         queue_ref => $refs{work} // "servitor:$id", launch_id => $id,
     };
+    $data->{tags} = $stage->{tags} // [];
+    $data->{prerequisites} = $stage->{prerequisites} // [];
+    if (!defined($stage->{executor}) && !defined($stage->{publish_ref})) {
+        $data->{scheduled} = 1;
+        my $edges = rscli('workflow','transition','list','--id',$instance->{id});
+        $data->{contracts} = {map { $_->{name} => $_->{requires} } @$edges};
+        if (defined $refs{candidate}) {
+            my $prior = actions('instance=' . sql_text($instance->{id}) . " AND state='applied' AND sequence < " . $instance->{sequence});
+            for my $old (sort { $b->{sequence} <=> $a->{sequence} } @$prior) {
+                my $p = $old->{data};
+                next unless $p->{visit} eq $data->{visit} && $p->{attempt_id}
+                    && ($p->{refs}{work} // '') eq ($refs{work} // '')
+                    && ($p->{result}{refs}{candidate} // '') eq $refs{candidate};
+                $data->{source_attempt} = $p->{attempt_id};
+                last;
+            }
+        }
+    }
     if (defined $stage->{publish_ref}) {
+        die "Publication requires a mapping for integrated\n" unless exists $stage->{outcomes}{integrated};
         $data->{publication} = build_publication($stage,$history,\%refs);
+        if (defined(my $edge = $stage->{outcomes}{integrated})) {
+            my ($transition) = grep { $_->{name} eq $edge } @{rscli('workflow','transition','list','--id',$instance->{id})};
+            my %available = map { $_ => 1 } qw(candidate integrated_commit verification);
+            die "Publication outcome cannot advance the current visit\n"
+                unless $transition && !grep { !$available{$_} } @{$transition->{requires}};
+        }
     }
     my ($iid,$aid,$seq,$request,$pinned) = (sql_text($instance->{id}),sql_text($id),$instance->{sequence},
         payload($data),payload($config));
     save("INSERT INTO instance_policy VALUES($project,$iid,$pinned) ON CONFLICT DO NOTHING;
           INSERT INTO actions(id,project,instance,sequence,state,data)
-          VALUES($aid,$project,$iid,$seq,'prepared',$request);
+          VALUES($aid,$project,$iid,$seq,'prepared',$request) ON CONFLICT(id) DO UPDATE SET
+          state='prepared',data=excluded.data,blocker=NULL,retry_at=NULL;
           INSERT INTO events(project,action,previous,state,event,at)
           VALUES($project,$aid,NULL,'prepared','prepare',unixepoch());");
     return {action => $id,state => 'prepared',event => 'prepare'};
@@ -202,6 +238,13 @@ sub prepare {
 sub claim_is_current {
     my ($action) = @_;
     return rscli('queue','first','--id',$action->{data}{queue_id},'--claim-token',$action->{id})->[0];
+}
+
+sub reserve_publication {
+    my ($action) = @_;
+    my $edge = $action->{data}{outcomes}{integrated};
+    rscli('workflow','transition','reserve','--id',$action->{instance},'--expected',$action->{sequence},
+        '--operation-id',$action->{id},defined($edge) ? ('--name',$edge) : ());
 }
 
 sub publish_git {
@@ -249,6 +292,9 @@ sub advance {
         }
     }
 
+    if ($current && $state eq 'preparation_blocked') {
+        return prepare($instance,$id) // record($action,$state,'blocked','Awaiting a matching policy',5);
+    }
     unless ($current) {
         my $observed = ServitorRunner::observe($run_dir);
         $d->{result} //= $observed->{result} if $observed->{result};
@@ -257,31 +303,61 @@ sub advance {
             if ($item) {
                 $d->{queue_id} = $item->{id};
                 if ($item->{state} eq 'pending') {
-                    my $claimed = rscli('queue','claim','--id',$item->{id},'--token',$id)->[0];
-                    return record($action,'discarding','stale_claim') if $claimed;
+                    rscli('queue','withdraw','--id',$item->{id},'--key',$d->{submission_key},'--reason','Workflow visit superseded');
+                    return record($action,'discarding','stale_queue_closed');
                 } elsif ($item->{state} eq 'claimed' && claim_is_current($action)) {
                     rscli('queue','fail','--id',$item->{id},'--token',$id,'--reason','Workflow visit superseded');
+                    return record($action,'discarding','stale_queue_closed');
                 }
+            }
+        }
+        if ($d->{work}) {
+            my $executions = rscli('telos','execution','list','--work-id',$d->{work}{id});
+            if (grep { $_->{id} eq $id && $_->{status} =~ /^(pending|running)$/ } @$executions) {
+                rscli('telos','execution','update','--id',$id,'--status','cancelled');
             }
         }
         return record($action,'superseded','visit_changed');
     }
 
     if ($state eq 'prepared') {
-        return record($action,'publish_requested','publish_intent') if $d->{publication};
+        if ($d->{publication}) {
+            return if paused();
+            reserve_publication($action);
+            $d->{reserved} = 1;
+            return record($action,'publish_requested','publish_intent');
+        }
         my $handoff = rscli('workflow','handoff','register','--id',$action->{instance},'--sequence',$action->{sequence},
-            '--name','execute','--ref',$d->{queue_ref},'--provider',$d->{provider})->[0];
+            '--name','execute','--ref',$d->{queue_ref},'--provider',$d->{provider},
+            (map { ('--tag',$_) } @{$d->{tags} // []}), (map { ('--after',$_) } @{$d->{prerequisites} // []}))->[0];
         $d->{submission_key} = $handoff->{submission_key};
         return record($action,'handoff_registered','handoff_receipt');
     }
     if ($state eq 'publish_requested') {
         return if paused();
-        $d->{result} = publish_git($d->{publication});
+        unless ($d->{reserved}) {
+            reserve_publication($action);
+            $d->{reserved} = 1;
+            return record($action,$state,'publication_reserved');
+        }
+        $d->{result} = eval { publish_git($d->{publication}) };
+        if (my $error = $@) {
+            # No ref write is attempted for these deterministic precondition failures.
+            return record($action,'release_publication','publication_conflict',$error)
+                if $error =~ /^(Integration target (?:moved|is checked out|must be)|Integration requires a fresh candidate)/;
+            die $error;
+        }
         return record($action,'result_recorded','publication_receipt');
+    }
+    if ($state eq 'release_publication') {
+        rscli('workflow','transition','release','--id',$action->{instance},'--expected',$action->{sequence},'--operation-id',$id);
+        delete $d->{reserved};
+        return record($action,'prepared','blocked','Publication precondition failed',5);
     }
     if ($state eq 'handoff_registered') {
         my $item = rscli('queue','submit','--key',$d->{submission_key},'--ref',$d->{queue_ref},
-            '--provider',$d->{provider})->[0];
+            '--provider',$d->{provider},
+            (map { ('--tag',$_) } @{$d->{tags} // []}), (map { ('--after',$_) } @{$d->{prerequisites} // []}))->[0];
         $d->{queue_id} = $item->{id};
         return record($action,'queued','submission_receipt');
     }
@@ -292,6 +368,7 @@ sub advance {
     if ($state eq 'linked') {
         return if paused();
         my $claim = rscli('queue','claim','--id',$d->{queue_id},'--token',$id)->[0];
+        return unless $claim || rscli('queue','first','--id',$d->{queue_id})->[0]{state} ne 'pending';
         die "Queue item is unavailable for claim\n" unless $claim;
         my $next = $d->{work} ? 'claimed' : 'launch_requested';
         return record($action,$next,'claim_receipt');
@@ -299,6 +376,43 @@ sub advance {
     if ($state eq 'claimed') {
         rscli('telos','execution','create','--id',$id,'--ref',$d->{queue_ref});
         return record($action,'launch_requested','telos_execution');
+    }
+    if ($d->{scheduled} && ($state eq 'launch_requested' || $state eq 'running')) {
+        if ($state eq 'launch_requested') {
+            return if paused();
+            die "Queue claim was lost before launch\n" unless claim_is_current($action);
+            make_path($run_dir);
+            my $request = {map { $_ => $d->{$_} } qw(instance sequence visit definition revision refs work cwd launch_id queue_id tags prerequisites outcomes contracts)};
+            ServitorRunner::publish($run_dir,'request.json',$request);
+            my @resume = $d->{source_attempt} ? ('--resume-attempt',$d->{source_attempt}) : ();
+            my $before = abs_path('.');
+            chdir $d->{cwd} or die "Dispatch checkout: $!\n";
+            my $receipt = eval { rscli('schedule','--json','--launch-key',$id,'--result-json',
+                '--provider',$d->{provider},'--at','now','--guard',"$FindBin::Bin/lib/servitor-launch-guard",@resume,
+                (defined $ENV{RECURSIVE_SERVITOR_CLI_GENERATION} ? () : ('--generation',0)),
+                '--countdown',0,'--file',"$run_dir/request.json",
+                '--prompt','Execute the supplied workflow visit. Return a JSON object with outcome and refs. Use an outcome from outcomes and provide the references required by its transition in contracts.')->[0] };
+            my $error = $@;
+            chdir $before or die "Restore checkout: $!\n";
+            die $error if $error;
+            die "Unexpected schedule receipt\n" unless $receipt->{run_id} eq $id;
+            $d->{run_id} = $id;
+            return record($action,'running','launch_dispatched');
+        }
+        my $run = rscli('run','show',$id)->[0];
+        if ($run->{state} eq 'finished') {
+            die "Scheduled run $id finished without a structured result\n" unless $run->{result};
+            $d->{result} = $run->{result};
+            $d->{attempt_id} = $run->{attempt_id};
+            $d->{actual_provider} = $run->{provider};
+        } elsif ($run->{state} =~ /^(failed|rejected|stopped)$/) {
+            $d->{result} = {outcome=>'executor_error', refs=>{failure=>$id}};
+        } else {
+            die "Scheduled run $id has an uncertain launch or runner\n" if $run->{state} eq 'submitting' || $run->{runner_lost};
+            return;
+        }
+        ServitorRunner::publish($run_dir,'result.json',$d->{result});
+        return record($action,'result_recorded','executor_result');
     }
     if ($state eq 'launch_requested' || $state eq 'running') {
         my $observation = ServitorRunner::observe($run_dir);
@@ -335,7 +449,7 @@ sub advance {
     if ($state eq 'queue_resolved') {
         my $status = $d->{result}{outcome} eq 'executor_error' ? 'failed' : 'succeeded';
         rscli('telos','execution','update','--id',$id,'--queue-id',$d->{queue_id},
-            '--run-id',$id,'--provider',$d->{provider},'--status',$status);
+            '--run-id',($d->{run_id} // $id),'--provider',($d->{actual_provider} // $d->{provider}),'--status',$status);
         return record($action,'execution_resolved','telos_execution_result');
     }
     if ($state eq 'execution_resolved') {
@@ -348,10 +462,26 @@ sub advance {
         my $outcome = $d->{result}{outcome};
         die "No policy for outcome $outcome\n" unless exists $d->{outcomes}{$outcome};
         $d->{edge} = $d->{outcomes}{$outcome};
-        return record($action,'recorded','result_retained') unless defined $d->{edge};
+        unless (defined $d->{edge}) {
+            rscli('workflow','transition','release','--id',$action->{instance},'--expected',$action->{sequence},'--operation-id',$id) if $d->{reserved};
+            return record($action,'recorded','result_retained');
+        }
         return record($action,'transition_requested','transition_intent');
     }
     die "Unknown control state $state\n";
+}
+
+sub advance_one {
+    my ($action,$lock) = @_;
+    my $result = eval {
+        my $instance = rscli('workflow','instance','show','--id',$action->{instance})->[0];
+        advance($action,$instance,$lock);
+    };
+    if (my $error = $@) {
+        chomp $error;
+        return record($action,$action->{state},'blocked',$error,5);
+    }
+    return $result;
 }
 
 sub step {
@@ -359,27 +489,31 @@ sub step {
     open my $lock, '>>', "$directory/controller.lock" or die "Controller lock: $!\n";
     return {status => 'busy'} unless flock($lock,LOCK_EX | LOCK_NB);
     my $active = actions("state NOT IN ('applied','superseded','recorded') AND (retry_at IS NULL OR retry_at<=unixepoch())");
-    my $waiting = 0;
-    for my $action (@$active) {
-        my $result = eval {
-            my $instance = rscli('workflow','instance','show','--id',$action->{instance})->[0];
-            advance($action,$instance,$lock);
-        };
-        if (my $error = $@) {
-            chomp $error;
-            return record($action,$action->{state},'blocked',$error,5);
-        }
+    for my $action (grep { !defined $_->{retry_at} } @$active) {
+        my $result = advance_one($action,$lock);
         return $result if $result;
-        $waiting++;
     }
     my $all = actions('1');
     my %exists = map { ($_->{instance} . "\0" . $_->{sequence}) => 1 } @$all;
     for my $instance (@{rscli('workflow','instance','list','--active')}) {
         next if $exists{$instance->{id} . "\0" . $instance->{sequence}};
-        my $result = prepare($instance);
+        my $result = eval { prepare($instance) };
+        if (my $error = $@) {
+            my $id = uuid();
+            my ($aid,$iid,$detail) = map { sql_text($_) } ($id,$instance->{id},$error);
+            save("INSERT INTO actions(id,project,instance,sequence,state,data,blocker,retry_at)
+                  VALUES($aid,$project,$iid,$instance->{sequence},'preparation_blocked','{}',$detail,unixepoch()+5);
+                  INSERT INTO events(project,action,state,event,detail,at)
+                  VALUES($project,$aid,'preparation_blocked','blocked',$detail,unixepoch());");
+            return {action=>$id,state=>'preparation_blocked',event=>'blocked',detail=>$error};
+        }
         return $result if $result;
     }
-    return {status => ($waiting || grep { $_->{state} !~ /\A(?:applied|recorded|superseded)\z/ } @$all)
+    for my $action (grep { defined $_->{retry_at} } @$active) {
+        my $result = advance_one($action,$lock);
+        return $result if $result;
+    }
+    return {status => (grep { $_->{state} !~ /\A(?:applied|recorded|superseded)\z/ } @$all)
         ? 'waiting' : 'idle'};
 }
 

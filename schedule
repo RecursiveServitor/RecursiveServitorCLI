@@ -8,6 +8,8 @@ natural() {
 }
 
 declare -A options=()
+json_receipt=0
+structured=0
 continuation=0
 reuse=0
 run_name=
@@ -41,6 +43,10 @@ Usage: recursive-servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --
                     --prompt appends a handoff; --file replaces all ordinary files.
                     --role replaces only the role list. The last explicit role
                     determines the default name (filename without last extension).
+  --launch-key UUID  Submit once with this stable run identity. Replay returns its receipt.
+  --json             Print the run receipt as JSON.
+  --guard PATH       Run PATH with the run ID before each provider attempt. A failure ends dispatch.
+  --result-json      Require a final JSON object with outcome and refs.
   --resume-attempt ID  Continue a prior provider attempt with the full supplied context.
                        Defaults to that attempt's provider unless overridden.
   --after-job ID    Run after the identified job publishes its result. Defaults to --at now.
@@ -51,7 +57,9 @@ Usage: recursive-servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --
 HELP
       exit 0
       ;;
-    --provider|--prompt|--generation|--countdown|--after-job|--resume-attempt)
+    --json) json_receipt=1; shift; continue ;;
+    --result-json) structured=1; shift; continue ;;
+    --guard|--launch-key|--provider|--prompt|--generation|--countdown|--after-job|--resume-attempt)
       [[ $# -ge 2 ]] || fail "Missing value for $1."
       [[ ! -v options[$1] ]] || fail "Duplicate option: $1"
       options[$1]=$2
@@ -268,7 +276,40 @@ for i in "${!files[@]}"; do
   printf '%s' "${files[i]}" | append_record "${file_kinds[i]}" >> "$manifest"
 done
 parent_run=${RECURSIVE_SERVITOR_CLI_RUN_ID:-}
-read -r RECURSIVE_SERVITOR_CLI_RUN_ID < /proc/sys/kernel/random/uuid
+launch_key=${options[--launch-key]-}
+guard=${options[--guard]-}
+if [[ -v options[--guard] ]]; then
+  [[ -f $guard && -x $guard ]] || fail 'Expected an executable launch guard.'
+  guard=$(realpath -- "$guard")
+fi
+digest=
+replay_submission=0
+receipt_json() { printf '{"run_id":"%s"}\n' "$RECURSIVE_SERVITOR_CLI_RUN_ID"; }
+if [[ -v options[--launch-key] ]]; then
+  [[ $launch_key =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || fail 'Expected a full launch key UUID.'
+  state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli
+  (umask 077; mkdir -p -- "$state_dir/launch-locks")
+  exec 9>>"$state_dir/launch-locks/$launch_key"
+  flock -x 9
+  digest=$({ printf '%s\0' "$PWD" "$provider" "$fallback" "$source_attempt" "$parent_run" "$generation" "$countdown" "$run_name" "$at_time" "$structured" "$guard" "$job_resource" "$after_job" "$reuse" "$continuation"; cat "$manifest"; if (( continuation )); then cat "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job"; fi; } | sha256sum)
+  digest=${digest%% *}
+  RECURSIVE_SERVITOR_CLI_RUN_ID=$launch_key
+  if [[ -f $state_dir/runs.sqlite3 ]] && [[ $(sqlite3 -readonly -cmd '.timeout 10000' "$state_dir/runs.sqlite3" "SELECT count(*) FROM sqlite_master WHERE name='launch_keys'") == 1 ]]; then
+    prior=$(sqlite3 -readonly -cmd '.timeout 10000' "$state_dir/runs.sqlite3" "SELECT digest FROM launch_keys WHERE run_id='$launch_key'")
+    if [[ -n $prior ]]; then
+      [[ $prior == "$digest" ]] || fail 'Launch key already used with different inputs.'
+      run_state=$(sqlite3 -readonly -cmd '.timeout 10000' "$state_dir/runs.sqlite3" "SELECT state FROM runs WHERE id='$launch_key'")
+      if [[ $run_state != submitting ]]; then
+        if (( json_receipt )); then receipt_json; else printf 'recursive-servitor monitor %s\n' "$launch_key" >&2; fi
+        exit 0
+      fi
+      # at may have accepted the first submission. The recorder fences job entry by key.
+      replay_submission=1
+    fi
+  fi
+else
+  read -r RECURSIVE_SERVITOR_CLI_RUN_ID < /proc/sys/kernel/random/uuid
+fi
 printf '\n\n[RecursiveServitorCLI]\nGeneration: %s\nCountdown: %s\nInspect this run and its children: %q monitor --run-id %q\n%s\n' \
   "$generation" "$countdown" "$cli" "$RECURSIVE_SERVITOR_CLI_RUN_ID" "$delegation" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer"
 
@@ -296,7 +337,9 @@ JOB
   if [[ -n $source_attempt ]]; then
     printf '%s\n' "$source_attempt" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/source-attempt"
   fi
-  for input in manifest footer job source-attempt; do
+  if (( structured )); then printf ': > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/structured"\n'; fi
+  if [[ -n $guard ]]; then printf '%s' "$guard" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/guard"; fi
+  for input in manifest footer job source-attempt guard; do
     [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/$input" ] || continue
     printf 'base64 -d > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/%s" <<_PAYLOAD_\n' "$input"
     base64 -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR/$input"
@@ -443,16 +486,47 @@ fi
 while :; do
   cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer" > "$input"
   : > "$output"
+  if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/guard" ]; then
+    guard=$(cat "$RECURSIVE_SERVITOR_CLI_RUN_DIR/guard")
+    if ! "$guard" "$RECURSIVE_SERVITOR_CLI_RUN_ID"; then
+      record failed "Launch guard declined provider entry"
+      exit 1
+    fi
+  fi
   read -r attempt < /proc/sys/kernel/random/uuid
   record provider "${worker##*/}" "$output" 0 "$$" "$attempt"
   status=0
+  result_file=
+  if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/structured" ]; then
+    result_file="$RECURSIVE_SERVITOR_CLI_RUN_DIR/result-$attempt.json"
+  fi
+  invoke_provider() {
+    RECURSIVE_SERVITOR_CLI_RESULT_FILE="$result_file" \
   RECURSIVE_SERVITOR_CLI_RESUME_PROVIDER="$source_provider" \
     RECURSIVE_SERVITOR_CLI_RESUME_HANDLE="$source_handle" \
     RECURSIVE_SERVITOR_CLI_ATTEMPT_ID="$attempt" RECURSIVE_SERVITOR_CLI_WORKER="$worker" \
-    "$worker" < "$input" > "$output" 2>&1 || status=$?
+    "$worker" < "$input"
+  }
+  if [ -n "$result_file" ]; then
+    invoke_provider > "$output" 2>"$output.stderr" || status=$?
+    [ -f "$result_file" ] || cp -- "$output" "$result_file"
+    cat "$output.stderr" >> "$output"
+  else
+    invoke_provider > "$output" 2>&1 || status=$?
+  fi
   record attempt_exit "$attempt" "$status"
   if [ "$status" -eq 0 ]; then
-    record finished "${worker##*/}"
+    if [ -n "$result_file" ]; then
+      if ! perl -I"${RECURSIVE_SERVITOR_CLI_RECORDER%/*}" -MExecutionResult -e 'ExecutionResult::read_result($ARGV[0])' "$result_file"; then
+        printf '\nInvalid structured provider result for attempt %s\n' "$attempt" > "$evidence"
+        append_literal "$evidence"
+        save_recovery
+        exit 1
+      fi
+      record finished "${worker##*/}" '' 0 '' "$attempt" "$result_file"
+    else
+      record finished "${worker##*/}"
+    fi
     cat -- "$output"
     exit 0
   fi
@@ -503,9 +577,14 @@ while :; do
 done
 JOB
 } > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission"
-"$RECURSIVE_SERVITOR_CLI_RECORDER" create "$parent_run" "$provider" "$at_time" "$generation" "$run_name" "$role_path" "$((reuse || continuation))" "$source_attempt"
+if (( ! replay_submission )); then
+  "$RECURSIVE_SERVITOR_CLI_RECORDER" create "$parent_run" "$provider" "$at_time" "$generation" "$run_name" "$role_path" "$((reuse || continuation))" "$source_attempt" "$digest"
+fi
 receipt_file=$RECURSIVE_SERVITOR_CLI_RUN_DIR/receipt
-if LC_MESSAGES=C at -- "$at_time" < "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission" 2>"$receipt_file"; then
+submit_at() {
+  if (( json_receipt )); then LC_MESSAGES=C at -- "$at_time" >&2; else LC_MESSAGES=C at -- "$at_time"; fi
+}
+if submit_at < "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission" 2>"$receipt_file"; then
   receipt=$(cat -- "$receipt_file")
   printf '%s\n' "$receipt" >&2
   at_id=$(sed -nE 's/^job ([0-9]+) at .*/\1/p' <<< "$receipt")
@@ -513,11 +592,12 @@ if LC_MESSAGES=C at -- "$at_time" < "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission"
   "$RECURSIVE_SERVITOR_CLI_RECORDER" queued "$at_id" "$at_date"
   if (( continuation )); then printf 'Job ID: %s\n' "$RECURSIVE_SERVITOR_CLI_JOB_ID" >&2; fi
   printf 'recursive-servitor monitor %s\n' "$RECURSIVE_SERVITOR_CLI_RUN_ID" >&2
+  if (( json_receipt )); then receipt_json; fi
 else
   status=$?
   receipt=$(cat -- "$receipt_file")
   printf '%s\n' "$receipt" >&2
   # Some test or inline schedulers run the job before returning.
-  "$RECURSIVE_SERVITOR_CLI_RECORDER" rejected "$receipt"
+  if (( ! replay_submission )); then "$RECURSIVE_SERVITOR_CLI_RECORDER" rejected "$receipt"; fi
   exit "$status"
 fi

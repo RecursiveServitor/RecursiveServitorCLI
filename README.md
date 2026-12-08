@@ -274,9 +274,21 @@ progress. See `recursive-servitor workflow --help` for the full interface.
 
 `servitor step --policy PATH` takes one controller step.
 `servitor run --policy PATH` keeps taking steps in the
-foreground. The controller composes Workflow, the queue, the local executor
-runner, and Telos. See the [Servitor guide](docs/servitor.md) for the policy,
+foreground. The controller composes Workflow, the queue, Telos, and execution through
+scheduled providers or local executables. See the [Servitor guide](docs/servitor.md) for the policy,
 executor protocol, inspection commands, and recovery behavior.
+
+### Scheduled dispatch receipts
+
+For machine-driven dispatch, `schedule --launch-key UUID --json --result-json`
+returns a JSON receipt containing `run_id`. Replaying an identical keyed request
+recovers its run. A conflicting request fails. An ambiguous `at` submission
+can be replayed because scheduler entry is fenced by run ID. `run show RUN_ID`
+reports state and the structured result together with its producing provider
+attempt. Structured adapters write `{"outcome":"ok","refs":{}}` to
+`RECURSIVE_SERVITOR_CLI_RESULT_FILE` or emit the object on stdout. The Codex
+adapter captures its final message. `--guard PATH` optionally runs an executable
+with the run ID immediately before each provider attempt.
 
 ### Provider session handles
 

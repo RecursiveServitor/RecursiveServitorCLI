@@ -19,6 +19,8 @@ Usage: recursive-servitor workflow COMMAND [options]
   instance list [--active]
   instance show --id ID
   transition list --id INSTANCE
+  transition reserve --id INSTANCE --expected SEQ --operation-id ID [--name NAME]
+  transition release --id INSTANCE --expected SEQ --operation-id ID
   transition history --id INSTANCE
   transition apply --id INSTANCE --expected SEQ --operation-id ID --name NAME [--ref NAME=VALUE ...]
   handoff register --id INSTANCE --sequence SEQ --name NAME --ref REF --provider NAME
@@ -40,6 +42,8 @@ my %options = (
     'instance show' => [qw(id=s)],
     'transition list' => [qw(id=s)],
     'transition history' => [qw(id=s)],
+    'transition reserve' => [qw(id=s expected=s operation-id=s name=s)],
+    'transition release' => [qw(id=s expected=s operation-id=s)],
     'transition apply' => [qw(id=s expected=s operation-id=s name=s ref=s@)],
     'handoff register' => [qw(id=s sequence=s name=s ref=s provider=s tag=s@ after=s@)],
     'handoff list' => [qw(id=s sequence=s unlinked)],
@@ -228,6 +232,24 @@ sub available_transitions {
             AND e.revision=i.revision AND e.source=i.state WHERE i.project=$project AND i.id=$id ORDER BY e.name;";
 }
 
+sub visit_reservation {
+    my ($id,$seq,$op) = (value('id'),number('expected',0),value('operation-id'));
+    my $visit = "project=$project AND instance=$id AND sequence=$seq";
+    my $edge = defined($opt{name}) ? value('name') : 'NULL';
+    return StateDB::guard('stale_visit', "EXISTS (SELECT 1 FROM instances WHERE project=$project AND id=$id AND sequence=$seq)")
+        . ($command eq 'transition reserve'
+            ? StateDB::guard('invalid_reservation', "NOT EXISTS (SELECT 1 FROM transitions WHERE project=$project AND instance=$id AND operation_id=$op)
+                AND EXISTS (SELECT 1 FROM instances i JOIN states s ON s.project=i.project AND s.definition=i.definition
+                  AND s.revision=i.revision AND s.name=i.state WHERE i.project=$project AND i.id=$id AND s.terminal=0
+                  AND ($edge IS NULL OR EXISTS (SELECT 1 FROM edges e WHERE e.project=i.project AND e.definition=i.definition
+                    AND e.revision=i.revision AND e.source=i.state AND e.name=$edge)))")
+                . "INSERT INTO visit_reservations VALUES($project,$id,$seq,$op,$edge) ON CONFLICT DO NOTHING;"
+                . StateDB::guard('visit_reserved',"EXISTS (SELECT 1 FROM visit_reservations WHERE $visit AND operation_id=$op AND name IS $edge)")
+            : StateDB::guard('visit_reserved',"NOT EXISTS (SELECT 1 FROM visit_reservations WHERE $visit AND operation_id!=$op)")
+                . "DELETE FROM visit_reservations WHERE $visit AND operation_id=$op;")
+        . "SELECT $seq AS sequence;";
+}
+
 sub apply_transition {
     my ($id, $op, $edge, $expected) = (value('id'), value('operation-id'), value('name'), number('expected', 0));
     my $instance = "project=$project AND id=$id";
@@ -242,12 +264,14 @@ sub apply_transition {
            FROM instances i JOIN edges e ON e.project=i.project AND e.definition=i.definition
                AND e.revision=i.revision AND e.source=i.state AND e.name=$edge
            WHERE i.project=$project AND i.id=$id AND i.sequence=$expected AND NOT EXISTS ($lookup)
+             AND NOT EXISTS (SELECT 1 FROM visit_reservations WHERE project=$project AND instance=$id AND sequence=$expected AND (operation_id!=$op OR name IS NOT $edge))
              AND NOT EXISTS (
                  SELECT 1 FROM required_refs r WHERE r.project=e.project AND r.definition=e.definition
                      AND r.revision=e.revision AND r.source=e.source AND r.edge=e.name
                      AND NOT EXISTS (SELECT 1 FROM request_refs WHERE name=r.name));"
         . StateDB::guard('transition_state_or_reference_conflict', "EXISTS ($lookup) OR EXISTS (SELECT 1 FROM new_transition)")
         . "INSERT INTO transitions SELECT *,unixepoch() FROM new_transition;
+           DELETE FROM visit_reservations WHERE project=$project AND instance=$id AND sequence=$expected AND operation_id=$op;
            INSERT INTO transition_refs SELECT n.project,n.instance,n.sequence,r.name,r.ref
                FROM new_transition n CROSS JOIN request_refs r;
            UPDATE instances SET state=(SELECT destination FROM new_transition),sequence=sequence+1
@@ -335,6 +359,7 @@ sub attach_handoff {
 my %writes = (
     'definition publish' => \&publish_definition,
     'instance start' => \&start_instance,
+    'transition reserve' => \&visit_reservation, 'transition release' => \&visit_reservation,
     'transition apply' => \&apply_transition,
     'handoff register' => \&register_handoff,
     'handoff attach' => \&attach_handoff,
@@ -350,7 +375,7 @@ my %reads = (
     'handoff list' => \&list_handoffs,
     'handoff show' => sub { handoff_rows('h.submission_key=' . value('key')) },
 );
-StateDB::init($db, "$FindBin::Bin/lib/workflow.sql");
+StateDB::init($db, "$FindBin::Bin/lib/workflow.sql",2);
 my $write = $writes{$command};
 my $sql = ($write // $reads{$command})->();
 my $rows = $write ? StateDB::transaction($db, $sql) : StateDB::query($db, $sql, 1);
