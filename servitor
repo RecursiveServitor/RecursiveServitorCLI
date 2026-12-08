@@ -1,0 +1,434 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/lib";
+use Cwd qw(abs_path);
+use Digest::SHA qw(sha256_hex);
+use Encode qw(encode_utf8);
+use Fcntl qw(:flock);
+use File::Path qw(make_path);
+use IO::Handle;
+use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
+use JSON::PP;
+use POSIX qw(WNOHANG);
+use ProjectScope;
+use Runs;
+use ServitorRunner;
+use StateDB;
+
+my $help = <<'HELP';
+Usage: recursive-servitor servitor COMMAND [options]
+  step [--policy PATH]
+  run [--policy PATH] [--interval SECONDS]
+  pause | resume
+  status
+  action list [--instance ID] [--state STATE]
+  action show ID
+  action history ID
+  event list [--after CURSOR]
+Read commands accept --json. Writes and inspection both emit JSON lines.
+HELP
+my $command = shift(@ARGV) // '';
+if ($command =~ /\A(?:-h|--help)\z/ || (@ARGV && $ARGV[0] eq '--help')) {
+    print $help;
+    exit;
+}
+$command .= ' ' . (shift(@ARGV) // '') if $command eq 'action' || $command eq 'event';
+my %options = (
+    step => [qw(policy=s)], run => [qw(policy=s interval=i)], pause => [], resume => [],
+    status => [qw(json)], 'action list' => [qw(instance=s state=s json)],
+    'action show' => [qw(json)], 'action history' => [qw(json)], 'event list' => [qw(after=s json)],
+);
+my %opt;
+die $help unless exists $options{$command}
+    && GetOptionsFromArray(\@ARGV, \%opt, @{$options{$command}});
+my $arg = shift @ARGV if $command eq 'action show' || $command eq 'action history';
+die $help if @ARGV || (($command eq 'action show' || $command eq 'action history') && !defined $arg);
+
+umask 0077;
+STDOUT->autoflush(1);
+my $scope = ProjectScope::key();
+my $project = Runs::quote_sql($scope);
+my $db = "$Runs::dir/servitor.sqlite3";
+my $json = JSON::PP->new->canonical;
+my $utf8 = JSON::PP->new->canonical->utf8;
+my $directory = "$Runs::dir/servitor/" . sha256_hex($scope);
+
+sub sql_text { return Runs::quote_sql(utf8::is_utf8($_[0]) ? encode_utf8($_[0]) : $_[0]); }
+sub payload { return sql_text($json->encode($_[0])); }
+sub rows { return -f $db ? StateDB::query($db, $_[0], 1) : []; }
+sub save { StateDB::transaction($db, $_[0]); }
+sub line { print $utf8->encode($_[0]), "\n"; }
+sub uuid {
+    open my $fh, '<', '/proc/sys/kernel/random/uuid' or die "UUID: $!\n";
+    chomp(my $id = <$fh>);
+    return $id;
+}
+
+sub capture {
+    my (@argv) = @_;
+    open my $fh, '-|', 'timeout', '-k', '2', '15', @argv or die "Execute $argv[0]: $!\n";
+    local $/;
+    my $out = <$fh> // '';
+    my $ok = close $fh;
+    return ($ok, $out);
+}
+
+sub rscli {
+    my ($component, @args) = @_;
+    @args = map { utf8::is_utf8($_) ? encode_utf8($_) : $_ } @args;
+    my ($ok, $out) = capture("$FindBin::Bin/$component", @args);
+    die "$component @args failed\n" unless $ok;
+    return [map { decode_json($_) } split /\n/, $out];
+}
+
+sub actions {
+    my ($where) = @_;
+    my $rows = rows("SELECT id,instance,sequence,state,data,blocker,retry_at FROM actions
+                      WHERE project=$project AND $where ORDER BY coalesce(retry_at,0),rowid;");
+    for my $action (@$rows) {
+        $action->{data} = $json->decode($action->{data});
+    }
+    return $rows;
+}
+
+sub paused {
+    return rows("SELECT paused FROM control WHERE project=$project;")->[0]{paused} // 0;
+}
+
+sub events {
+    my ($where) = @_;
+    return rows("SELECT sequence AS cursor,action,previous,state,event,detail,at
+                 FROM events WHERE project=$project AND $where ORDER BY sequence;");
+}
+
+sub record {
+    my ($action, $new, $event, $detail, $delay) = @_;
+    my ($id,$from,$state,$type,$note) = map { sql_text($_) }
+        ($action->{id},$action->{state},$new,$event,$detail);
+    my $data = payload($action->{data});
+    my $retry = $delay ? "unixepoch()+$delay" : 'NULL';
+    my $blocker = $delay ? $note : 'NULL';
+    save("UPDATE actions SET state=$state,data=$data,blocker=$blocker,retry_at=$retry
+          WHERE project=$project AND id=$id;
+          INSERT INTO events(project,action,previous,state,event,detail,at)
+          VALUES($project,$id,$from,$state,$type,$note,unixepoch());");
+    return {action => $action->{id}, state => $new, event => $event, detail => $detail};
+}
+
+sub policy {
+    my ($instance) = @_;
+    my $id = sql_text($instance->{id});
+    my $saved = rows("SELECT policy FROM instance_policy WHERE project=$project AND instance=$id;")->[0];
+    return $json->decode($saved->{policy}) if $saved;
+    return unless defined $opt{policy};
+    my $path = abs_path($opt{policy}) // die "Cannot resolve policy path\n";
+    my $config = ServitorRunner::read_record($path);
+    die "Invalid Servitor policy\n" unless ref($config) eq 'HASH' && ref($config->{states}) eq 'HASH'
+        && defined $config->{definition};
+    return unless $config->{definition} eq $instance->{definition};
+    for my $stage (values %{$config->{states}}) {
+        die "Each stage requires outcomes and either an executor or a publish_ref\n"
+            unless ref($stage) eq 'HASH' && ref($stage->{outcomes}) eq 'HASH'
+                && (defined($stage->{executor}) != defined($stage->{publish_ref}));
+        if (defined $stage->{executor}) {
+            $stage->{executor} = abs_path($stage->{executor}) // die "Cannot resolve executor\n";
+            die "Executor is not executable\n" unless -f $stage->{executor} && -x _;
+            my (undef, $hash) = capture('sha256sum', '--', $stage->{executor});
+            $hash =~ /([0-9a-f]{64})/ or die "Cannot hash executor\n";
+            $stage->{executor_digest} = $1;
+        }
+    }
+    $config->{cwd} = abs_path('.');
+    return $config;
+}
+
+sub git_value {
+    my (@args) = @_;
+    my ($ok,$out) = capture('git', @args);
+    return unless $ok;
+    chomp $out;
+    return $out;
+}
+
+sub build_publication {
+    my ($stage, $history, $refs) = @_;
+    my $ref = $stage->{publish_ref};
+    die "Publication requires a branch ref\n" unless $ref =~ m{\Arefs/heads/} && defined git_value('check-ref-format',$ref);
+    my $candidate = $refs->{candidate} // '';
+    die "Publication requires a full candidate commit ID\n" unless $candidate =~ /\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z/
+        && (git_value('rev-parse','--verify',"$candidate^{commit}") // '') eq $candidate;
+    my ($review,@earlier) = reverse @$history;
+    my ($test) = grep { $_->{destination} eq 'reviewing' } @earlier;
+    die "Publication requires test and review evidence for this candidate\n"
+        unless $review && $review->{destination} eq 'integrating' && $review->{refs}{candidate} eq $candidate
+            && $review->{refs}{verdict} && $test && $test->{refs}{candidate} eq $candidate && $test->{refs}{report};
+    my $expected = git_value('rev-parse','--verify',$ref) // die "Cannot read integration target $ref\n";
+    return {ref => $ref, expected => $expected, candidate => $candidate, verification => $test->{refs}{report}};
+}
+
+sub prepare {
+    my ($instance) = @_;
+    my $config = policy($instance) or return;
+    my $stage = $config->{states}{$instance->{state}} or return;
+    my $history = rscli('workflow','transition','history','--id',$instance->{id});
+    my %refs = %{$instance->{refs}};
+    for my $edge (@$history) {
+        $refs{$_} = $edge->{refs}{$_} for keys %{$edge->{refs}};
+    }
+    my $work = $refs{work} ? rscli('telos','resolve','--ref',$refs{work})->[0] : undef;
+    my $id = uuid();
+    my $data = {
+        instance => $instance->{id}, sequence => $instance->{sequence}, visit => $instance->{state},
+        definition => $instance->{definition}, revision => $instance->{revision}, policy_digest => sha256_hex($utf8->encode($config)), refs => \%refs, work => $work,
+        executor => $stage->{executor}, executor_digest => $stage->{executor_digest}, cwd => $config->{cwd},
+        outcomes => $stage->{outcomes}, provider => $stage->{provider} // 'local',
+        queue_ref => $refs{work} // "servitor:$id", launch_id => $id,
+    };
+    if (defined $stage->{publish_ref}) {
+        $data->{publication} = build_publication($stage,$history,\%refs);
+    }
+    my ($iid,$aid,$seq,$request,$pinned) = (sql_text($instance->{id}),sql_text($id),$instance->{sequence},
+        payload($data),payload($config));
+    save("INSERT INTO instance_policy VALUES($project,$iid,$pinned) ON CONFLICT DO NOTHING;
+          INSERT INTO actions(id,project,instance,sequence,state,data)
+          VALUES($aid,$project,$iid,$seq,'prepared',$request);
+          INSERT INTO events(project,action,previous,state,event,at)
+          VALUES($project,$aid,NULL,'prepared','prepare',unixepoch());");
+    return {action => $id,state => 'prepared',event => 'prepare'};
+}
+
+sub claim_is_current {
+    my ($action) = @_;
+    return rscli('queue','first','--id',$action->{data}{queue_id},'--claim-token',$action->{id})->[0];
+}
+
+sub publish_git {
+    my ($publication) = @_;
+    my ($ref,$expected,$candidate) = @{$publication}{qw(ref expected candidate)};
+    die "Integration target must be a direct branch ref\n" if defined git_value('symbolic-ref','-q',$ref);
+    my $head = git_value('rev-parse','--verify',$ref) // die "Cannot read integration target\n";
+    my ($landed) = capture('git','merge-base','--is-ancestor',$candidate,$head);
+    unless ($landed) {
+        die "Integration target moved to $head\n" unless $head eq $expected;
+        my ($fast_forward) = capture('git','merge-base','--is-ancestor',$expected,$candidate);
+        die "Integration requires a fresh candidate based on $expected\n" unless $fast_forward;
+        my $trees = git_value('worktree','list','--porcelain') // die "Cannot read worktrees\n";
+        die "Integration target is checked out\n" if $trees =~ /^branch \Q$ref\E$/m;
+        my ($updated) = capture('git','update-ref','--no-deref',$ref,$candidate,$expected);
+        die "Unable to update integration target\n" unless $updated;
+    }
+    return {outcome => 'integrated', refs => {candidate => $candidate, integrated_commit => $candidate,
+        verification => $publication->{verification}}};
+}
+
+sub advance {
+    my ($action,$instance,$lock) = @_;
+    my ($state,$d,$id) = @{$action}{qw(state data id)};
+    my $current = $instance->{sequence} == $action->{sequence};
+    my $run_dir = "$directory/launches/$id";
+
+    if ($state eq 'transition_requested') {
+        # Replay first: the same request can already have advanced the visit.
+        my $history = rscli('workflow','transition','history','--id',$action->{instance});
+        my ($receipt) = grep { $_->{operation_id} eq $id } @$history;
+        if ($receipt) {
+            $d->{transition} = $receipt;
+            return record($action,'applied','transition_receipt');
+        }
+        if ($current) {
+            my @refs = map { ('--ref', "$_=$d->{result}{refs}{$_}") } sort keys %{$d->{result}{refs}};
+            my $applied = eval {
+                rscli('workflow','transition','apply','--id',$action->{instance},'--expected',$action->{sequence},
+                    '--operation-id',$id,'--name',$d->{edge},@refs)->[0]
+            };
+            die $@ if $@;
+            $d->{transition} = $applied;
+            return record($action,'applied','transition_receipt');
+        }
+    }
+
+    unless ($current) {
+        my $observed = ServitorRunner::observe($run_dir);
+        $d->{result} //= $observed->{result} if $observed->{result};
+        if ($d->{submission_key}) {
+            my $item = rscli('queue','first','--key',$d->{submission_key})->[0];
+            if ($item) {
+                $d->{queue_id} = $item->{id};
+                if ($item->{state} eq 'pending') {
+                    my $claimed = rscli('queue','claim','--id',$item->{id},'--token',$id)->[0];
+                    return record($action,'discarding','stale_claim') if $claimed;
+                } elsif ($item->{state} eq 'claimed' && claim_is_current($action)) {
+                    rscli('queue','fail','--id',$item->{id},'--token',$id,'--reason','Workflow visit superseded');
+                }
+            }
+        }
+        return record($action,'superseded','visit_changed');
+    }
+
+    if ($state eq 'prepared') {
+        return record($action,'publish_requested','publish_intent') if $d->{publication};
+        my $handoff = rscli('workflow','handoff','register','--id',$action->{instance},'--sequence',$action->{sequence},
+            '--name','execute','--ref',$d->{queue_ref},'--provider',$d->{provider})->[0];
+        $d->{submission_key} = $handoff->{submission_key};
+        return record($action,'handoff_registered','handoff_receipt');
+    }
+    if ($state eq 'publish_requested') {
+        return if paused();
+        $d->{result} = publish_git($d->{publication});
+        return record($action,'result_recorded','publication_receipt');
+    }
+    if ($state eq 'handoff_registered') {
+        my $item = rscli('queue','submit','--key',$d->{submission_key},'--ref',$d->{queue_ref},
+            '--provider',$d->{provider})->[0];
+        $d->{queue_id} = $item->{id};
+        return record($action,'queued','submission_receipt');
+    }
+    if ($state eq 'queued') {
+        rscli('workflow','handoff','attach','--key',$d->{submission_key},'--queue-id',$d->{queue_id});
+        return record($action,'linked','handoff_linked');
+    }
+    if ($state eq 'linked') {
+        return if paused();
+        my $claim = rscli('queue','claim','--id',$d->{queue_id},'--token',$id)->[0];
+        die "Queue item is unavailable for claim\n" unless $claim;
+        my $next = $d->{work} ? 'claimed' : 'launch_requested';
+        return record($action,$next,'claim_receipt');
+    }
+    if ($state eq 'claimed') {
+        rscli('telos','execution','create','--id',$id,'--ref',$d->{queue_ref});
+        return record($action,'launch_requested','telos_execution');
+    }
+    if ($state eq 'launch_requested' || $state eq 'running') {
+        my $observation = ServitorRunner::observe($run_dir);
+        if ($observation->{state} eq 'finished') {
+            $d->{result} = $observation->{result};
+            return record($action,'result_recorded','executor_result');
+        }
+        die "Run $id ended without a durable result\n" if $observation->{state} eq 'unknown';
+        if ($observation->{state} eq 'running') {
+            return record($action,'running','launch_receipt') if $state eq 'launch_requested';
+            return;
+        }
+        return if paused();
+        die "Queue claim was lost before launch\n" unless claim_is_current($action);
+        my (undef,$digest) = capture('sha256sum','--',$d->{executor});
+        die "Pinned executor changed on disk\n" unless $digest =~ /([a-f0-9]{64})/ && $1 eq $d->{executor_digest};
+        return if $state eq 'running' && ($d->{spawned_at} // 0) > time - 2;
+        ServitorRunner::launch($run_dir,$d->{request} //= { map { $_ => $d->{$_} } qw(instance sequence visit definition revision refs work executor cwd launch_id queue_id) },$lock);
+        $d->{spawned_at} = time;
+        return record($action,'running','launch_dispatched');
+    }
+    if ($state eq 'result_recorded') {
+        if ($d->{queue_id}) {
+            my $result = "$run_dir/result.json";
+            my $item = rscli('queue','first','--id',$d->{queue_id})->[0];
+            die "Queue item is missing\n" unless $item;
+            unless ($item->{state} eq 'completed' && $item->{result} eq $result) {
+                rscli('queue','complete','--id',$d->{queue_id},'--token',$id,'--result',$result);
+            }
+            return record($action,$d->{work} ? 'queue_resolved' : 'delivered','queue_result');
+        }
+        return record($action,'delivered','effect_result');
+    }
+    if ($state eq 'queue_resolved') {
+        my $status = $d->{result}{outcome} eq 'executor_error' ? 'failed' : 'succeeded';
+        rscli('telos','execution','update','--id',$id,'--queue-id',$d->{queue_id},
+            '--run-id',$id,'--provider',$d->{provider},'--status',$status);
+        return record($action,'execution_resolved','telos_execution_result');
+    }
+    if ($state eq 'execution_resolved') {
+        my $evidence = rscli('telos','evidence','add','--id',$id,'--execution-id',$id,
+            '--kind','servitor-result','--ref',"$run_dir/result.json")->[0];
+        $d->{evidence} = $evidence->{id};
+        return record($action,'delivered','telos_evidence');
+    }
+    if ($state eq 'delivered') {
+        my $outcome = $d->{result}{outcome};
+        die "No policy for outcome $outcome\n" unless exists $d->{outcomes}{$outcome};
+        $d->{edge} = $d->{outcomes}{$outcome};
+        return record($action,'recorded','result_retained') unless defined $d->{edge};
+        return record($action,'transition_requested','transition_intent');
+    }
+    die "Unknown control state $state\n";
+}
+
+sub step {
+    while (waitpid(-1,WNOHANG) > 0) {}
+    open my $lock, '>>', "$directory/controller.lock" or die "Controller lock: $!\n";
+    return {status => 'busy'} unless flock($lock,LOCK_EX | LOCK_NB);
+    my $active = actions("state NOT IN ('applied','superseded','recorded') AND (retry_at IS NULL OR retry_at<=unixepoch())");
+    my $waiting = 0;
+    for my $action (@$active) {
+        my $result = eval {
+            my $instance = rscli('workflow','instance','show','--id',$action->{instance})->[0];
+            advance($action,$instance,$lock);
+        };
+        if (my $error = $@) {
+            chomp $error;
+            return record($action,$action->{state},'blocked',$error,5);
+        }
+        return $result if $result;
+        $waiting++;
+    }
+    my $all = actions('1');
+    my %exists = map { ($_->{instance} . "\0" . $_->{sequence}) => 1 } @$all;
+    for my $instance (@{rscli('workflow','instance','list','--active')}) {
+        next if $exists{$instance->{id} . "\0" . $instance->{sequence}};
+        my $result = prepare($instance);
+        return $result if $result;
+    }
+    return {status => ($waiting || grep { $_->{state} !~ /\A(?:applied|recorded|superseded)\z/ } @$all)
+        ? 'waiting' : 'idle'};
+}
+
+if ($command eq 'status') {
+    line({paused => paused(), actions => actions("state NOT IN ('applied','superseded','recorded')")});
+} elsif ($command eq 'action list') {
+    my @where = ('1');
+    push @where,'instance=' . sql_text($opt{instance}) if defined $opt{instance};
+    push @where,'state=' . sql_text($opt{state}) if defined $opt{state};
+    line($_) for @{actions(join(' AND ',@where))};
+} elsif ($command eq 'action show') {
+    my $action = actions('id=' . sql_text($arg))->[0] or die "Unknown action\n";
+    my $path = "$directory/launches/$action->{id}/result.json";
+    if (-f $path) {
+        $action->{result_path} = $path;
+        $action->{data}{result} //= ServitorRunner::read_record($path);
+    }
+    line($action);
+} elsif ($command eq 'action history' || $command eq 'event list') {
+    my $cursor = $opt{after} // 0;
+    die "Invalid event cursor\n" unless $cursor =~ /\A[0-9]{1,18}\z/;
+    my $where = $command eq 'action history' ? 'action=' . sql_text($arg) : "sequence>$cursor";
+    line($_) for @{events($where)};
+} else {
+    StateDB::init($db,"$FindBin::Bin/lib/servitor.sql");
+    make_path($directory);
+    if ($command eq 'pause' || $command eq 'resume') {
+        open my $lock, '>>', "$directory/controller.lock" or die "Controller lock: $!\n";
+        flock($lock,LOCK_EX | LOCK_NB) or do { print STDERR "Controller step in progress\n"; exit 75 };
+        my $pause = $command eq 'pause' ? 1 : 0;
+        save("INSERT INTO control VALUES($project,$pause)
+              ON CONFLICT(project) DO UPDATE SET paused=excluded.paused;");
+        line({paused => $pause});
+    } elsif ($command eq 'step') {
+        line(step());
+    } else {
+        my $interval = $opt{interval} // 1;
+        die "Interval must be positive\n" if $interval < 1;
+        my $stop = 0;
+        local $SIG{TERM} = local $SIG{INT} = sub { $stop = 1 };
+        while (!$stop) {
+            my $result = eval { step() };
+            if (my $error = $@) {
+                warn $error;
+                sleep $interval unless $stop;
+                next;
+            }
+            line($result) unless $result->{status};
+            sleep $interval if !$stop && ($result->{status} || $result->{event} eq 'blocked');
+        }
+    }
+}

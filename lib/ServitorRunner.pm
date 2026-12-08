@@ -1,0 +1,117 @@
+package ServitorRunner;
+
+use strict;
+use warnings;
+use Encode qw(encode_utf8);
+use Fcntl qw(:flock);
+use FindBin;
+use File::Path qw(make_path);
+use File::Temp qw(tempfile);
+use IO::Handle;
+use JSON::PP;
+use POSIX qw(_exit setsid);
+use Runs;
+
+my $json = JSON::PP->new->utf8->canonical;
+
+sub publish {
+    my ($dir, $file, $row) = @_;
+    my ($fh, $tmp) = tempfile(DIR => $dir);
+    print {$fh} $json->encode($row), "\n" or die "Write $tmp: $!\n";
+    $fh->sync or die "Sync $tmp: $!\n";
+    close $fh or die "Close $tmp: $!\n";
+    rename $tmp, "$dir/$file" or die "Publish $file: $!\n";
+    open my $directory, '<', $dir or die "Open $dir: $!\n";
+    $directory->sync or die "Sync $dir: $!\n";
+}
+
+sub read_record {
+    my ($path) = @_;
+    return unless -f $path;
+    open my $fh, '<:raw', $path or die "$path: $!\n";
+    local $/;
+    return decode_json(<$fh>);
+}
+
+sub observe {
+    my ($dir) = @_;
+    my $result = read_record("$dir/result.json");
+    return {state => 'finished', result => $result} if $result;
+    my $start = read_record("$dir/started.json");
+    return {state => 'pending'} unless $start;
+    return {state => 'running'} if Runs::identity($start->{pid}) eq $start->{identity};
+    # Recheck after the process identity lookup to avoid mistaking a normal exit for a lost one.
+    $result = read_record("$dir/result.json");
+    return $result ? {state => 'finished', result => $result} : {state => 'unknown'};
+}
+
+sub component_row {
+    my ($tool,@args) = @_;
+    @args = map { utf8::is_utf8($_) ? encode_utf8($_) : $_ } @args;
+    open my $fh, '-|', "$FindBin::Bin/$tool", @args or die "Inspect $tool: $!\n";
+    local $/;
+    my $out = <$fh>;
+    close $fh or die "Inspect $tool failed\n";
+    return defined $out ? decode_json($out) : undef;
+}
+
+sub run_once {
+    my ($dir, $request) = @_;
+    open my $lock, '>>', "$dir/launch.lock" or die "Launch lock: $!\n";
+    return unless flock($lock, LOCK_EX | LOCK_NB);
+    return if -f "$dir/started.json" || -f "$dir/result.json";
+    chdir $request->{cwd} or die "Executor directory: $!\n";
+    my $visit = component_row('workflow','instance','show','--id',$request->{instance});
+    my $claim = component_row('queue','first','--id',$request->{queue_id},
+        '--claim-token',$request->{launch_id});
+    if ($visit->{sequence} != $request->{sequence} || !$claim) {
+        publish($dir, 'result.json', {outcome => 'dispatch_superseded', refs => {}});
+        return;
+    }
+    my $identity = Runs::identity($$);
+    die "Cannot observe runner identity\n" unless length $identity;
+    publish($dir, 'started.json', {pid => $$, identity => $identity});
+
+    open STDIN, '<', "$dir/request.json" or die "Executor input: $!\n";
+    open STDOUT, '>', "$dir/stdout" or die "Executor output: $!\n";
+    open STDERR, '>>', "$dir/log" or die "Executor log: $!\n";
+    my $exit = system { $request->{executor} } $request->{executor};
+    my $result;
+    if ($exit == 0) {
+        $result = eval { read_record("$dir/stdout") };
+    }
+    if (ref($result) ne 'HASH' || !defined $result->{outcome} || ref($result->{outcome})
+            || $result->{outcome} !~ /\A[a-zA-Z0-9_-]+\z/ || ref($result->{refs}) ne 'HASH'
+            || grep { !/\A[a-zA-Z0-9_][a-zA-Z0-9_-]*\z/ || !defined($result->{refs}{$_})
+                || ref($result->{refs}{$_}) || !length($result->{refs}{$_})
+                || index($result->{refs}{$_}, "\0") >= 0 } keys %{$result->{refs} // {}}) {
+        $result = {outcome => 'executor_error', refs => {}, wait_status => $exit, log => "$dir/log"};
+    }
+    publish($dir, 'result.json', $result);
+}
+
+sub launch {
+    my ($dir, $request, $controller_lock) = @_;
+    make_path($dir);
+    # The caller serializes launch requests; the detached wrapper fences executor entry.
+    my $stored = read_record("$dir/request.json");
+    die "Launch identity conflict\n" if $stored && $json->encode($stored) ne $json->encode($request);
+    publish($dir, 'request.json', $request) unless $stored;
+    return if -f "$dir/started.json";
+
+    my $pid = fork();
+    die "Fork runner: $!\n" unless defined $pid;
+    if (!$pid) {
+        close $controller_lock or _exit(1);
+        $SIG{TERM} = $SIG{INT} = 'DEFAULT';
+        setsid() != -1 or _exit(1);
+        open STDIN, '<', '/dev/null' or _exit(1);
+        open STDOUT, '>', '/dev/null' or _exit(1);
+        open STDERR, '>>', "$dir/log" or _exit(1);
+        eval { run_once($dir, $request); 1 } or print STDERR $@;
+        _exit(0);
+    }
+    return $pid;
+}
+
+1;

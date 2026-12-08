@@ -23,6 +23,8 @@ Usage: recursive-servitor queue ACTION [options]
 Filters combine with AND:
   --id ID              Match the full queue item ID.
   --key KEY            Match a project-scoped submission key.
+  --claim-token TOKEN  Match an item held by this token (list or first).
+  claim --id ID --token TOKEN  Use a stable claim token and recover its existing claim.
   --provider NAME      Match the preferred provider.
   --tag TAG            Require the item to have this tag (repeatable).
   --allow-tag TAG      Require all item tags to be in this set (repeatable).
@@ -47,6 +49,8 @@ my %options = (
 );
 $options{$_} = [qw(id=s key=s provider=s tag=s@ allow-tag=s@ untagged state=s ready!)]
     for qw(list first claim);
+push @{$options{claim}}, 'token=s';
+push @{$options{$_}}, 'claim-token=s' for qw(list first);
 die $help unless exists $options{$action};
 my %opt;
 GetOptionsFromArray(\@ARGV, \%opt, @{$options{$action}}) && !@ARGV or die $help;
@@ -105,6 +109,7 @@ sub selection {
     if (defined $opt{key}) {
         push @where, "w.id=(SELECT item FROM queue_submissions WHERE project=$project AND key=" . submission_key() . ")";
     }
+    push @where, "w.token=" . required('claim-token') if defined $opt{'claim-token'};
     push @where, "w.ready=" . int($opt{ready}) if defined $opt{ready};
     push @where, "w.ready=1" if $action eq 'claim';
     for my $tag (@{$opt{tag} // []}) {
@@ -180,11 +185,16 @@ if ($action eq 'list' || $action eq 'first') {
 } elsif ($action eq 'submit') {
     $sql = submit();
 } elsif ($action eq 'claim') {
-    my $token = Runs::quote_sql(uuid());
+    die "A supplied claim token requires --id\n" if defined $opt{token} && !defined $opt{id};
+    die "Claim token must be nonempty\n" if defined $opt{token} && !length $opt{token};
+    my $token = defined $opt{token} ? required('token') : Runs::quote_sql(uuid());
     my $where = selection();
     $sql = "UPDATE work_items SET state='claimed',token=$token WHERE id=(
-        SELECT w.id FROM work_status w WHERE $where ORDER BY w.seq LIMIT 1);";
-    $sql .= items("w.project=$project AND w.token=$token", '', 1);
+        SELECT w.id FROM work_status w WHERE $where ORDER BY w.seq LIMIT 1)
+        AND NOT EXISTS (SELECT 1 FROM work_items WHERE token=$token);";
+    my $claimed = "w.project=$project AND w.token=$token";
+    $claimed .= ' AND w.id=' . required('id') if defined $opt{id};
+    $sql .= items($claimed, '', 1);
 } else {
     my $id = required('id');
     die "Supply either --token or --override\n" unless (defined($opt{token}) != !!$opt{override});

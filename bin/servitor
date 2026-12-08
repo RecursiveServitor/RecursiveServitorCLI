@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+entry=$(realpath -- "$0")
+exec "${entry%/bin/*}/servitor" "$@"

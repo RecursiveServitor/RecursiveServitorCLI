@@ -269,3 +269,11 @@ to look up a receipt, and `workflow handoff show --key` to check the visit
 against the current sequence before starting queued work. Workflow and queue
 commit independently, and callers handle stale items and work already in
 progress. See `recursive-servitor workflow --help` for the full interface.
+
+## Servitor
+
+`servitor step --policy PATH` takes one controller step.
+`servitor run --policy PATH` keeps taking steps in the
+foreground. The controller composes Workflow, the queue, the local executor
+runner, and Telos. See the [Servitor guide](docs/servitor.md) for the policy,
+executor protocol, inspection commands, and recovery behavior.

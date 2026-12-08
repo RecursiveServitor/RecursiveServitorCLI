@@ -27,7 +27,7 @@ Usage: recursive-servitor telos COMMAND [options]
   execution update --id EXECUTION [--status STATUS] [--queue-id ID] [--run-id ID]
       [--provider NAME] [--model NAME] [--started-at SECONDS] [--ended-at SECONDS]
   execution list --work-id WORK
-  evidence add --execution-id EXECUTION --kind KIND --ref REF [--note-file PATH]
+  evidence add [--id ID] --execution-id EXECUTION --kind KIND --ref REF [--note-file PATH]
   evidence list --work-id WORK
 
 Markdown paths accept - for stdin (once per command). Times are Unix seconds.
@@ -49,7 +49,7 @@ my %options = (
     'execution create' => [qw(id=s ref=s)],
     'execution update' => [qw(id=s status=s queue-id=s run-id=s provider=s model=s started-at=s ended-at=s)],
     'execution list' => [qw(work-id=s)],
-    'evidence add' => [qw(execution-id=s kind=s ref=s note-file=s)],
+    'evidence add' => [qw(id=s execution-id=s kind=s ref=s note-file=s)],
     'evidence list' => [qw(work-id=s)],
 );
 if (@ARGV && ($ARGV[0] eq '-h' || $ARGV[0] eq '--help' || $ARGV[-1] eq '--help')) {
@@ -259,10 +259,14 @@ sub add_evidence {
     my $kind = qsql(required('kind'));
     my $ref = qsql(required('ref'));
     my $note = defined $opt{'note-file'} ? markdown('note-file') : 'NULL';
-    my $id = qsql(uuid());
+    my $id = qsql(defined $opt{id} ? required('id') : uuid());
     my $where = "project=$project AND id=$execution";
     return StateDB::guard('unknown_execution', "EXISTS (SELECT 1 FROM executions WHERE $where)")
-        . "INSERT INTO evidence SELECT $id,seq,$kind,$ref,$note FROM executions WHERE $where;"
+        . "INSERT INTO evidence SELECT $id,seq,$kind,$ref,$note FROM executions WHERE $where
+           ON CONFLICT(id) DO NOTHING;"
+        . StateDB::guard('evidence_id_conflict', "EXISTS (SELECT 1 FROM evidence WHERE id=$id
+            AND execution=(SELECT seq FROM executions WHERE $where)
+            AND kind=$kind AND ref=$ref AND note IS $note)")
         . evidence_rows("v.id=$id");
 }
 
