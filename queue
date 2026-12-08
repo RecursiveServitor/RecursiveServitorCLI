@@ -1,0 +1,175 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/lib";
+use Runs;
+use Cwd qw(abs_path);
+use File::Path qw(make_path);
+use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
+use JSON::PP;
+
+my $help = <<'HELP';
+Usage: recursive-servitor queue ACTION [options]
+  submit --ref TEXT --provider NAME [--tag TAG ...] [--after ITEM_ID ...]
+  list  [filters]
+  first [filters]
+  claim [filters]
+  complete --id ITEM_ID (--token TOKEN | --override) --result TEXT
+  fail     --id ITEM_ID (--token TOKEN | --override) --reason TEXT
+  release  --id ITEM_ID (--token TOKEN | --override)
+
+Filters combine with AND:
+  --id ID              Match the full queue item ID.
+  --provider NAME      Match the preferred provider.
+  --tag TAG            Require the item to have this tag (repeatable).
+  --allow-tag TAG      Require all item tags to be in this set (repeatable).
+  --untagged           Require an empty item tag set.
+  --state STATE        Match pending, claimed, completed or failed.
+  --ready, --no-ready  Filter by dependency readiness.
+
+Output is one JSON object per line. An empty match prints nothing.
+Claim always selects ready work and returns its fresh token.
+HELP
+my $action = shift(@ARGV) // '';
+if ($action =~ /^(?:-h|--help)$/ || (@ARGV == 1 && $ARGV[0] eq '--help')) {
+    print $help;
+    exit;
+}
+my %options = (
+    submit => [qw(ref=s provider=s tag=s@ after=s@)],
+    complete => [qw(id=s token=s override result=s)],
+    fail => [qw(id=s token=s override reason=s)],
+    release => [qw(id=s token=s override)],
+);
+$options{$_} = [qw(id=s provider=s tag=s@ allow-tag=s@ untagged state=s ready!)]
+    for qw(list first claim);
+die $help unless exists $options{$action};
+my %opt;
+GetOptionsFromArray(\@ARGV, \%opt, @{$options{$action}}) && !@ARGV or die $help;
+sub required {
+    my ($key) = @_;
+    die "Missing --$key\n" unless defined $opt{$key};
+    return Runs::quote_sql($opt{$key});
+}
+sub uuid {
+    open my $fh, '<', '/proc/sys/kernel/random/uuid' or die "uuid: $!";
+    chomp(my $id = <$fh>);
+    return $id;
+}
+sub project_key {
+    my $root = Runs::project();
+    return "dir:$root" unless -e "$root/.git";
+    open my $git, '-|', 'git', '-C', $root, 'rev-parse', '--path-format=absolute',
+        '--git-common-dir' or die "git: $!";
+    local $/;
+    my $path = <$git>;
+    close $git or die "Cannot resolve Git project\n";
+    $path =~ s/\n\z//;
+    return 'git:' . (abs_path($path) // die "Cannot resolve $path\n");
+}
+
+umask 0077;
+make_path($Runs::dir);
+local $Runs::db = "$Runs::dir/queue.sqlite3";
+my $project = Runs::quote_sql(project_key());
+my $schema = <<'SQL';
+CREATE TABLE IF NOT EXISTS work_items (
+    seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, project TEXT NOT NULL,
+    ref TEXT NOT NULL, provider TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+    token TEXT UNIQUE, result TEXT, reason TEXT
+);
+CREATE INDEX IF NOT EXISTS work_order ON work_items(project, seq);
+CREATE INDEX IF NOT EXISTS work_state ON work_items(project, state, seq);
+CREATE TABLE IF NOT EXISTS work_tags (
+    item TEXT NOT NULL REFERENCES work_items(id), tag TEXT NOT NULL,
+    PRIMARY KEY(item, tag)
+);
+CREATE TABLE IF NOT EXISTS work_dependencies (
+    item TEXT NOT NULL REFERENCES work_items(id), prerequisite TEXT NOT NULL REFERENCES work_items(id),
+    PRIMARY KEY(item, prerequisite)
+);
+CREATE VIEW IF NOT EXISTS work_status AS SELECT w.*,
+    (state='pending' AND NOT EXISTS (
+        SELECT 1 FROM work_dependencies d JOIN work_items p ON p.id=d.prerequisite
+        WHERE d.item=w.id AND p.state!='completed'
+    )) AS ready FROM work_items w;
+SQL
+# Initialize on first use, leaving subsequent readers on read transactions.
+my $initialized = -f $Runs::db && @{Runs::query(1,
+    "SELECT 1 FROM sqlite_master WHERE type='view' AND name='work_status'")};
+Runs::query(0, "BEGIN IMMEDIATE; $schema COMMIT;") unless $initialized;
+
+sub selection {
+    my @where = ("w.project=$project");
+    for my $field (qw(id provider state)) {
+        next unless defined $opt{$field};
+        die "Unknown state\n" if $field eq 'state' && $opt{state} !~ /\A(?:pending|claimed|completed|failed)\z/;
+        push @where, "w.$field=" . required($field);
+    }
+    push @where, "w.ready=" . int($opt{ready}) if defined $opt{ready};
+    push @where, "w.ready=1" if $action eq 'claim';
+    for my $tag (@{$opt{tag} // []}) {
+        push @where, "EXISTS (SELECT 1 FROM work_tags WHERE item=w.id AND tag=" . Runs::quote_sql($tag) . ")";
+    }
+    if ($opt{'allow-tag'} || $opt{untagged}) {
+        my $outside = '';
+        if (!$opt{untagged}) {
+            $outside = ' AND tag NOT IN (' . join(',', map { Runs::quote_sql($_) } @{$opt{'allow-tag'}}) . ')';
+        }
+        push @where, "NOT EXISTS (SELECT 1 FROM work_tags WHERE item=w.id$outside)";
+    }
+    return join(' AND ', @where);
+}
+sub items {
+    my ($where, $limit, $token) = @_;
+    my $extra = $token ? ', w.token' : '';
+    return "SELECT w.id,w.ref,w.provider,w.state,w.ready,w.result,w.reason$extra,
+        (SELECT json_group_array(tag) FROM (SELECT tag FROM work_tags WHERE item=w.id ORDER BY tag)) AS tags,
+        (SELECT json_group_array(prerequisite) FROM (SELECT prerequisite FROM work_dependencies WHERE item=w.id ORDER BY prerequisite)) AS prerequisites
+        FROM work_status w WHERE $where ORDER BY w.seq $limit;";
+}
+
+my ($sql, $read);
+if ($action eq 'list' || $action eq 'first') {
+    $read = 1;
+    $sql = items(selection(), $action eq 'first' ? 'LIMIT 1' : '', 0);
+} elsif ($action eq 'submit') {
+    my $id = Runs::quote_sql(uuid());
+    my ($ref, $provider) = map { required($_) } qw(ref provider);
+    $sql = "INSERT INTO work_items(id,project,ref,provider) VALUES($id,$project,$ref,$provider);";
+    for my $tag (@{$opt{tag} // []}) {
+        $sql .= "INSERT OR IGNORE INTO work_tags VALUES($id," . Runs::quote_sql($tag) . ");";
+    }
+    for my $dep (@{$opt{after} // []}) {
+        # Missing or foreign prerequisites become NULL and abort the entire submit.
+        $sql .= "INSERT INTO work_dependencies VALUES($id,(SELECT id FROM work_items
+            WHERE project=$project AND id!=$id AND id=" . Runs::quote_sql($dep) .
+            ")) ON CONFLICT(item,prerequisite) DO NOTHING;";
+    }
+    $sql .= items("w.id=$id", '', 0);
+} elsif ($action eq 'claim') {
+    my $token = Runs::quote_sql(uuid());
+    my $where = selection();
+    $sql = "UPDATE work_items SET state='claimed',token=$token WHERE id=(
+        SELECT w.id FROM work_status w WHERE $where ORDER BY w.seq LIMIT 1);";
+    $sql .= items("w.project=$project AND w.token=$token", '', 1);
+} else {
+    my $id = required('id');
+    die "Supply either --token or --override\n" unless (defined($opt{token}) != !!$opt{override});
+    my $guard = $opt{override} ? '' : ' AND token=' . required('token');
+    my %next = (complete => 'completed', fail => 'failed', release => 'pending');
+    my $set = "state='$next{$action}',token=NULL";
+    $set .= ',result=' . required('result') if $action eq 'complete';
+    $set .= ',reason=' . required('reason') if $action eq 'fail';
+    $sql = "UPDATE work_items SET $set WHERE project=$project AND id=$id AND state='claimed'$guard;";
+    $sql .= items("w.project=$project AND w.id=$id AND changes()=1", '', 0);
+}
+my $rows = Runs::query($read, $read ? $sql : "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE; $sql COMMIT;");
+die "No matching current claim\n" if !$read && $action ne 'claim' && !@$rows;
+my $json = JSON::PP->new->canonical;
+for my $row (@$rows) {
+    $row->{$_} = $json->decode($row->{$_}) for qw(tags prerequisites);
+    $row->{ready} = $row->{ready} ? JSON::PP::true : JSON::PP::false;
+    print encode_json($row), "\n";
+}

@@ -1,14 +1,15 @@
 #!/bin/sh
 set -eu
-usage='Usage: recursive-servitor {schedule|job|monitor|stop} [arguments...]'
+usage='Usage: recursive-servitor {schedule|job|monitor|stop|queue} [arguments...]'
 case ${1:-} in
-  schedule|job|monitor|stop) command=$1 ;;
+  schedule|job|monitor|stop|queue) command=$1 ;;
   -h|--help) echo "$usage"
     cat <<'HELP'
   schedule  Queue a provider with a prompt or job continuation.
   job       Encode a command for schedule --continue.
   monitor   Inspect runs and follow their progress.
   stop      Stop a run and its descendants.
+  queue     Submit, find and claim project work items.
 
 Run recursive-servitor COMMAND --help for details.
 HELP

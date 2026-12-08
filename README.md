@@ -156,3 +156,22 @@ recursive-servitor job --resource build-test --command dotnet --arg build --arg 
 `build-test` is a single shared slot for the current Unix account. It is coordinated by an OS file lock under `${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/resources/`, outside the repository, so every project and Git worktree on the host shares the same queue. A job waits for the slot, runs while holding it, then releases it before its continuation provider starts. Queue wait and command execution time are reported separately in the job result. Process exit or termination releases the lock automatically.
 
 Use this class for `dotnet build`, `dotnet test`, Baby Servitor Smoke suites and Acceptance suites. Do not run those resource-intensive operations directly from a provider shell. Ordinary commands and jobs without a resource class remain parallel. The current lock serializes access but does not promise strict FIFO ordering.
+
+## Project work queue
+
+Use `recursive-servitor queue` to coordinate work by opaque reference. Within a Git clone, the main checkout and its linked worktrees share one queue. Other clones have their own queues. Outside Git the current directory identifies the queue. Queue state is stored in `queue.sqlite3` alongside the runs database.
+
+```sh
+recursive-servitor queue submit --ref 'tasks/42' --provider worker-high --tag backend
+recursive-servitor queue submit --ref 'reviews/42' --provider reviewer --after "$item_id"
+recursive-servitor queue list --state pending
+recursive-servitor queue first --ready --tag backend
+recursive-servitor queue claim --provider worker-high --allow-tag backend
+recursive-servitor queue complete --id "$item_id" --token "$token" --result 'commits/abc123'
+```
+
+Each operation prints one JSON object per returned item. Take `item_id` from the first submission’s `id` and `token` from the successful claim. Repeat `--after` for multiple prerequisites. Look up their results with `queue first --id "$prerequisite_id"`. Reusing a work reference creates another queue item.
+
+List and first are read-only and use submission order. A claim takes the first matching pending item whose prerequisites have all completed. Providers are preferences and tags are arbitrary strings. Callers choose the filters. Repeated `--tag` requires every supplied tag on the item. Repeated `--allow-tag` requires every item tag to be in the supplied set. An empty match succeeds with empty stdout.
+
+Release a claim with `queue release --id "$item_id" --token "$token"` to restore its original place in line. Use `queue fail --id "$item_id" --token "$token" --reason TEXT` for terminal failure. A failed prerequisite leaves its dependents blocked. Claims persist until explicitly resolved. For recovery, substitute `--override` for `--token "$token"` on release, complete or fail. This acts on the claim current at that instant and immediately invalidates its token.
