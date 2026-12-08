@@ -1,0 +1,31 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use File::Temp;
+use Time::HiRes qw(sleep time);
+
+my $sqlite = $ENV{SERVITOR_TEST_SQLITE};
+my $event = $ENV{SERVITOR_TEST_CUT};
+if ($event && @ARGV && $ARGV[-1] =~ m{/servitor\.sqlite3\z}) {
+    local $/;
+    my $sql = <STDIN> // '';
+    if ($sql =~ /,'\Q$event\E',(?:NULL|'[^'\n]*'),unixepoch\(\)\);/) {
+        if (my $ready = $ENV{SERVITOR_TEST_CUT_READY}) {
+            my $deadline = time + 10;
+            sleep .02 while !-e $ready && time < $deadline;
+            die "Executor did not reach its start gate\n" unless -e $ready;
+        }
+        open my $marker, '>', $ENV{SERVITOR_TEST_CUT_MARKER} or die $!;
+        print {$marker} "$event\n";
+        close $marker or die $!;
+        # StateDB forks and execs sqlite3 directly. Kill the controller before its receipt commits.
+        kill 'KILL', getppid() or die "Controller disappeared before the cut: $!\n";
+        exit;
+    }
+    my $input = File::Temp->new;
+    print {$input} $sql or die $!;
+    seek($input, 0, 0) or die $!;
+    open STDIN, '<&', $input or die $!;
+    unlink "$input" or die $!;
+}
+exec {$sqlite} $sqlite, @ARGV or die "sqlite3: $!\n";

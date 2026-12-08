@@ -1,6 +1,7 @@
 #!/usr/bin/env perl
 use strict;
 use warnings;
+use File::Copy qw(copy);
 use File::Temp qw(tempdir);
 use FindBin;
 use JSON::PP;
@@ -118,18 +119,38 @@ sub rewind_receipt {
     system('sqlite3',$db,"UPDATE actions SET state='$state',data='$data',retry_at=NULL WHERE id='$id';") == 0
         or die "Rewind controller receipt\n";
 }
-my %cut = map { $_ => 0 } qw(submission_receipt launch_dispatched transition_receipt publication_receipt);
+sub cut_publication_receipt {
+    my $sqlite = (grep { -x $_ } map { "$_/sqlite3" } split /:/, $ENV{PATH})[0] // die "sqlite3 missing\n";
+    mkdir "$tmp/fault-bin" or die $!;
+    copy("$FindBin::Bin/servitor-test-sqlite","$tmp/fault-bin/sqlite3") or die $!;
+    chmod 0700, "$tmp/fault-bin/sqlite3" or die $!;
+    local $ENV{PATH} = "$tmp/fault-bin:$ENV{PATH}";
+    local $ENV{SERVITOR_TEST_SQLITE} = $sqlite;
+    local $ENV{SERVITOR_TEST_CUT} = 'publication_receipt';
+    local $ENV{SERVITOR_TEST_CUT_MARKER} = "$tmp/git-cut";
+    open my $fh, '-|', $cli, 'servitor','step','--policy',$policy or die $!;
+    my @out = <$fh>;
+    close $fh;
+    die "Publication cut missed: @out\n" unless ($? & 127) == 9 && -f "$tmp/git-cut";
+}
+my %cut = map { $_ => 0 } qw(submission_receipt launch_dispatched transition_receipt);
 my ($launch,$workflow_receipt,$publication);
 my $deadline = time + 35;
 while (time < $deadline) {
     my $before = servitor('status')->{actions}[0];
+    if ($before && $before->{state} eq 'publish_requested' && !$publication) {
+        cut_publication_receipt();
+        $publication = $before->{id};
+        is(output('git','rev-parse','refs/heads/delivered'),"$c\n",'Git committed before the controller was killed');
+        is(servitor('action','show',$publication)->{state},'publish_requested','publication receipt was not recorded');
+        next;
+    }
     my $result = servitor('step','--policy',$policy);
     my $event = $result->{event} // '';
     die "$result->{detail}\n" if $event eq 'blocked';
     if (exists $cut{$event} && !$cut{$event}++) {
         $launch = $result->{action} if $event eq 'launch_dispatched';
         $workflow_receipt = $result->{action} if $event eq 'transition_receipt';
-        $publication = $result->{action} if $event eq 'publication_receipt';
         rewind_receipt($before);
     }
     last if $result->{status} && one('workflow','instance','show','--id','manual')->{state} eq 'done';
