@@ -1,14 +1,15 @@
 #!/bin/sh
 set -eu
-usage='Usage: recursive-servitor {schedule|job|monitor|stop|queue|telos|workflow|servitor} [arguments...]'
+usage='Usage: recursive-servitor {schedule|job|monitor|stop|queue|telos|workflow|servitor|run} [arguments...]'
 case ${1:-} in
-  schedule|job|monitor|stop|queue|telos|workflow|servitor) command=$1 ;;
+  schedule|job|monitor|stop|queue|telos|workflow|servitor|run) command=$1 ;;
   -h|--help) echo "$usage"
     cat <<'HELP'
   schedule  Queue a provider with a prompt or job continuation.
   job       Encode a command for schedule --continue.
   monitor   Inspect runs and follow their progress.
   stop      Stop a run and its descendants.
+  run       Inspect provider sessions for a run.
   queue     Submit, find and claim project work items.
   telos     Record specs, work revisions and execution evidence.
   workflow  Publish state machines and record transitions.

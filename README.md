@@ -277,3 +277,21 @@ progress. See `recursive-servitor workflow --help` for the full interface.
 foreground. The controller composes Workflow, the queue, the local executor
 runner, and Telos. See the [Servitor guide](docs/servitor.md) for the policy,
 executor protocol, inspection commands, and recovery behavior.
+
+### Provider session handles
+
+`schedule` prints the RSCLI run ID when the run is queued. A scheduled Codex
+adapter uses `codex exec --json` and records the `thread_id` as soon as Codex
+emits `thread.started`. The handle is available while the provider runs and
+remains in the run history afterward.
+
+```sh
+recursive-servitor run sessions "$run_id"
+recursive-servitor monitor "$run_id"
+```
+
+The first command takes the full RSCLI run ID and emits one JSON object per
+provider attempt in launch order. Each attempt has its own ID, timestamps,
+exit status, and a nullable `session_handle`. Retries and fallbacks keep
+their own records. A run created before attempt tracking can return no rows.
+The monitor shows recorded session handles in the run timeline.

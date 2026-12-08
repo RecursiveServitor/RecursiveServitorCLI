@@ -415,13 +415,16 @@ retry_delay=5
 while :; do
   cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer" > "$input"
   : > "$output"
-  record provider "${worker##*/}" "$output" 0 "$$"
-  if RECURSIVE_SERVITOR_CLI_WORKER="$worker" "$worker" < "$input" > "$output" 2>&1; then
+  read -r attempt < /proc/sys/kernel/random/uuid
+  record provider "${worker##*/}" "$output" 0 "$$" "$attempt"
+  status=0
+  RECURSIVE_SERVITOR_CLI_ATTEMPT_ID="$attempt" RECURSIVE_SERVITOR_CLI_WORKER="$worker" \
+    "$worker" < "$input" > "$output" 2>&1 || status=$?
+  record attempt_exit "$attempt" "$status"
+  if [ "$status" -eq 0 ]; then
     record finished "${worker##*/}"
     cat -- "$output"
     exit 0
-  else
-    status=$?
   fi
   {
     printf '\n\n[Provider failure: %s, exit status: %s]\n' "${worker##*/}" "$status"

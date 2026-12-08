@@ -26,10 +26,32 @@ name_event=
 role_event=
 receipt_check=
 job_sql=
+state_event="INSERT INTO events SELECT id,updated,state,detail FROM runs WHERE id=$id AND changes()>0;"
 guard_id=$id
 action=$1
 shift
 case $action in
+  attempt_exit)
+    attempt=$(quote "$1")
+    status=$(quote "$2")
+    state_event=
+    sql="UPDATE provider_attempts SET ended_at=unixepoch(),exit_status=$status
+         WHERE run_id=$id AND attempt_id=$attempt AND ended_at IS NULL;"
+    ;;
+  session_handle)
+    attempt=$(quote "$1")
+    handle=$(quote "$2")
+    state_event=
+    sql="CREATE TEMP TABLE session_guard(ok INTEGER CONSTRAINT session_handle_conflict CHECK(ok=1));
+         INSERT INTO session_guard SELECT EXISTS(SELECT 1 FROM provider_attempts
+           WHERE run_id=$id AND attempt_id=$attempt AND (session_handle=$handle
+             OR (session_handle IS NULL AND ended_at IS NULL)));
+         UPDATE provider_attempts SET session_handle=$handle,captured_at=unixepoch()
+           WHERE run_id=$id AND attempt_id=$attempt AND session_handle IS NULL;
+         INSERT INTO events SELECT run_id,captured_at,'session_handle',
+           provider || ' attempt ' || attempt_id || ' ' || session_handle
+           FROM provider_attempts WHERE run_id=$id AND attempt_id=$attempt AND changes()>0;"
+    ;;
   create)
     mkdir -p -- "$dir"
     cd -P -- .
@@ -106,6 +128,12 @@ case $action in
       UPDATE runs SET state='rejected',detail=$(quote "$1"),updated=unixepoch() WHERE id=$id AND state='submitting';"
     ;;
   *)
+    if [[ $action == provider && -n ${5:-} ]]; then
+      attempt=$(quote "$5")
+      provider=$(quote "$1")
+      job_sql="INSERT INTO provider_attempts(attempt_id,run_id,provider,started_at)
+               VALUES($attempt,$id,$provider,unixepoch());"
+    fi
     if [[ $action == job_exit && -n ${RECURSIVE_SERVITOR_CLI_JOB_ID:-} ]]; then
       job_sql="UPDATE jobs SET exit_status=$(quote \"$1\") WHERE run=$id;"
     fi
@@ -128,11 +156,17 @@ result=$(sqlite3 -batch -bail -cmd '.timeout 10000' "$dir/runs.sqlite3" <<SQL
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,run TEXT UNIQUE,command TEXT,resource TEXT,runner INTEGER,identity TEXT,exit_status INTEGER);
 CREATE TABLE IF NOT EXISTS stopped(run TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS provider_attempts(
+  attempt_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, provider TEXT NOT NULL,
+  started_at INTEGER NOT NULL, session_handle TEXT, captured_at INTEGER,
+  ended_at INTEGER, exit_status INTEGER
+);
+CREATE INDEX IF NOT EXISTS attempts_by_run ON provider_attempts(run_id);
 CREATE TABLE IF NOT EXISTS run_resources(run TEXT PRIMARY KEY,submitter INTEGER,identity TEXT,workdir TEXT,stamp TEXT);
 CREATE TEMP TABLE stop_guard(ok INTEGER CONSTRAINT branch_was_stopped CHECK(ok=1));
 INSERT INTO stop_guard SELECT 0 FROM stopped WHERE run=$guard_id;
 $sql
-INSERT INTO events SELECT id,updated,state,detail FROM runs WHERE id=$id AND changes()>0;
+$state_event
 $job_sql
 $name_event
 $role_event

@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
 if [ "$#" -gt 0 ]; then
-  exec codex exec --skip-git-repo-check "$1"
+  exec "$(dirname -- "$(realpath -- "$0")")/../lib/codex-session" exec --skip-git-repo-check "$1"
 fi
-exec codex exec --skip-git-repo-check -
+exec "$(dirname -- "$(realpath -- "$0")")/../lib/codex-session" exec --skip-git-repo-check -

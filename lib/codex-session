@@ -1,0 +1,53 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use Encode qw(encode_utf8);
+use IO::Handle;
+use JSON::PP qw(decode_json);
+
+my $attempt = $ENV{RECURSIVE_SERVITOR_CLI_ATTEMPT_ID};
+my $recorder = $ENV{RECURSIVE_SERVITOR_CLI_RECORDER};
+unless (defined($attempt) && length($attempt) && defined($recorder) && length($recorder)) {
+    exec 'codex', @ARGV or die "codex: $!\n";
+}
+my ($exec) = grep { $ARGV[$_] eq 'exec' } 0..$#ARGV;
+die "Missing Codex exec subcommand\n" unless defined $exec;
+splice @ARGV, $exec+1, 0, '--json';
+open my $events, '-|', 'codex', @ARGV or die "codex: $!\n";
+STDOUT->autoflush(1);
+
+my $recorded;
+while (my $line = <$events>) {
+    my $event = eval { decode_json($line) };
+    unless (ref($event) eq 'HASH' && defined($event->{type}) && !ref($event->{type})) {
+        print $line;
+        next;
+    }
+    my $type = $event->{type};
+    if ($type eq 'thread.started') {
+        my $id = $event->{thread_id};
+        next unless defined($id) && !ref($id) && length($id) && $id !~ /[[:cntrl:]]/;
+        next if defined($recorded) && $recorded eq $id;
+        my $status = system {$recorder} $recorder, 'session_handle', $attempt, encode_utf8($id);
+        $recorded = $id unless $status;
+    } elsif ($type eq 'item.completed' && ref($event->{item}) eq 'HASH') {
+        my $item = $event->{item};
+        my $kind = $item->{type} // '';
+        if ($kind eq 'agent_message' || $kind eq 'reasoning') {
+            print encode_utf8($item->{text} // ''), "\n";
+        } elsif ($kind eq 'command_execution') {
+            print encode_utf8($item->{command} // ''), "\n", encode_utf8($item->{aggregated_output} // ''), "\n";
+        } else {
+            print $line;
+        }
+    } elsif ($type eq 'error' || $type eq 'turn.failed') {
+        my $message = $type eq 'error' ? $event->{message}
+            : ref($event->{error}) eq 'HASH' ? $event->{error}{message} : undef;
+        print defined($message) && !ref($message) ? encode_utf8($message) . "\n" : $line;
+    }
+}
+my $closed = close $events;
+my $status = $?;
+exit 0 if $closed;
+exit 127 if $status == -1;
+exit ($status & 127 ? 128 + ($status & 127) : $status >> 8);

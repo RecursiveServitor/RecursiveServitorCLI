@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
 if [ "$#" -gt 0 ]; then
-  exec codex exec --skip-git-repo-check --model gpt-6.2-sol --config model_reasoning_effort=medium "$1"
+  exec "$(dirname -- "$(realpath -- "$0")")/../lib/codex-session" exec --skip-git-repo-check --model gpt-6.2-sol --config model_reasoning_effort=medium "$1"
 fi
-exec codex exec --skip-git-repo-check --model gpt-6.2-sol --config model_reasoning_effort=medium -
+exec "$(dirname -- "$(realpath -- "$0")")/../lib/codex-session" exec --skip-git-repo-check --model gpt-6.2-sol --config model_reasoning_effort=medium -
