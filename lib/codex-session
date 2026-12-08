@@ -1,7 +1,13 @@
 #!/usr/bin/env perl
 use strict;
 use warnings;
+use Cwd qw(getcwd);
+use Digest::SHA qw(sha256_hex);
 use Encode qw(encode_utf8);
+use Fcntl qw(:flock);
+use File::Basename qw(basename);
+use File::Path qw(make_path);
+use File::Temp;
 use IO::Handle;
 use JSON::PP qw(decode_json);
 
@@ -13,11 +19,40 @@ unless (defined($attempt) && length($attempt) && defined($recorder) && length($r
 my ($exec) = grep { $ARGV[$_] eq 'exec' } 0..$#ARGV;
 die "Missing Codex exec subcommand\n" unless defined $exec;
 splice @ARGV, $exec+1, 0, '--json';
-open my $events, '-|', 'codex', @ARGV or die "codex: $!\n";
+my $requested = $ENV{RECURSIVE_SERVITOR_CLI_RESUME_HANDLE} // '';
+my $source = $ENV{RECURSIVE_SERVITOR_CLI_RESUME_PROVIDER} // '';
+my $provider = basename($ENV{RECURSIVE_SERVITOR_CLI_WORKER} // '');
+my $resume = length($provider) && $source eq $provider
+    && $requested =~ /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/;
+my ($errors, $lock);
+my $events;
+if ($resume) {
+    system {$recorder} $recorder, 'resume_mode', $attempt, 'resume_requested'
+        and die "Could not record Codex resume intent\n";
+    umask 0077;
+    my $state = $ENV{XDG_STATE_HOME} || "$ENV{HOME}/.local/state";
+    my $locks = "$state/recursiveservitorcli/session-locks";
+    make_path($locks);
+    open $lock, '>>', "$locks/" . sha256_hex($requested) or die "Session lock: $!\n";
+    flock($lock, LOCK_EX | LOCK_NB) or die "Codex session $requested is already running a continuation\n";
+    # Keep the caller's checkout even when the saved session used a different path.
+    my $prompt = pop @ARGV;
+    push @ARGV, '-C', getcwd(), 'resume', $requested, $prompt;
+    $errors = File::Temp->new;
+    my $pid = open $events, '-|';
+    die "fork codex: $!\n" unless defined $pid;
+    unless ($pid) {
+        open STDERR, '>&', $errors or die "Codex stderr: $!\n";
+        exec 'codex', @ARGV or die "codex: $!\n";
+    }
+} else {
+    open $events, '-|', 'codex', @ARGV or die "codex: $!\n";
+}
 STDOUT->autoflush(1);
 
-my $recorded;
+my ($recorded, $saw_output, $resumed);
 while (my $line = <$events>) {
+    $saw_output = 1;
     my $event = eval { decode_json($line) };
     unless (ref($event) eq 'HASH' && defined($event->{type}) && !ref($event->{type})) {
         print $line;
@@ -27,6 +62,10 @@ while (my $line = <$events>) {
     if ($type eq 'thread.started') {
         my $id = $event->{thread_id};
         next unless defined($id) && !ref($id) && length($id) && $id !~ /[[:cntrl:]]/;
+        if ($resume && $id eq $requested && !$resumed) {
+            my $status = system {$recorder} $recorder, 'resume_mode', $attempt, 'resumed';
+            $resumed = 1 unless $status;
+        }
         next if defined($recorded) && $recorded eq $id;
         my $status = system {$recorder} $recorder, 'session_handle', $attempt, encode_utf8($id);
         $recorded = $id unless $status;
@@ -48,6 +87,18 @@ while (my $line = <$events>) {
 }
 my $closed = close $events;
 my $status = $?;
+if ($resume) {
+    seek($errors, 0, 0) or die "Codex stderr: $!\n";
+    my @diagnostics = <$errors>;
+    print STDERR @diagnostics;
+    # A specific lookup failure from the installed CLI occurs before a turn exists.
+    if (!$saw_output && $status == 256 && @diagnostics == 1
+        && $diagnostics[0] =~ /\AError: thread\/resume: thread\/resume failed: no rollout found for thread id \Q$requested\E \(code -32600\)\r?\n?\z/) {
+        system {$recorder} $recorder, 'resume_mode', $attempt, 'unavailable'
+            and die "Could not record that the Codex session is unavailable\n";
+    }
+    die "Codex exited without confirming the requested session\n" if $closed && !$resumed;
+}
 exit 0 if $closed;
 exit 127 if $status == -1;
 exit ($status & 127 ? 128 + ($status & 127) : $status >> 8);

@@ -17,10 +17,15 @@ my $id = Runs::quote_sql($ARGV[1]);
 my $unknown = "Unknown run: $ARGV[1]\n";
 die $unknown unless -f $Runs::db;
 my %tables = map { $_->{name} => 1 } @{Runs::query(1,
-    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('runs','provider_attempts')")};
+    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('runs','provider_attempts','run_continuations','provider_resume_modes')")};
 die $unknown unless $tables{runs} && @{Runs::query(1,"SELECT id FROM runs WHERE id=$id")};
 exit 0 unless $tables{provider_attempts};
+my $source = $tables{run_continuations}
+    ? "(SELECT source_attempt_id FROM run_continuations WHERE run_id=$id)" : 'NULL';
+my $mode = $tables{provider_resume_modes}
+    ? "coalesce((SELECT mode FROM provider_resume_modes WHERE attempt_id=a.attempt_id),'fresh')" : "'fresh'";
 for my $row (@{Runs::query(1,"SELECT run_id,attempt_id,provider,started_at,session_handle,captured_at,
-    ended_at,exit_status FROM provider_attempts WHERE run_id=$id ORDER BY rowid")}) {
+    ended_at,exit_status,$source AS source_attempt_id,$mode AS session_mode
+    FROM provider_attempts a WHERE run_id=$id ORDER BY rowid")}) {
     print encode_json($row), "\n";
 }

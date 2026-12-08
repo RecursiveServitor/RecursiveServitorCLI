@@ -31,6 +31,24 @@ guard_id=$id
 action=$1
 shift
 case $action in
+  resume_mode)
+    case $2 in resume_requested|resumed|unavailable) ;; *) exit 2 ;; esac
+    attempt=$(quote "$1")
+    mode=$(quote "$2")
+    state_event=
+    sql="INSERT INTO provider_resume_modes(attempt_id,mode)
+         SELECT a.attempt_id,$mode FROM provider_attempts a
+         JOIN run_continuations c ON c.run_id=a.run_id
+         WHERE a.run_id=$id AND a.attempt_id=$attempt AND a.ended_at IS NULL
+           AND ($mode='resume_requested' OR EXISTS (
+             SELECT 1 FROM provider_resume_modes WHERE attempt_id=$attempt AND mode='resume_requested'))
+         ON CONFLICT(attempt_id) DO UPDATE SET mode=excluded.mode
+         WHERE provider_resume_modes.mode='resume_requested';
+         CREATE TEMP TABLE resume_guard(ok INTEGER CONSTRAINT resume_mode_conflict CHECK(ok=1));
+         INSERT INTO resume_guard SELECT EXISTS(SELECT 1 FROM provider_resume_modes m
+           JOIN provider_attempts a ON a.attempt_id=m.attempt_id
+           WHERE a.run_id=$id AND a.attempt_id=$attempt AND a.ended_at IS NULL AND m.mode=$mode);"
+    ;;
   attempt_exit)
     attempt=$(quote "$1")
     status=$(quote "$2")
@@ -39,6 +57,7 @@ case $action in
          WHERE run_id=$id AND attempt_id=$attempt AND ended_at IS NULL;"
     ;;
   session_handle)
+    [[ -n $2 && $2 != *[[:cntrl:]]* ]] || exit 2
     attempt=$(quote "$1")
     handle=$(quote "$2")
     state_event=
@@ -74,6 +93,11 @@ case $action in
       job_sql="CREATE TEMP TABLE dependency(ok INTEGER CONSTRAINT unknown_job_id CHECK(ok=1));
         INSERT INTO dependency SELECT EXISTS(SELECT 1 FROM jobs WHERE id=$job);
         INSERT INTO events VALUES($id,unixepoch(),'after_job',$job);"
+    fi
+    if [[ -n ${8:-} ]]; then
+      source=$(quote "$8")
+      job_sql+="INSERT INTO run_continuations VALUES($id,$source);
+        INSERT INTO events VALUES($id,unixepoch(),'continues_attempt',$source);"
     fi
     guard_id=$parent
     provider=$(quote "$2")
@@ -162,6 +186,8 @@ CREATE TABLE IF NOT EXISTS provider_attempts(
   ended_at INTEGER, exit_status INTEGER
 );
 CREATE INDEX IF NOT EXISTS attempts_by_run ON provider_attempts(run_id);
+CREATE TABLE IF NOT EXISTS run_continuations(run_id TEXT PRIMARY KEY, source_attempt_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_resume_modes(attempt_id TEXT PRIMARY KEY, mode TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_resources(run TEXT PRIMARY KEY,submitter INTEGER,identity TEXT,workdir TEXT,stamp TEXT);
 CREATE TEMP TABLE stop_guard(ok INTEGER CONSTRAINT branch_was_stopped CHECK(ok=1));
 INSERT INTO stop_guard SELECT 0 FROM stopped WHERE run=$guard_id;

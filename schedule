@@ -41,6 +41,8 @@ Usage: recursive-servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --
                     --prompt appends a handoff; --file replaces all ordinary files.
                     --role replaces only the role list. The last explicit role
                     determines the default name (filename without last extension).
+  --resume-attempt ID  Continue a prior provider attempt with the full supplied context.
+                       Defaults to that attempt's provider unless overridden.
   --after-job ID    Run after the identified job publishes its result. Defaults to --at now.
   --continue        Run a piped job and continue with its output. Requires an executor
                     and --provider. Use --prompt, --role and --file only with task input.
@@ -49,7 +51,7 @@ Usage: recursive-servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --
 HELP
       exit 0
       ;;
-    --provider|--prompt|--generation|--countdown|--after-job)
+    --provider|--prompt|--generation|--countdown|--after-job|--resume-attempt)
       [[ $# -ge 2 ]] || fail "Missing value for $1."
       [[ ! -v options[$1] ]] || fail "Duplicate option: $1"
       options[$1]=$2
@@ -128,6 +130,17 @@ if (( reuse )); then
   provider=${options[--provider]-${RECURSIVE_SERVITOR_CLI_WORKER##*/}}
 else
   provider=${options[--provider]:-}
+fi
+source_attempt=${options[--resume-attempt]-}
+if [[ -v options[--resume-attempt] ]]; then
+  [[ $source_attempt =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
+    fail 'Expected a full provider attempt UUID after --resume-attempt.'
+  source_provider=$(sqlite3 -batch -bail -readonly -cmd '.timeout 10000' \
+    "${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/runs.sqlite3" \
+    "SELECT provider FROM provider_attempts WHERE attempt_id='$source_attempt' AND ended_at IS NOT NULL") ||
+    fail 'Could not read the previous provider attempt.'
+  [[ -n $source_provider ]] || fail 'Resume requires a known provider attempt that has exited.'
+  if [[ ! -v options[--provider] ]]; then provider=$source_provider; fi
 fi
 require_provider "$provider"
 job=()
@@ -280,7 +293,10 @@ set -eu
 RECURSIVE_SERVITOR_CLI_RUN_DIR=$(mktemp -d --tmpdir recursiveservitorcli.XXXXXXXXXX)
 trap 'rm -rf -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR"' EXIT
 JOB
-  for input in manifest footer job; do
+  if [[ -n $source_attempt ]]; then
+    printf '%s\n' "$source_attempt" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/source-attempt"
+  fi
+  for input in manifest footer job source-attempt; do
     [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/$input" ] || continue
     printf 'base64 -d > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/%s" <<_PAYLOAD_\n' "$input"
     base64 -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR/$input"
@@ -412,19 +428,50 @@ fallback=$RECURSIVE_SERVITOR_CLI_FALLBACK
 input=$RECURSIVE_SERVITOR_CLI_RUN_DIR/input
 output=$RECURSIVE_SERVITOR_CLI_RUN_DIR/output
 retry_delay=5
+source_attempt=
+source_provider=
+source_handle=
+if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/source-attempt" ]; then
+  read -r source_attempt < "$RECURSIVE_SERVITOR_CLI_RUN_DIR/source-attempt"
+  source=$(sqlite3 -batch -bail -readonly -cmd '.timeout 10000' -separator "$(printf '\t')" \
+    "${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/runs.sqlite3" \
+    "SELECT provider,coalesce(session_handle,'') FROM provider_attempts WHERE attempt_id='$source_attempt'")
+  IFS="$(printf '\t')" read -r source_provider source_handle <<SOURCE
+$source
+SOURCE
+fi
 while :; do
   cat -- "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT" "$RECURSIVE_SERVITOR_CLI_RUN_DIR/footer" > "$input"
   : > "$output"
   read -r attempt < /proc/sys/kernel/random/uuid
   record provider "${worker##*/}" "$output" 0 "$$" "$attempt"
   status=0
-  RECURSIVE_SERVITOR_CLI_ATTEMPT_ID="$attempt" RECURSIVE_SERVITOR_CLI_WORKER="$worker" \
+  RECURSIVE_SERVITOR_CLI_RESUME_PROVIDER="$source_provider" \
+    RECURSIVE_SERVITOR_CLI_RESUME_HANDLE="$source_handle" \
+    RECURSIVE_SERVITOR_CLI_ATTEMPT_ID="$attempt" RECURSIVE_SERVITOR_CLI_WORKER="$worker" \
     "$worker" < "$input" > "$output" 2>&1 || status=$?
   record attempt_exit "$attempt" "$status"
   if [ "$status" -eq 0 ]; then
     record finished "${worker##*/}"
     cat -- "$output"
     exit 0
+  fi
+  if [ -n "$source_handle" ]; then
+    mode=$(sqlite3 -batch -bail -readonly -cmd '.timeout 10000' \
+      "${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/runs.sqlite3" \
+      "SELECT mode FROM provider_resume_modes WHERE attempt_id='$attempt'")
+    case "$mode" in
+      unavailable)
+        record provider_error "${worker##*/} session unavailable; starting a fresh session" "$output" 0 "$$"
+        source_handle=
+        continue
+        ;;
+      resume_requested|resumed)
+        # A failed resume may already have executed work. A caller chooses what happens next.
+        retry_delay=11
+        fallback=
+        ;;
+    esac
   fi
   {
     printf '\n\n[Provider failure: %s, exit status: %s]\n' "${worker##*/}" "$status"
@@ -456,7 +503,7 @@ while :; do
 done
 JOB
 } > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission"
-"$RECURSIVE_SERVITOR_CLI_RECORDER" create "$parent_run" "$provider" "$at_time" "$generation" "$run_name" "$role_path" "$((reuse || continuation))"
+"$RECURSIVE_SERVITOR_CLI_RECORDER" create "$parent_run" "$provider" "$at_time" "$generation" "$run_name" "$role_path" "$((reuse || continuation))" "$source_attempt"
 receipt_file=$RECURSIVE_SERVITOR_CLI_RUN_DIR/receipt
 if LC_MESSAGES=C at -- "$at_time" < "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission" 2>"$receipt_file"; then
   receipt=$(cat -- "$receipt_file")

@@ -295,3 +295,24 @@ provider attempt in launch order. Each attempt has its own ID, timestamps,
 exit status, and a nullable `session_handle`. Retries and fallbacks keep
 their own records. A run created before attempt tracking can return no rows.
 The monitor shows recorded session handles in the run timeline.
+
+To continue a previous attempt, supply the whole task context for the next turn.
+
+```sh
+recursive-servitor schedule --resume-attempt "$attempt_id" --generation 2 \
+  --prompt "Apply the review findings" --file pinned-task.md --file findings.md
+```
+
+The scheduler defaults to the previous provider. Use `--provider NAME` to
+choose another. The provider receives the same rendered input it would get
+for a fresh run. The source attempt must have exited. The new run records
+`source_attempt_id` and each invocation reports `session_mode` through
+`run sessions`.
+
+A provider can use `RECURSIVE_SERVITOR_CLI_RESUME_PROVIDER` and
+`RECURSIVE_SERVITOR_CLI_RESUME_HANDLE` to decide whether it can reuse the
+session. The bundled Codex adapter resumes a handle from the same provider
+and uses the continuation's checkout. Text-only and other providers can
+start fresh. The Codex adapter starts fresh if Codex confirms the saved
+session is missing before a turn starts. Other resume failures leave an
+inspectable failed run for the caller to handle.
