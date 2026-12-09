@@ -34,7 +34,8 @@ sub rows {
     open my $fh, '-|', "$root/$component", @args or die "Launch $component: $!";
     my @rows = map { decode_json($_) } <$fh>;
     unless (close $fh) {
-        exit 75 if $? == (75 << 8);
+        my $code = $? >> 8;
+        exit $code if $code == 75 || ($ENV{SERVITOR_API_ERRORS} && ($code == 44 || $code == 49));
         die "$component $args[0] $args[1] failed\n";
     }
     return @rows;

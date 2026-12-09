@@ -15,6 +15,10 @@ Add the export line to your shell configuration to keep it across sessions. Upda
 
 For a runnable multi-role workflow with semantic provider aliases, see the [example delivery team](docs/example-team/README.md).
 
+## Telos project canvas
+
+Run `servitor web` in a project and open the printed loopback URL. The canvas starts with a brief and grows as interviews, spec revisions, work and evidence are recorded. Run `servitor run` separately to process automatic workflow stages. The web command uses Node.js 22+ and checked-in browser assets. There is no package installation or build step. [Canvas guide](docs/telos-interview-web.md)
+
 ## Providers
 
 A provider is an executable adapter in `providers/`. The scheduler runs it in the submitting directory and sends the assembled prompt on standard input. It captures stdout and stderr together and uses the adapter’s exit status to decide whether to invoke a fallback.

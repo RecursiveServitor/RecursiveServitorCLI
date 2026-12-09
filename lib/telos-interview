@@ -96,7 +96,10 @@ sub visit {
     if ($cmd eq 'approve') {
         my ($draft) = grep { $_->{sequence} == $seq && $_->{name} eq 'propose' } @$history;
         my $candidate = need('draft-revision');
-        die "Draft revision does not match the proposal\n" unless $draft && $candidate eq TelosInterview::draft_revision($draft->{refs}{draft});
+        unless ($draft && $candidate eq TelosInterview::draft_revision($draft->{refs}{draft})) {
+            exit 49 if $ENV{SERVITOR_API_ERRORS};
+            die "Draft revision does not match the proposal\n";
+        }
         $refs = {candidate=>$candidate};
     } else {
         my $key = $cmd eq 'answer' ? 'answer' : 'changes';

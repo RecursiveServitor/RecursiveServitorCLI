@@ -1,0 +1,141 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use Runs;
+use ProjectScope;
+use StateDB;
+use TelosInterview;
+use JSON::PP;
+use File::Basename qw(basename);
+use Digest::SHA qw(sha256_hex);
+use Encode qw(decode_utf8);
+use Getopt::Long qw(GetOptions);
+my ($selected,$help);
+GetOptions('node=s'=>\$selected,'help'=>\$help) && !@ARGV or die "Usage: servitor telos graph [--node KEY]\n";
+if ($help) { print "Usage: servitor telos graph [--node KEY]\n"; exit }
+$selected=decode_utf8($selected) if defined $selected;
+my $scope=ProjectScope::key();
+my $project=Runs::quote_sql($scope);
+my (%nodes,@edges,%instances,%seen);
+sub rows {
+    my ($db,$sql)=@_;
+    my $path="$Runs::dir/$db.sqlite3";
+    return () unless -f $path;
+    return @{StateDB::query($path,$sql,1)};
+}
+sub node {
+    my ($key,$kind,$title,$state,%fields)=@_;
+    $nodes{$key}={key=>$key,kind=>$kind,title=>$title,state=>$state,%fields};
+    return $key;
+}
+sub edge {
+    my ($from,$to,$relation)=@_;
+    return unless defined $from && defined $to;
+    return if $seen{encode_json([$from,$to,$relation])}++;
+    push @edges,{from=>$from,to=>$to,relation=>$relation};
+}
+for my $s (rows('telos',"SELECT s.id,s.title,r.revision,s.current_revision FROM specs s JOIN spec_revisions r ON s.id=r.spec_id WHERE s.project=$project ORDER BY s.created_at,r.revision")) {
+    my ($id,$rev)=@$s{qw(id revision)};
+    my $key=node("telos:spec:$id:$rev",'spec',$s->{title},$rev==$s->{current_revision}?'published':'superseded',id=>$id,revision=>$rev);
+    edge("telos:spec:$id:".($rev-1),$key,'revised') if $rev>1;
+}
+for my $w (rows('telos',"SELECT id,revision,current_revision,spec_id,spec_revision,state,ref,substr(instructions,1,100) AS title FROM telos_work WHERE project=$project ORDER BY created_at,revision")) {
+    my $key=node($w->{ref},'work',$w->{title},$w->{revision}==$w->{current_revision}?$w->{state}:'superseded',id=>$w->{id},revision=>$w->{revision});
+    edge("telos:spec:$w->{spec_id}:$w->{spec_revision}",$key,'derived work');
+    edge("telos:work:$w->{id}:".($w->{revision}-1),$key,'revised') if $w->{revision}>1;
+}
+for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.state,
+    (SELECT substr(ref,1,100) FROM instance_refs WHERE project=i.project AND instance=i.id AND name='title') title,
+    (SELECT substr(ref,1,120) FROM instance_refs WHERE project=i.project AND instance=i.id AND name='brief') brief
+    FROM instances i WHERE project=$project ORDER BY started_at,id")) {
+    my $id=$r->{id};
+    my $kind=$r->{definition} eq 'telos-interview'?'interview':'workflow';
+    my $key=node("$kind:$id",$kind,$r->{title}//$r->{definition},$r->{state},id=>$id,sequence=>$r->{sequence});
+    $instances{$id}=$key;
+    if ($kind eq 'interview') {
+        node("brief:$id",'brief',$r->{brief}//$r->{title},'submitted',id=>$id);
+        edge("brief:$id",$key,'opened');
+    }
+}
+for my $r (rows('workflow',"SELECT instance,name,ref FROM instance_refs WHERE project=$project AND (ref LIKE 'telos:spec:%' OR ref LIKE 'telos:work:%')")) {
+    edge($r->{ref},$instances{$r->{instance}},$r->{name});
+}
+for my $r (rows('workflow',"SELECT t.instance,t.sequence,t.name,substr(r.ref,1,100) summary FROM transitions t JOIN transition_refs r USING(project,instance,sequence) WHERE t.project=$project AND ((t.name='propose' AND r.name='draft') OR (t.name='publish' AND r.name='release')) ORDER BY t.sequence")) {
+    my ($id,$seq)=@$r{qw(instance sequence)};
+    next unless $instances{$id} eq "interview:$id";
+    if ($r->{name} eq 'propose') {
+        node("draft:$seq:$id",'draft',$r->{summary},'proposed',id=>$id,sequence=>$seq);
+        edge("interview:$id","draft:$seq:$id",'proposed');
+    } else {
+        edge("interview:$id",$r->{summary},'published');
+        edge('draft:'.($seq-2).":$id",$r->{summary},'approved as');
+    }
+}
+for my $r (rows('workflow',"SELECT a.instance,a.ref id,b.ref rev FROM instance_refs a JOIN instance_refs b USING(project,instance) WHERE a.project=$project AND a.name='spec_id' AND b.name='base_revision'")) {
+    edge("telos:spec:$r->{id}:$r->{rev}",$instances{$r->{instance}},'revises');
+}
+for my $r (rows('workflow',"SELECT parent,child FROM child_requests WHERE project=$project")) {
+    edge($instances{$r->{parent}},$instances{$r->{child}},'started');
+}
+for my $r (rows('servitor',"SELECT id,instance,state,blocker,json_extract(data,'\$.visit') visit,json_extract(data,'\$.queue_id') queue_id,
+    json_extract(data,'\$.run_id') run_id,json_extract(data,'\$.provider') provider,json_extract(data,'\$.refs.work') work FROM actions WHERE project=$project ORDER BY rowid")) {
+    my $key=node("action:$r->{id}",'activity',$r->{visit}//'Controller action',$r->{state},%$r);
+    edge($instances{$r->{instance}},$key,'dispatch');
+    edge($r->{work},$key,'dispatch');
+    if ($r->{run_id}) {
+        node("run:$r->{run_id}",'run',$r->{provider}//'Executor','scheduled',id=>$r->{run_id});
+        edge($key,"run:$r->{run_id}",'scheduled');
+    }
+}
+for my $r (rows('telos',"SELECT id,status,work_id,work_revision,provider,model,queue_id,run_id,started_at,ended_at FROM executions WHERE project=$project ORDER BY seq")) {
+    my $key=node("execution:$r->{id}",'execution',$r->{provider}//'Execution',$r->{status},%$r);
+    edge("telos:work:$r->{work_id}:$r->{work_revision}",$key,'execution');
+    edge("action:$r->{id}",$key,'recorded');
+    if ($r->{run_id}) {
+        node("run:$r->{run_id}",'run',$r->{provider}//'Executor',$r->{status},id=>$r->{run_id});
+        edge($key,"run:$r->{run_id}",'scheduled');
+    }
+}
+for my $r (rows('telos',"SELECT v.id,v.kind,e.id execution,e.work_id,e.work_revision FROM evidence v JOIN executions e ON e.seq=v.execution WHERE e.project=$project")) {
+    node("evidence:$r->{id}",'evidence',$r->{kind},'recorded',id=>$r->{id},work_id=>$r->{work_id});
+    edge("execution:$r->{execution}","evidence:$r->{id}",'produced');
+    edge("telos:work:$r->{work_id}:$r->{work_revision}","evidence:$r->{id}",'has evidence');
+}
+for my $r (rows('telos',"SELECT a.work_id,a.work_revision,x.evidence_id FROM acceptances a JOIN acceptance_evidence x USING(work_id) JOIN telos_work w ON a.work_id=w.id AND a.work_revision=w.revision WHERE w.project=$project")) {
+    edge("evidence:$r->{evidence_id}","telos:work:$r->{work_id}:$r->{work_revision}",'supports acceptance');
+}
+# Scheduler state is authoritative for a run; restrict the join to runs already linked to this project.
+my @runs=grep { $_->{kind} eq 'run' } values %nodes;
+while (@runs) {
+    my $ids=join(',',map { Runs::quote_sql($_->{id}) } splice(@runs,0,200));
+    for my $r (rows('runs',"SELECT id,state FROM runs WHERE id IN ($ids)")) { $nodes{"run:$r->{id}"}{state}=$r->{state} }
+}
+if (defined $selected) {
+    my $n=$nodes{$selected};
+    unless ($n) { print STDERR "No matching graph subject\n"; exit 44 }
+    my ($kind,$id)=@$n{qw(kind id)};
+    my $record=$n;
+    if ($kind eq 'spec' || $kind eq 'work') {
+        ($record)=TelosInterview::rows('telos',$kind,'show','--id',$id,'--revision',$n->{revision});
+        if ($kind eq 'work' && $n->{state} eq 'accepted') {
+            ($record->{acceptance})=TelosInterview::rows('telos','work','acceptance','--id',$id);
+        }
+    } elsif ($kind eq 'action' || $kind eq 'activity') {
+        ($record)=TelosInterview::rows('servitor','action','show',$id);
+    } elsif ($kind eq 'run') {
+        ($record)=TelosInterview::rows('run','show',$id);
+        $record->{sessions}=[TelosInterview::rows('run','sessions',$id)];
+    } elsif ($kind eq 'workflow') {
+        ($record)=TelosInterview::rows('workflow','instance','show','--id',$id);
+    } elsif ($kind eq 'evidence') {
+        ($record)=grep { $_->{id} eq $id } TelosInterview::rows('telos','evidence','list','--work-id',$n->{work_id});
+    } elsif ($kind eq 'brief' || $kind eq 'draft' || $kind eq 'interview') {
+        ($record)=TelosInterview::rows('telos','interview','show','--id',$id,'--history');
+    }
+    print encode_json($record),"\n";
+} else {
+    my @visible=grep { exists $nodes{$_->{from}} && exists $nodes{$_->{to}} } @edges;
+    print encode_json({project=>sha256_hex($scope),project_name=>decode_utf8(basename(Runs::project())),nodes=>[map {$nodes{$_}} sort keys %nodes],edges=>\@visible}),"\n";
+}

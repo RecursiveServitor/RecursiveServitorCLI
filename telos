@@ -12,6 +12,7 @@ use JSON::PP;
 
 my $help = <<'HELP';
 Usage: servitor telos COMMAND [options]
+  graph [--node KEY]     Read the project canvas or one subject.
   interview {start|show|answer|request-changes|approve} [options] (see interview --help)
   spec receipt --operation-id ID
   spec publish [--title TITLE | --id SPEC --expected REV] --body-file PATH [--operation-id ID]
@@ -55,6 +56,10 @@ my %options = (
     'evidence add' => [qw(id=s execution-id=s kind=s ref=s note-file=s)],
     'evidence list' => [qw(work-id=s)],
 );
+if (@ARGV && $ARGV[0] eq 'graph') {
+    shift @ARGV;
+    exec $^X, "$FindBin::Bin/lib/telos-graph", @ARGV or die $!;
+}
 if (@ARGV && $ARGV[0] eq 'interview') {
     shift @ARGV;
     exec $^X, "$FindBin::Bin/lib/telos-interview", @ARGV or die $!;
@@ -333,6 +338,7 @@ my $write = $writes{$command};
 my $sql = ($write // $reads{$command})->();
 StateDB::init($db, "$FindBin::Bin/lib/telos.sql",3);
 my $rows = $write ? StateDB::transaction($db, $sql) : StateDB::query($db, $sql, 1);
+exit 44 if $ENV{SERVITOR_API_ERRORS} && !@$rows && $command =~ /(?:show|resolve|acceptance)\z/;
 die "No matching Telos record\n" if !@$rows && $command =~ /(?:show|resolve|acceptance)\z/;
 my $json = JSON::PP->new->utf8->canonical;
 for my $row (@$rows) {

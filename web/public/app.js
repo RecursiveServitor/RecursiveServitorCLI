@@ -1,0 +1,805 @@
+import { el, markdown, diff } from "./document.js";
+const $ = (id) => document.getElementById(id);
+const canvas = $("canvas"),
+  world = $("world"),
+  panel = $("panel"),
+  detail = $("detail"),
+  composer = $("composer");
+let graph = { nodes: [], edges: [] },
+  project = "",
+  positions = {},
+  view,
+  selected = "",
+  current = null,
+  detailToken = 0,
+  detailSig = "",
+  selectionStamp = "",
+  busy = false,
+  expanded = false,
+  composing = false,
+  base = null;
+let index = new Map(),
+  shown = new Set(),
+  drag = null,
+  pointers = new Map(),
+  pinch = null,
+  muteClick = false;
+const enc = encodeURIComponent;
+const kindName = {
+  work: "Task",
+  activity: "Controller",
+  execution: "Execution",
+  brief: "Brief",
+  draft: "Proposal",
+  spec: "Specification",
+  interview: "Interview",
+  workflow: "Workflow",
+  evidence: "Evidence",
+  run: "Executor",
+};
+const readable = (s) => String(s ?? "").replaceAll("_", " ");
+const key = (k) => "telos:" + project + ":" + k;
+function read(store, k, fallback) {
+  try {
+    return JSON.parse(store.getItem(key(k))) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+function save(store, k, v) {
+  try {
+    if (v === null) store.removeItem(key(k));
+    else store.setItem(key(k), JSON.stringify(v));
+  } catch {
+    notice("Browser storage is full or unavailable. Keep this tab open.");
+  }
+}
+function notice(msg) {
+  $("notice").textContent = msg;
+  $("notice").hidden = !msg;
+}
+async function request(path, data) {
+  const res = await fetch(
+    "/api/" + path,
+    data
+      ? {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Servitor-Project": project,
+          },
+          body: JSON.stringify(data),
+        }
+      : {},
+  );
+  const result = await res.json();
+  if (!res.ok)
+    throw Object.assign(new Error(result.message), { status: res.status });
+  return result;
+}
+function btn(label, fn, cls) {
+  const b = el("button", label, cls);
+  b.type = "button";
+  b.onclick = fn;
+  return b;
+}
+function fold(title, content) {
+  const d = el("details");
+  d.append(el("summary", title), content);
+  return d;
+}
+function loc(n) {
+  return positions[n] ?? { x: 0, y: 0 };
+}
+function camera() {
+  world.style.transform =
+    "translate(" + view.x + "px," + view.y + "px) scale(" + view.z + ")";
+  world.classList.toggle("overview", view.z < 0.6);
+  $("zoom").value = Math.round(view.z * 100) + "%";
+}
+function remember() {
+  save(localStorage, "layout", { positions, view });
+}
+function focusNode(k) {
+  const p = loc(k);
+  view.x =
+    canvas.clientWidth * (panel.hidden || innerWidth < 700 ? 0.5 : 0.31) -
+    (p.x + 104) * view.z;
+  view.y =
+    canvas.clientHeight * (panel.hidden || innerWidth >= 700 ? 0.46 : 0.18) -
+    (p.y + 42) * view.z;
+  camera();
+  remember();
+}
+function zoom(f, x = canvas.clientWidth / 2, y = canvas.clientHeight / 2) {
+  const z = Math.max(0.22, Math.min(2, view.z * f)),
+    r = z / view.z;
+  view = { x: x - (x - view.x) * r, y: y - (y - view.y) * r, z };
+  camera();
+  remember();
+}
+function fit() {
+  let keys = new Set(shown);
+  if (selected && shown.has(selected)) {
+    keys = new Set([selected]);
+    for (const k of keys)
+      for (const e of graph.edges) {
+        if (e.from === k && shown.has(e.to)) keys.add(e.to);
+        if (e.to === k && shown.has(e.from)) keys.add(e.from);
+      }
+  }
+  if (!keys.size) return;
+  const pts = [...keys].map(loc);
+  const xs = pts.map((p) => p.x),
+    ys = pts.map((p) => p.y);
+  const x = Math.min(...xs),
+    y = Math.min(...ys),
+    w = Math.max(...xs) + 208 - x,
+    h = Math.max(...ys) + 90 - y;
+  const cw =
+      canvas.clientWidth -
+      (panel.hidden || innerWidth < 700 ? 0 : panel.offsetWidth),
+    ch =
+      canvas.clientHeight -
+      (panel.hidden || innerWidth >= 700 ? 0 : panel.offsetHeight);
+  const z = Math.max(0.22, Math.min(1.25, (cw - 52) / w, (ch - 60) / h));
+  view = { x: (cw - w * z) / 2 - x * z, y: (ch - h * z) / 2 - y * z, z };
+  camera();
+  remember();
+}
+function place() {
+  const todo = new Set([...shown].filter((k) => !Object.hasOwn(positions, k)));
+  while (todo.size) {
+    const k =
+      [...todo].find((k) =>
+        graph.edges.some((e) => e.to === k && positions[e.from]),
+      ) ??
+      [...todo].find(
+        (k) => !graph.edges.some((e) => e.to === k && todo.has(e.from)),
+      ) ??
+      todo.values().next().value;
+    const parent = graph.edges.find((e) => e.to === k && positions[e.from]);
+    let x = parent ? loc(parent.from).x + 264 : 0,
+      y = parent ? loc(parent.from).y : 0,
+      offset = 0;
+    while (
+      Object.values(positions).some(
+        (p) => Math.abs(p.x - x) < 224 && Math.abs(p.y - y) < 108,
+      )
+    ) {
+      offset++;
+      y =
+        (parent ? loc(parent.from).y : 0) +
+        Math.ceil(offset / 2) * (offset % 2 ? 124 : -124);
+    }
+    positions[k] = { x, y };
+    todo.delete(k);
+  }
+}
+function drawEdges() {
+  const svg = $("edges"),
+    ns = "http://www.w3.org/2000/svg";
+  svg.replaceChildren();
+  for (const e of graph.edges) {
+    if (!shown.has(e.from) || !shown.has(e.to)) continue;
+    const a = loc(e.from),
+      b = loc(e.to),
+      dir = b.x >= a.x ? 1 : -1,
+      x = a.x + (dir > 0 ? 208 : 0),
+      y = a.y + 42,
+      u = b.x + (dir > 0 ? 0 : 208),
+      v = b.y + 42;
+    const curve = Math.max(32, Math.abs(u - x) * 0.45) * dir,
+      line = document.createElementNS(ns, "path");
+    line.setAttribute(
+      "d",
+      `M ${x} ${y} C ${x + curve} ${y}, ${u - curve} ${v}, ${u} ${v}`,
+    );
+    const title = document.createElementNS(ns, "title");
+    title.textContent = e.relation;
+    line.append(title);
+    svg.append(line);
+  }
+}
+function draw() {
+  index = new Map(graph.nodes.map((n) => [n.key, n]));
+  shown = new Set(
+    graph.nodes
+      .filter(
+        (n) =>
+          expanded ||
+          n.key === selected ||
+          !["activity", "run", "execution"].includes(n.kind) ||
+          ![
+            "applied",
+            "recorded",
+            "superseded",
+            "finished",
+            "succeeded",
+            "cancelled",
+            "failed",
+            "rejected",
+            "stopped",
+          ].includes(n.state),
+      )
+      .map((n) => n.key),
+  );
+  place();
+  const container = $("nodes"),
+    existing = new Map([...container.children].map((n) => [n.dataset.key, n]));
+  for (const k of shown) {
+    const n = index.get(k),
+      p = loc(k);
+    let b = existing.get(k);
+    existing.delete(k);
+    if (!b) {
+      b = el("button", null, "node");
+      b.dataset.key = k;
+      b.dataset.kind = n.kind;
+      b.append(
+        el("span", kindName[n.kind], "eyebrow"),
+        el("strong"),
+        el("small"),
+      );
+      b.onclick = () => {
+        if (!muteClick) openNode(k);
+      };
+      container.append(b);
+    }
+    b.style.left = p.x + "px";
+    b.style.top = p.y + "px";
+    b.setAttribute("aria-current", String(k === selected));
+    b.children[1].textContent = n.title || kindName[n.kind];
+    b.children[2].textContent =
+      (n.revision ? "r" + n.revision + " · " : "") + readable(n.state);
+  }
+  for (const b of existing.values()) b.remove();
+  drawEdges();
+  camera();
+  $("tools").hidden = !shown.size;
+  $("new").hidden = !shown.size;
+  composer.hidden = !!shown.size && !composing;
+  $("dismiss").hidden = !shown.size;
+}
+function closePanel() {
+  selected = "";
+  current = null;
+  detailToken++;
+  panel.hidden = true;
+  history.replaceState(null, "", location.pathname);
+  draw();
+}
+async function openNode(k, center = false) {
+  if (!index.has(k)) return;
+  selected = k;
+  composing = false;
+  history.replaceState(null, "", "#" + enc(k));
+  panel.hidden = false;
+  detailSig = "";
+  selectionStamp = "";
+  current = null;
+  detail.replaceChildren(el("p", "Loading…", "meta"));
+  draw();
+  if (center) focusNode(k);
+  await refreshDetail();
+}
+function connections(n) {
+  const box = el("div", null, "neighbors");
+  for (const e of graph.edges.filter(
+    (e) => e.from === n.key || e.to === n.key,
+  )) {
+    const k = e.from === n.key ? e.to : e.from,
+      other = index.get(k);
+    if (other)
+      box.append(
+        btn(e.relation + " · " + other.title, () => openNode(k, true)),
+      );
+  }
+  return fold("Connections", box);
+}
+function composerOpen(spec = null) {
+  if (!panel.hidden) closePanel();
+  composing = true;
+  base = spec;
+  $("brief").value = read(sessionStorage, "brief:" + (base?.key ?? ""), "");
+  composer.hidden = false;
+  $("brief").focus();
+}
+function documentView(s, proposal, history) {
+  const box = el("div"),
+    select = el("select");
+  select.setAttribute("aria-label", "Compare proposal");
+  const prev = history
+    .filter((h) => h.name === "propose" && h.sequence < proposal.sequence)
+    .at(-1);
+  const choices = [];
+  if (prev) choices.push(["Previous proposal", prev.refs.draft]);
+  if (s.base)
+    choices.push(["Published base · r" + s.base.revision, s.base.body]);
+  choices.push(["Full document", null]);
+  for (const [name] of choices) select.add(new Option(name));
+  const content = el("div");
+  function render() {
+    const base = choices[select.selectedIndex][1];
+    content.replaceChildren(
+      base === null
+        ? markdown(proposal.refs.draft)
+        : diff(base, proposal.refs.draft),
+    );
+  }
+  select.onchange = render;
+  box.append(select, content);
+  render();
+  return box;
+}
+function renderInterview(n, s) {
+  const history = s.history ?? [],
+    proposal = history.filter((h) => h.name === "propose").at(-1);
+  if (n.kind === "brief") {
+    detail.append(markdown(s.brief));
+    return;
+  }
+  if (n.kind === "draft" && n.sequence !== s.sequence) {
+    const d = history.find((h) => h.sequence === n.sequence);
+    if (d) detail.append(documentView(s, d, history));
+    return;
+  }
+  detail.append(
+    el("div", readable(s.state) + " · visit " + s.sequence, "meta"),
+  );
+  if (s.blocker) detail.append(el("p", s.blocker));
+  if (s.state === "awaiting_answer") detail.append(markdown(s.questions));
+  if (s.state === "awaiting_review" && proposal)
+    detail.append(documentView(s, proposal, history));
+  if (["assessing", "publishing"].includes(s.state)) {
+    const last = history.at(-1);
+    detail.append(
+      markdown(
+        last?.refs.answer ??
+          last?.refs.changes ??
+          proposal?.refs.draft ??
+          s.brief,
+      ),
+    );
+  }
+  if (s.state === "published" && s.spec_ref)
+    detail.append(
+      btn(
+        "Open published specification",
+        () => openNode(s.spec_ref, true),
+        "primary",
+      ),
+    );
+  if (s.actions.length) {
+    const area = el("textarea");
+    area.setAttribute(
+      "aria-label",
+      s.state === "awaiting_answer" ? "Answer" : "Requested changes",
+    );
+    area.placeholder =
+      s.state === "awaiting_answer" ? "Your answer…" : "What should change?";
+    const k = "reply:" + s.id + ":" + s.sequence;
+    area.value = read(sessionStorage, k, "");
+    area.oninput = () => save(sessionStorage, k, area.value);
+    const buttons = el("div", null, "buttons");
+    for (const action of s.actions) {
+      buttons.append(
+        btn(
+          {
+            answer: "Submit answer",
+            "request-changes": "Request changes",
+            approve: "Approve this draft",
+          }[action],
+          async () => {
+            if (action !== "approve" && !area.value.trim()) {
+              area.focus();
+              return;
+            }
+            const field = {
+              answer: "answer",
+              "request-changes": "changes",
+              approve: "draft_revision",
+            }[action];
+            await submit({
+              url: "interviews/" + enc(s.id) + "/" + action,
+              body: {
+                operation_id: crypto.randomUUID(),
+                expected: s.sequence,
+                [field]: action === "approve" ? s.draft_revision : area.value,
+              },
+              draftKey: k,
+              id: s.id,
+            });
+          },
+          action === "request-changes" ? "" : "primary",
+        ),
+      );
+    }
+    detail.append(area, buttons);
+  }
+  detail.append(fold("Brief", markdown(s.brief)));
+  if (s.base)
+    detail.append(
+      fold("Pinned specification · r" + s.base.revision, markdown(s.base.body)),
+    );
+  const transcript = el("div");
+  for (const h of history) {
+    transcript.append(
+      el("h3", readable(h.name)),
+      markdown(Object.values(h.refs).join("\n\n")),
+    );
+  }
+  if (history.length) detail.append(fold("Interview transcript", transcript));
+}
+function subjectDetail(n, s) {
+  const box = el("div");
+  box.append(el("p", readable(n.state), "meta"));
+  if (n.kind === "work") {
+    box.append(
+      markdown(s.instructions),
+      el("h2", "Acceptance criteria"),
+      markdown(s.criteria),
+    );
+    if (s.acceptance) {
+      box.append(el("h2", "Accepted"), markdown(s.acceptance.rationale));
+      if (s.acceptance.authority)
+        box.append(el("p", s.acceptance.authority, "meta"));
+    }
+  } else if (n.kind === "evidence") {
+    box.append(el("h2", "Reference"), el("p", s.ref));
+    if (s.note) box.append(markdown(s.note));
+  } else if (n.kind === "activity") {
+    if (s.blocker) box.append(el("p", s.blocker));
+    box.append(
+      el(
+        "p",
+        [s.data?.visit, s.data?.actual_provider ?? s.data?.provider]
+          .filter(Boolean)
+          .join(" · "),
+      ),
+    );
+    if (s.data?.result)
+      box.append(el("h2", "Outcome"), markdown(s.data.result.outcome));
+  } else if (n.kind === "run") {
+    box.append(el("p", s.provider ?? s.detail));
+    if (s.result)
+      box.append(
+        el("h2", "Result"),
+        markdown(s.result.outcome),
+        formatRecord(s.result.refs ?? {}),
+      );
+    if (s.sessions?.length)
+      box.append(
+        el("h2", "Provider sessions"),
+        ...s.sessions.map((t) =>
+          el(
+            "p",
+            [t.provider, t.session_mode, t.session_handle]
+              .filter(Boolean)
+              .join(" · "),
+          ),
+        ),
+      );
+  } else {
+    return formatRecord(s);
+  }
+  box.append(fold("Record details", formatRecord(s)));
+  return box;
+}
+function formatRecord(record) {
+  const box = el("div");
+  for (const [k, v] of Object.entries(record)) {
+    if (v == null) continue;
+    box.append(el("h3", readable(k)));
+    if (typeof v === "object")
+      box.append(el("pre", JSON.stringify(v, null, 2)));
+    else box.append(markdown(String(v)));
+  }
+  return box;
+}
+async function refreshDetail() {
+  const n = index.get(selected);
+  if (!n) return;
+  const token = ++detailToken;
+  try {
+    const neighborsNow = graph.edges.filter(
+      (e) => e.from === n.key || e.to === n.key,
+    );
+    const stamp = JSON.stringify([n, neighborsNow]);
+    if (
+      stamp === selectionStamp &&
+      current &&
+      !["assessing", "publishing", "running", "pending", "queued"].includes(
+        current.state ?? current.status ?? n.state,
+      )
+    )
+      return;
+    const s = await request("nodes/" + enc(n.key));
+    if (token !== detailToken || selected !== n.key) return;
+    const neighbors = graph.edges.filter(
+      (e) => e.from === n.key || e.to === n.key,
+    );
+    selectionStamp = stamp;
+    const sig = JSON.stringify(s);
+    if (sig === detailSig) {
+      if (
+        detail.lastElementChild?.dataset.links !== JSON.stringify(neighbors)
+      ) {
+        const links = connections(n);
+        links.dataset.links = JSON.stringify(neighbors);
+        detail.lastElementChild?.replaceWith(links);
+      }
+      return;
+    }
+    detailSig = sig;
+    current = s;
+    $("kind").textContent = kindName[n.kind];
+    detail.replaceChildren(
+      el("h1", n.kind === "draft" ? "Proposed specification" : n.title),
+    );
+    if (["interview", "brief", "draft"].includes(n.kind)) renderInterview(n, s);
+    else if (n.kind === "spec") {
+      detail.append(
+        el("p", "Revision " + s.revision, "meta"),
+        markdown(s.body),
+        btn("Revise specification", () => composerOpen(n)),
+      );
+    } else detail.append(subjectDetail(n, s));
+    if (s.id && ["draft", "interview"].includes(n.kind)) {
+      const prefix = key("reply:" + s.id + ":");
+      for (const savedKey of Object.keys(sessionStorage).filter((k) =>
+        k.startsWith(prefix),
+      )) {
+        const suffix = savedKey.slice(prefix.length);
+        if (!/^\d+$/.test(suffix) || Number(suffix) === s.sequence) continue;
+        const text = read(sessionStorage, "reply:" + s.id + ":" + suffix, "");
+        if (text)
+          detail.append(
+            fold("Your text from visit " + suffix, el("pre", text)),
+          );
+      }
+    }
+    const links = connections(n);
+    links.dataset.links = JSON.stringify(neighbors);
+    detail.append(links);
+  } catch (e) {
+    if (token === detailToken) notice(e.message);
+  }
+}
+let submitting = false;
+function retryBar() {
+  const pending = read(sessionStorage, "pending", null);
+  if (!pending) return;
+  notice("Submission awaiting acknowledgement. ");
+  $("notice").append(btn("Retry", () => submit(pending)));
+}
+async function submit(item) {
+  if (submitting) return;
+  const prior = read(sessionStorage, "pending", null);
+  if (prior && JSON.stringify(item) !== JSON.stringify(prior)) {
+    retryBar();
+    return;
+  }
+  submitting = true;
+  save(sessionStorage, "pending", item);
+  try {
+    await request(item.url, item.body);
+    if (item.placement) positions["brief:" + item.id] = item.placement;
+    save(sessionStorage, "pending", null);
+    save(sessionStorage, item.draftKey, null);
+    notice("");
+    composing = false;
+    base = null;
+    $("brief").value = "";
+    await refresh();
+    await openNode("interview:" + item.id);
+  } catch (e) {
+    if ([400, 404, 409, 413].includes(e.status)) {
+      save(sessionStorage, "pending", null);
+      notice(e.message);
+      await refresh();
+    } else retryBar();
+  } finally {
+    submitting = false;
+  }
+}
+composer.onsubmit = async (e) => {
+  e.preventDefault();
+  const brief = $("brief").value;
+  if (!brief.trim()) return;
+  const id = crypto.randomUUID(),
+    body = { id, brief };
+  if (base) {
+    body.spec_id = base.id;
+    body.expected_revision = base.revision;
+  } else body.title = brief.trim().split("\n")[0].slice(0, 100);
+  const bounds = composer.getBoundingClientRect();
+  const placement = {
+    x: (bounds.left + bounds.width / 2 - view.x) / view.z - 104,
+    y:
+      (bounds.top + bounds.height / 2 - canvas.offsetTop - view.y) / view.z -
+      42,
+  };
+  await submit({
+    url: "interviews",
+    body,
+    placement,
+    draftKey: "brief:" + (base?.key ?? ""),
+    id,
+  });
+};
+$("brief").oninput = () =>
+  save(sessionStorage, "brief:" + (base?.key ?? ""), $("brief").value);
+$("new").onclick = () => composerOpen();
+$("dismiss").onclick = () => {
+  composing = false;
+  draw();
+};
+$("close").onclick = closePanel;
+$("minus").onclick = () => zoom(0.8);
+$("plus").onclick = () => zoom(1.25);
+$("fit").onclick = fit;
+$("activity").onclick = () => {
+  expanded = !expanded;
+  $("activity").setAttribute("aria-pressed", String(expanded));
+  draw();
+};
+canvas.onwheel = (e) => {
+  e.preventDefault();
+  zoom(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY - canvas.offsetTop);
+};
+canvas.onpointerdown = (e) => {
+  if (e.button !== 0) return;
+  const node = e.target.closest(".node");
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    pinch = distance();
+    drag = null;
+    muteClick = true;
+    return;
+  }
+  drag = {
+    id: e.pointerId,
+    x: e.clientX,
+    y: e.clientY,
+    k: node?.dataset.key,
+    moved: false,
+  };
+  (node ?? canvas).setPointerCapture(e.pointerId);
+};
+function distance() {
+  const [a, b] = pointers.values();
+  return Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+}
+canvas.onpointermove = (e) => {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && pointers.size === 2) {
+    const [a, b] = pointers.values(),
+      d = distance();
+    zoom(d / pinch, (a.x + b.x) / 2, (a.y + b.y) / 2 - canvas.offsetTop);
+    pinch = d;
+    return;
+  }
+  if (!drag || drag.id !== e.pointerId) return;
+  const dx = e.clientX - drag.x,
+    dy = e.clientY - drag.y;
+  if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+  drag.moved = true;
+  drag.x = e.clientX;
+  drag.y = e.clientY;
+  if (drag.k) {
+    const p = loc(drag.k);
+    p.x += dx / view.z;
+    p.y += dy / view.z;
+    draw();
+  } else {
+    view.x += dx;
+    view.y += dy;
+    camera();
+  }
+};
+canvas.onpointercancel = canvas.onpointerup = (e) => {
+  pointers.delete(e.pointerId);
+  muteClick = !!pinch || !!drag?.moved;
+  pinch = null;
+  drag = null;
+  remember();
+  setTimeout(() => {
+    muteClick = false;
+  }, 0);
+};
+canvas.onkeydown = (e) => {
+  const b = e.target.closest(".node");
+  if (
+    !b ||
+    !["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown"].includes(e.key)
+  )
+    return;
+  e.preventDefault();
+  const k = b.dataset.key,
+    p = loc(k),
+    axis =
+      e.key === "ArrowRight"
+        ? [1, 0]
+        : e.key === "ArrowLeft"
+          ? [-1, 0]
+          : e.key === "ArrowDown"
+            ? [0, 1]
+            : [0, -1];
+  const options = graph.edges
+    .filter((t) => t.from === k || t.to === k)
+    .map((t) => (t.from === k ? t.to : t.from))
+    .filter((other) => shown.has(other))
+    .map((other) => {
+      const q = loc(other);
+      return { other, score: (q.x - p.x) * axis[0] + (q.y - p.y) * axis[1] };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => a.score - b.score);
+  if (options.length) {
+    const target = options[0].other;
+    focusNode(target);
+    [...$("nodes").children]
+      .find((x) => x.dataset.key === target)
+      ?.focus({ preventScroll: true });
+  }
+};
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (composing && shown.size) {
+      composing = false;
+      draw();
+    } else if (!panel.hidden) closePanel();
+  }
+});
+async function refresh() {
+  if (busy) return busy;
+  busy = (async () => {
+    try {
+      const next = await request("graph"),
+        first = next.project !== project;
+      graph = next;
+      if (first) {
+        if (project) {
+          history.replaceState(null, "", location.pathname);
+          selected = "";
+          current = null;
+          detailToken++;
+          composing = false;
+          base = null;
+          panel.hidden = true;
+          notice("");
+        }
+        project = next.project;
+        document.querySelector(".project-label").textContent =
+          next.project_name ?? "Project canvas";
+        const saved = read(localStorage, "layout", {});
+        positions = saved.positions ?? {};
+        view = saved.view ?? {
+          x: Math.max(28, canvas.clientWidth * 0.25 - 104),
+          y: canvas.clientHeight * 0.46 - 42,
+          z: 1,
+        };
+        $("brief").value = read(sessionStorage, "brief:", "");
+      }
+      draw();
+      remember();
+      if (first && location.hash) {
+        const k = decodeURIComponent(location.hash.slice(1));
+        if (index.has(k)) await openNode(k, true);
+      } else if (selected) await refreshDetail();
+      if (first) retryBar();
+    } catch (e) {
+      notice(e.message);
+    } finally {
+      busy = false;
+    }
+  })();
+  return busy;
+}
+await refresh();
+setInterval(() => {
+  if (!document.hidden && !drag) refresh();
+}, 3500);
+window.addEventListener("focus", refresh);

@@ -31,6 +31,9 @@ sub query {
             print STDERR "$db: database is busy\n";
             exit 75;
         }
+        if ($ENV{SERVITOR_API_ERRORS} && $error =~ /CHECK constraint failed: (?:instance_start_conflict|transition_replay_conflict|transition_state_or_reference_conflict)\b/) {
+            print STDERR $error; exit 49;
+        }
         die $error;
     }
     return length($out) ? decode_json($out) : [];

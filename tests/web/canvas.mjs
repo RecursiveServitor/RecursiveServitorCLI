@@ -1,0 +1,218 @@
+// Optional browser acceptance test. Set PLAYWRIGHT_MODULE to an installed Playwright module.
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+const { chromium } = await import(
+  process.env.PLAYWRIGHT_MODULE ?? "playwright"
+);
+const cli = fileURLToPath(new URL("../../bin/servitor", import.meta.url));
+const dir = mkdtempSync(join(tmpdir(), "telos-canvas-")),
+  env = { ...process.env, XDG_STATE_HOME: join(dir, "state") };
+function call(...args) {
+  const text = execFileSync(cli, args, {
+    cwd: dir,
+    env,
+    encoding: "utf8",
+  }).trim();
+  return text ? JSON.parse(text.split("\n")[0]) : null;
+}
+function transition(id, seq, name, refs) {
+  const path = join(dir, "refs");
+  writeFileSync(path, JSON.stringify(refs));
+  call(
+    "workflow",
+    "transition",
+    "apply",
+    "--id",
+    id,
+    "--expected",
+    String(seq),
+    "--name",
+    name,
+    "--operation-id",
+    name + "-" + seq,
+    "--refs-file",
+    path,
+  );
+}
+let browser, server;
+try {
+  server = spawn(cli, ["web", "--port", "0"], {
+    cwd: dir,
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const lines = createInterface({ input: server.stdout });
+  const [url] = await once(lines, "line");
+  lines.close();
+  const options = process.env.PLAYWRIGHT_CONFIG
+    ? JSON.parse(readFileSync(process.env.PLAYWRIGHT_CONFIG)).browser
+        .launchOptions
+    : {};
+  browser = await chromium.launch(options);
+  const ctx = await browser.newContext(),
+    page = await ctx.newPage(),
+    errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.setDefaultTimeout(12000);
+  await page.goto(url);
+  await page.getByLabel("What do you want to build?").fill("Loan renewals");
+  await page.getByRole("button", { name: "Start interview" }).click();
+  await page.waitForFunction(() => location.hash.startsWith("#interview"));
+  const id = decodeURIComponent(new URL(page.url()).hash.slice(1)).slice(10);
+  transition(id, 0, "ask", { questions: "How many days?" });
+  await page.getByLabel("Answer", { exact: true }).fill("Seven days.");
+  await page.route(
+    "**/answer",
+    async (route) => {
+      await route.fetch();
+      await route.abort("failed");
+    },
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Submit answer" }).click();
+  await page
+    .getByText("Submission awaiting acknowledgement.", { exact: false })
+    .waitFor();
+  await page.reload();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  const first = "# Renewal\nRetain logging.\nExtend by seven days.";
+  transition(id, 2, "propose", { draft: first });
+  await page.getByRole("button", { name: "Approve this draft" }).waitFor();
+  const second = await ctx.newPage();
+  await second.goto(page.url());
+  await second.getByRole("button", { name: "Approve this draft" }).waitFor();
+  await second.getByLabel("Requested changes").fill("My unsent feedback");
+  await page
+    .getByLabel("Requested changes")
+    .fill("Count from the original due date.");
+  await page
+    .getByRole("button", { name: "Request changes", exact: true })
+    .click();
+  await second.getByRole("button", { name: "Approve this draft" }).click();
+  await second.getByText(/conflicts with the recorded visit/).waitFor();
+  transition(id, 4, "propose", {
+    draft: first + "\nCount from original due date.",
+  });
+  await page
+    .getByText("+ Count from original due date.", { exact: true })
+    .waitFor();
+  await page.getByRole("button", { name: "Approve this draft" }).click();
+  await page.waitForFunction(() =>
+    document.querySelector("#detail").textContent.includes("publishing"),
+  );
+  for (
+    let i = 0;
+    i < 30 &&
+    call("telos", "interview", "show", "--id", id).state !== "published";
+    i++
+  )
+    call("step");
+  await page
+    .getByRole("button", { name: "Open published specification" })
+    .click();
+  await page.getByRole("button", { name: "Revise specification" }).click();
+  await page.locator("#brief").fill("Clarify holiday extensions.");
+  await page.getByRole("button", { name: "Start interview" }).click();
+  await page.waitForFunction(
+    (old) =>
+      location.hash.startsWith("#interview") &&
+      !decodeURIComponent(location.hash).endsWith(old),
+    id,
+  );
+  const edit = decodeURIComponent(new URL(page.url()).hash.slice(1)).slice(10);
+  const base = call("telos", "interview", "show", "--id", edit).base;
+  assert.equal(base.body, first + "\nCount from original due date.");
+  transition(edit, 0, "propose", {
+    draft: base.body + "\nNever extend over holidays.",
+  });
+  await page
+    .getByText("+ Never extend over holidays.", { exact: true })
+    .waitFor();
+  await page.setViewportSize({ width: 375, height: 740 });
+  await page.getByRole("button", { name: "Approve this draft" }).focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() =>
+    document.querySelector("#detail").textContent.includes("publishing"),
+  );
+  for (
+    let i = 0;
+    i < 30 &&
+    call("telos", "interview", "show", "--id", edit).state !== "published";
+    i++
+  )
+    call("step");
+  await page
+    .getByRole("button", { name: "Open published specification" })
+    .click();
+  const tip = call("telos", "spec", "show", "--id", base.spec_id);
+  assert.equal(tip.revision, 2);
+  assert.equal(tip.body, base.body + "\nNever extend over holidays.");
+  writeFileSync(join(dir, "task"), "Update lending rules");
+  writeFileSync(join(dir, "criteria"), "Holiday extension is rejected.");
+  const work = call(
+    "telos",
+    "work",
+    "create",
+    "--spec-id",
+    base.spec_id,
+    "--spec-revision",
+    "2",
+    "--instructions-file",
+    "task",
+    "--criteria-file",
+    "criteria",
+  );
+  call("telos", "execution", "create", "--id", "activity-1", "--ref", work.ref);
+  call(
+    "telos",
+    "evidence",
+    "add",
+    "--id",
+    "test-report",
+    "--execution-id",
+    "activity-1",
+    "--kind",
+    "review",
+    "--ref",
+    "artifact:review",
+  );
+  await page.getByRole("button", { name: "Close detail" }).click();
+  await page.locator(".node[data-kind=evidence]").waitFor();
+  await page.getByRole("button", { name: "Fit", exact: true }).click();
+  await page.locator(".node[data-kind=evidence]").click();
+  await page.getByText("artifact:review", { exact: true }).first().waitFor();
+  await page.getByRole("button", { name: "Close detail" }).click();
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.getByRole("button", { name: "Fit", exact: true }).click();
+  const task = page.locator(".node[data-kind=work]").first();
+  const left = () => task.evaluate((el) => el.style.left);
+  const original = await left();
+  const box = await task.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2 + 24, { steps: 4 });
+  await page.mouse.up();
+  const moved = await left();
+  assert.notEqual(moved, original);
+  await page.reload();
+  await task.waitFor();
+  assert.equal(await left(), moved);
+  assert.deepEqual(errors, []);
+  console.log(
+    "PASS: new brief, replay, stale tab, proposal and base diffs, mobile approval, pinned publication and derived work evidence",
+  );
+} finally {
+  await browser?.close();
+  if (server && server.exitCode === null) {
+    const exit = once(server, "exit");
+    server.kill();
+    await exit;
+  }
+  rmSync(dir, { recursive: true, force: true });
+}

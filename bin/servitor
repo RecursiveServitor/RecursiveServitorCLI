@@ -8,6 +8,7 @@ case ${1:-} in
     cat <<'HELP'
 Usage: servitor COMMAND [arguments...]
 
+  web                    Open the Telos project canvas server
   run                    Run the project controller
   step | status          Advance or inspect the controller
   pause | resume         Pause or resume dispatch
@@ -24,6 +25,7 @@ Usage: servitor COMMAND [arguments...]
 Run servitor COMMAND --help for details.
 HELP
     ;;
+  web) shift; exec node "$root/web/server.mjs" "$@" ;;
   run)
     case ${2:-} in
       show|sessions) shift; exec "$root/run" "$@" ;;

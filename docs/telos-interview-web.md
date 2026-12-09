@@ -1,6 +1,6 @@
 # Telos project canvas
 
-Proposed first release. The project opens on a freely navigable graph of intent, spec revisions, derived work and execution evidence. The interview takes place on that same canvas. The [interview CLI](telos-interview.md) owns the meaning of every operation.
+The project opens on a freely navigable graph of intent, spec revisions, derived work and execution evidence. The interview takes place on that same canvas. The [interview CLI](telos-interview.md) owns the meaning of every operation.
 
 ## Running it
 
@@ -23,7 +23,7 @@ The project controller runs independently with `servitor run`. The web server ca
 
 ## Graph data
 
-Add a project-scoped read command, proposed as `servitor telos graph`, and expose its snapshot through `GET /api/graph`. Project from the existing component records. Give each node a stable typed identity and a detail reference. Each edge has a source, target and explicit relationship, such as a Work revision derived from a spec revision, a run associated with that Work, or evidence cited by its acceptance. Preserve the same node when several paths reach it. Only draw relationships supported by stored references. Include records created through the CLI or another workflow, even when they have no interview. Keep full documents and logs in detail reads.
+`servitor telos graph` returns the project snapshot served at `GET /api/graph`. Use `servitor telos graph --node KEY` or `GET /api/nodes/{key}` for the selected subject. Project from the existing component records. Give each node a stable typed identity and a detail reference. Each edge has a source, target and explicit relationship, such as a Work revision derived from a spec revision, a run associated with that Work, or evidence cited by its acceptance. Preserve the same node when several paths reach it. Only draw relationships supported by stored references. Include records created through the CLI or another workflow, even when they have no interview. Keep full documents and logs in detail reads.
 
 Refresh the visible project graph while the page is active, including when a previously idle project gains work elsewhere. Reconcile updates by identity. If the projection lacks a link needed to show a planning handoff, expose that missing relationship at its owning component before depicting it. Browser layout and selection survive refresh independently of domain state.
 
@@ -34,6 +34,7 @@ Use same-origin JSON requests under `/api`. IDs are opaque and URL-encoded as pa
 | Method and path | Request | CLI operation |
 | --- | --- | --- |
 | GET /api/graph | — | telos graph |
+| GET /api/nodes/{key} | — | telos graph --node KEY |
 | POST /api/interviews | id, brief, and either title or spec_id + expected_revision | telos interview start |
 | GET /api/interviews/{id} | Optional history=1 | telos interview show, optionally --history |
 | POST /api/interviews/{id}/answer | expected, operation_id, answer | telos interview answer |
@@ -48,11 +49,11 @@ The browser keeps unsent text and any unacknowledged submission across reloads i
 
 Poll visible interviews during assessing and publishing, with at most one snapshot request in flight per view. Refresh on navigation, focus, and after a write. Ignore late responses for a previous interview or an older sequence. Fetch history on demand for the transcript or comparison. A second tab’s decision becomes visible on refresh. The web server keeps no durable interview state.
 
-## CLI additions and errors
+## Project identity and errors
 
 Include a stable project identifier in the graph snapshot for scoping saved browser input and layout. The graph supplies interview discovery and summary data. A detail read loads the selected subject.
 
-The CLI currently reports several failures as human-readable stderr. Give the web-facing commands machine-readable failure categories before making them an HTTP contract. Preserve human-readable diagnostics for terminal users. A stable error code maps to 400 for invalid input, 404 for an unknown interview or spec, 409 for conflicting replay, stale sequence, or draft mismatch, and 503 for temporarily busy storage. Unexpected execution failures return 500. Return a JSON error object with code and message. A controller blocker in a valid snapshot still returns 200.
+The browser sends the graph’s project identifier in the X-Servitor-Project header on writes. A project change returns 409. The server requests machine-readable CLI exit codes for missing records (44), conflicts (49), and busy storage (75). HTTP errors carry a code and message. Invalid input returns 400, an unknown record returns 404, a stale decision returns 409, busy storage returns 503, and unexpected CLI failures return 500. A controller blocker in a valid snapshot still returns 200.
 
 ## Serving boundary
 
@@ -67,6 +68,5 @@ This release serves one trusted operator through loopback or an SSH tunnel. The 
 5. Restart the web server mid-interview and stop the controller during assessment. The browser can recover the snapshot, shows the pending stage, and observes progress when the controller restarts.
 6. Exercise a fresh project with no interviews, a new spec without a base, a controller blocker, and two projects served successively on the same origin. Saved input stays associated with the right project.
 7. Complete the question and review flows on a narrow screen and using only the keyboard. Markdown containing raw HTML or scripts displays without executing it.
-
 8. From the empty canvas, submit a brief and follow its interview through publication. In a project with a planning workflow, observe derived tasks branch from the pinned revision and open a task’s execution evidence. In a project without planning, the published revision acquires no invented tasks.
 9. Move a task, focus a draft, and start typing. Let a sibling run finish and a new task appear. The new activity becomes visible without moving the task, stealing focus or disturbing the draft. Reload and recover the same project layout.

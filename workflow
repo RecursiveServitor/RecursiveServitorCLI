@@ -466,6 +466,7 @@ StateDB::init($db, "$FindBin::Bin/lib/workflow.sql",5);
 my $write = $writes{$command};
 my $sql = ($write // $reads{$command})->();
 my $rows = $write ? StateDB::transaction($db, $sql) : StateDB::query($db, $sql, 1);
+exit 44 if $ENV{SERVITOR_API_ERRORS} && !@$rows && $command =~ / show\z/;
 die "No matching Workflow record\n" if !@$rows && $command =~ / show\z/;
 for my $row (@$rows) {
     for my $field (qw(states terminal transitions refs requires tags prerequisites conditions)) {

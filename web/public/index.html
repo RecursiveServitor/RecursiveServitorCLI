@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Telos · Servitor</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>
+      <span class="mark" aria-hidden="true">⌘</span><strong>Telos</strong
+      ><span class="divider"></span
+      ><span class="project-label">Project canvas</span
+      ><button id="new" hidden>＋ New brief</button>
+    </header>
+    <main id="canvas" aria-label="Project graph">
+      <div id="world">
+        <svg id="edges" aria-hidden="true"></svg>
+        <div id="nodes"></div>
+      </div>
+    </main>
+    <form id="composer" hidden>
+      <label for="brief">What do you want to build?</label
+      ><textarea
+        id="brief"
+        rows="3"
+        placeholder="Describe your intent…"
+        required
+      ></textarea>
+      <div class="formbar">
+        <button id="dismiss" type="button" class="quiet" hidden>Cancel</button
+        ><button class="primary" type="submit">
+          Start interview <span>↗</span>
+        </button>
+      </div>
+    </form>
+    <nav id="tools" aria-label="Canvas controls" hidden>
+      <button id="minus" aria-label="Zoom out">−</button
+      ><output id="zoom">100%</output
+      ><button id="plus" aria-label="Zoom in">＋</button><i></i
+      ><button id="fit" title="Fit selected cluster">Fit</button
+      ><button id="activity" aria-pressed="false">Activity</button>
+    </nav>
+    <aside id="panel" hidden aria-label="Selected subject">
+      <div class="panelbar">
+        <span id="kind"></span
+        ><button id="close" aria-label="Close detail">×</button>
+      </div>
+      <div id="detail"></div>
+    </aside>
+    <div id="notice" role="status" hidden></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
