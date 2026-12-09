@@ -3,17 +3,18 @@ package StateDB;
 use strict;
 use warnings;
 use File::Path qw(make_path);
-use File::Temp qw(tempfile);
+use File::Temp ();
 use JSON::PP qw(decode_json);
 use Runs;
 
 # Feed SQL on stdin so document bodies are not constrained by argv size.
+# Keep temporary handles scoped to each query in long-running controllers.
 sub query {
     my ($db, $sql, $readonly) = @_;
-    my ($input) = tempfile(UNLINK => 1);
+    my $input = File::Temp->new(TMPDIR => 1);
     print {$input} "PRAGMA foreign_keys=ON;\n", $sql, "\n" or die "SQLite input: $!\n";
     seek($input, 0, 0) or die "SQLite input: $!\n";
-    my ($errors) = tempfile(UNLINK => 1);
+    my $errors = File::Temp->new(TMPDIR => 1);
     my $pid = open my $pipe, '-|';
     die "Fork SQLite: $!\n" unless defined $pid;
     if (!$pid) {

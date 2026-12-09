@@ -1,15 +1,15 @@
 package ProviderCommand;
 use strict;
 use warnings;
-use File::Temp qw(tempfile);
+use File::Temp ();
 use JSON::PP;
 
 sub invoke {
     my ($config,$op,$request,$kind) = @_;
-    my ($in) = tempfile(UNLINK=>1);
+    my $in = File::Temp->new(TMPDIR => 1);
     print {$in} encode_json($request);
     seek($in,0,0) or die $!;
-    my ($err) = tempfile(UNLINK=>1);
+    my $err = File::Temp->new(TMPDIR => 1);
     my $pid = open my $out, '-|';
     die "fork: $!" unless defined $pid;
     unless ($pid) {
