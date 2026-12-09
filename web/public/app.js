@@ -461,6 +461,9 @@ function setComposer(target, focus = false) {
   updateComposer();
   if (focus) field.focus({ preventScroll: true });
 }
+function reviseSpec(spec) {
+  setComposer({ ...spec, action: "revise" }, true);
+}
 new ResizeObserver(() => {
   document.body.style.setProperty("--composer-height", composer.offsetHeight + "px");
 }).observe(composer);
@@ -768,7 +771,7 @@ async function refreshDetail() {
       detail.append(
         el("p", "Revision " + s.revision, "meta"),
         markdown(s.body),
-        btn("Revise specification", () => setComposer({ ...n, action: "revise" }, true)),
+        btn("Revise specification", () => reviseSpec(n)),
       );
     } else detail.append(subjectDetail(n, s));
     if (s.id && ["draft", "interview"].includes(n.kind)) {
@@ -916,18 +919,27 @@ canvas.onpointerdown = (e) => {
   if (pointers.size === 2) {
     pinch = distance();
     drag = null;
+    composer.removeAttribute("data-spec-drop");
     muteClick = true;
     return;
   }
+  const k = node?.dataset.key;
+  const subject = index.get(k);
   drag = {
     id: e.pointerId,
     x: e.clientX,
     y: e.clientY,
-    k: node?.dataset.key,
+    k,
+    spec: subject?.kind === "spec" ? subject : null,
     moved: false,
   };
+  if (drag.spec) drag.origin = { ...loc(k) };
   (node ?? canvas).setPointerCapture(e.pointerId);
 };
+function overComposer(event) {
+  // Pointer capture keeps event.target on the node throughout the drag.
+  return composer.contains(document.elementFromPoint(event.clientX, event.clientY));
+}
 function distance() {
   const [a, b] = pointers.values();
   return Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
@@ -949,6 +961,7 @@ canvas.onpointermove = (e) => {
   drag.moved = true;
   drag.x = e.clientX;
   drag.y = e.clientY;
+  if (drag.spec) composer.dataset.specDrop = overComposer(e) ? "active" : "ready";
   if (drag.k) {
     const p = loc(drag.k);
     p.x += dx / view.z;
@@ -961,10 +974,18 @@ canvas.onpointermove = (e) => {
   }
 };
 canvas.onpointercancel = canvas.onpointerup = (e) => {
+  const dropped = e.type === "pointerup" && drag?.id === e.pointerId &&
+    drag.moved && drag.spec && overComposer(e) ? drag : null;
   pointers.delete(e.pointerId);
   muteClick = !!pinch || !!drag?.moved;
   pinch = null;
   drag = null;
+  composer.removeAttribute("data-spec-drop");
+  if (dropped) {
+    positions[dropped.k] = dropped.origin;
+    reviseSpec(dropped.spec);
+    draw();
+  }
   remember();
   setTimeout(() => {
     muteClick = false;

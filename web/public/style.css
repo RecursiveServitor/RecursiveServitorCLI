@@ -251,6 +251,13 @@ header button {
   transform: translate(-50%, -100%);
   padding: 14px 18px;
 }
+#composer[data-spec-drop] {
+  outline: 1px dashed var(--green);
+  outline-offset: 3px;
+}
+#composer[data-spec-drop="active"] {
+  outline: 2px solid var(--green);
+}
 .resize-grip {
   position: absolute;
   display: grid;
