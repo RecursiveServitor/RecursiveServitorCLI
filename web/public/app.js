@@ -39,6 +39,14 @@ const kindName = {
 };
 const readable = (s) => String(s ?? "").replaceAll("_", " ");
 const key = (k) => "telos:" + project + ":" + k;
+
+// CLI subprocesses can serialize the same record with different key order.
+function signature(value) {
+  return JSON.stringify(value, (_, item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    return Object.fromEntries(Object.keys(item).sort().map((k) => [k, item[k]]));
+  });
+}
 function read(store, k, fallback) {
   try {
     return JSON.parse(store.getItem(key(k))) ?? fallback;
@@ -521,7 +529,7 @@ async function refreshDetail() {
     const neighborsNow = graph.edges.filter(
       (e) => e.from === n.key || e.to === n.key,
     );
-    const stamp = JSON.stringify([n, neighborsNow]);
+    const stamp = signature([n, neighborsNow]);
     if (
       stamp === selectionStamp &&
       current &&
@@ -536,13 +544,14 @@ async function refreshDetail() {
       (e) => e.from === n.key || e.to === n.key,
     );
     selectionStamp = stamp;
-    const sig = JSON.stringify(s);
+    const sig = signature(s);
+    const linksSig = signature(neighbors);
     if (sig === detailSig) {
       if (
-        detail.lastElementChild?.dataset.links !== JSON.stringify(neighbors)
+        detail.lastElementChild?.dataset.links !== linksSig
       ) {
         const links = connections(n);
-        links.dataset.links = JSON.stringify(neighbors);
+        links.dataset.links = linksSig;
         detail.lastElementChild?.replaceWith(links);
       }
       return;
@@ -576,7 +585,7 @@ async function refreshDetail() {
       }
     }
     const links = connections(n);
-    links.dataset.links = JSON.stringify(neighbors);
+    links.dataset.links = linksSig;
     detail.append(links);
   } catch (e) {
     if (token === detailToken) notice(e.message);

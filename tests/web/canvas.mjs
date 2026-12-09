@@ -80,8 +80,47 @@ try {
   await page.getByRole("button", { name: "Start interview" }).click();
   await page.waitForFunction(() => location.hash.startsWith("#interview"));
   const id = decodeURIComponent(new URL(page.url()).hash.slice(1)).slice(10);
+  const graphUrl = "**/api/graph";
+  const detailUrl = "**/api/nodes/" + encodeURIComponent("interview:" + id);
+  let linkAdded = false;
+  await page.route(graphUrl, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    if (linkAdded)
+      json.edges.push({
+        from: "interview:" + id,
+        to: "brief:" + id,
+        relation: "Related brief",
+      });
+    await route.fulfill({ response, json });
+  });
+  await page.route(detailUrl, async (route) => {
+    const response = await route.fetch();
+    const entries = Object.entries(await response.json()).sort(([a], [b]) =>
+      a.localeCompare(b),
+    );
+    const json = Object.fromEntries(linkAdded ? entries.reverse() : entries);
+    await route.fulfill({ response, json });
+  });
   transition(id, 0, "ask", { questions: "How many days?" });
-  await page.getByLabel("Answer", { exact: true }).fill("Seven days.");
+  const answer = page.getByLabel("Answer", { exact: true });
+  await answer.fill("Seven days.");
+  await answer.evaluate((field) => field.setSelectionRange(2, 5));
+  linkAdded = true;
+  await page
+    .locator("#detail button")
+    .filter({ hasText: "Related brief" })
+    .waitFor({ state: "attached" });
+  assert.deepEqual(
+    await answer.evaluate((field) => [
+      document.activeElement === field,
+      field.selectionStart,
+      field.selectionEnd,
+    ]),
+    [true, 2, 5],
+  );
+  await page.unroute(graphUrl);
+  await page.unroute(detailUrl);
   await page.route(
     "**/answer",
     async (route) => {
@@ -208,11 +247,12 @@ try {
   const task = page.locator(".node[data-kind=work]").first();
   const left = () => task.evaluate((el) => el.style.left);
   const original = await left();
-  const box = await task.boundingBox();
+  const box = await task.locator("strong").boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2 + 24, { steps: 4 });
   await page.mouse.up();
+  assert.equal(await page.evaluate(() => getSelection().toString()), "");
   const moved = await left();
   assert.notEqual(moved, original);
   await page.reload();

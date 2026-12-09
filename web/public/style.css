@@ -88,6 +88,7 @@ header button {
   inset: 60px 0 0;
   overflow: hidden;
   touch-action: none;
+  user-select: none;
   background-color: #151c18;
   background-image: radial-gradient(#5e706047 0.9px, transparent 1px);
   background-size: 22px 22px;
