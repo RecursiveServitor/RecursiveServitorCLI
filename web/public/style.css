@@ -18,6 +18,8 @@
 }
 body {
   margin: 0;
+  --detail-width: min(450px, 45vw);
+  --detail-inset: 0px;
 }
 button,
 textarea,
@@ -232,10 +234,10 @@ header button {
 #composer {
   position: fixed;
   top: calc(50% + 30px);
-  left: 50%;
+  left: calc((100% - var(--detail-inset)) / 2);
   z-index: 4;
   transform: translate(-50%, -50%);
-  width: min(450px, calc(100% - 32px));
+  width: min(450px, calc(100% - var(--detail-inset) - 32px));
   padding: 24px;
   background: #202a23;
   border: 1px solid #536353;
@@ -246,6 +248,25 @@ header button {
   top: calc(100% - 14px);
   transform: translate(-50%, -100%);
   padding: 14px 18px;
+}
+#composer-grip {
+  position: absolute;
+  inset: 0 16px auto;
+  height: 14px;
+  display: grid;
+  place-items: center;
+  cursor: ns-resize;
+  touch-action: none;
+}
+#composer-grip::before {
+  content: "";
+  width: 36px;
+  height: 3px;
+  border-radius: 2px;
+  background: #738e78;
+}
+#composer-grip:is(:hover, :focus-visible)::before {
+  background: var(--green);
 }
 @media (prefers-reduced-motion: no-preference) {
   #composer {
@@ -280,7 +301,7 @@ header button {
 }
 textarea {
   display: block;
-  resize: vertical;
+  resize: none;
   width: 100%;
   margin: 12px 0;
   background: #141c17;
@@ -289,6 +310,7 @@ textarea {
   padding: 10px;
   color: inherit;
   min-height: 78px;
+  max-height: max(78px, 48dvh);
 }
 #brief {
   background: transparent;
@@ -298,7 +320,7 @@ textarea {
 #composer[data-docked] textarea {
   margin: 6px 0;
   min-height: 46px;
-  max-height: 28dvh;
+  max-height: max(46px, 54dvh);
 }
 textarea::placeholder {
   color: #a1afa4;
@@ -358,8 +380,8 @@ aside {
   position: fixed;
   top: 74px;
   right: 14px;
-  bottom: calc(var(--composer-height, 140px) + 24px);
-  width: min(450px, 45vw);
+  bottom: 14px;
+  width: var(--detail-width);
   overflow: auto;
   background: #202822;
   border: 1px solid #435045;
@@ -454,6 +476,16 @@ select {
 .neighbors button {
   margin: 3px;
 }
+@media (width > 700px) {
+  body:has(#panel:not([hidden])) {
+    --detail-inset: calc(var(--detail-width) + 14px);
+  }
+}
+@media (700px < width <= 1400px) {
+  body:has(#panel:not([hidden])) nav {
+    bottom: calc(var(--composer-height, 140px) + 24px);
+  }
+}
 @media (max-width: 950px) {
   nav {
     bottom: calc(var(--composer-height, 140px) + 24px);
@@ -469,6 +501,9 @@ select {
   }
   #composer:not([data-docked]) {
     top: calc(50% + 25px);
+  }
+  #composer[data-docked] textarea {
+    max-height: max(46px, 33dvh);
   }
   aside {
     width: 100%;

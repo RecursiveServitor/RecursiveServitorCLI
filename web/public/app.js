@@ -111,10 +111,10 @@ function remember() {
 function focusNode(k) {
   const p = loc(k);
   view.x =
-    canvas.clientWidth * (panel.hidden || innerWidth < 700 ? 0.5 : 0.31) -
+    canvas.clientWidth * (panel.hidden || innerWidth <= 700 ? 0.5 : 0.31) -
     (p.x + 104) * view.z;
   view.y =
-    canvas.clientHeight * (panel.hidden || innerWidth >= 700 ? 0.46 : 0.18) -
+    canvas.clientHeight * (panel.hidden || innerWidth > 700 ? 0.46 : 0.18) -
     (p.y + 42) * view.z;
   camera();
   remember();
@@ -146,8 +146,8 @@ function fit() {
     h = Math.max(...ys) + 90 - y;
   const cw =
       canvas.clientWidth -
-      (panel.hidden || innerWidth < 700 ? 0 : panel.offsetWidth),
-    overlayTop = !panel.hidden && innerWidth < 700
+      (panel.hidden || innerWidth <= 700 ? 0 : panel.offsetWidth + 14),
+    overlayTop = !panel.hidden && innerWidth <= 700
       ? panel.getBoundingClientRect().top
       : composer.getBoundingClientRect().top,
     ch = overlayTop - canvas.getBoundingClientRect().top;
@@ -454,6 +454,45 @@ function setComposer(target, focus = false) {
 new ResizeObserver(() => {
   document.body.style.setProperty("--composer-height", composer.offsetHeight + "px");
 }).observe(composer);
+const grip = $("composer-grip"),
+  textbox = $("brief");
+let resize = null;
+function textboxLimits() {
+  const { minHeight, maxHeight } = getComputedStyle(textbox);
+  return [parseFloat(minHeight), parseFloat(maxHeight)];
+}
+function setTextboxHeight(height) {
+  const [min, max] = textboxLimits();
+  textbox.style.height = Math.min(max, Math.max(min, height)) + "px";
+}
+new ResizeObserver(() => {
+  const [min, max] = textboxLimits();
+  const height = textbox.getBoundingClientRect().height;
+  grip.setAttribute("aria-valuenow", String(Math.round(max > min
+    ? 100 * Math.min(1, Math.max(0, (height - min) / (max - min)))
+    : 0)));
+}).observe(textbox);
+grip.onpointerdown = (event) => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  event.preventDefault();
+  grip.focus({ preventScroll: true });
+  grip.setPointerCapture(event.pointerId);
+  resize = { y: event.clientY, height: textbox.getBoundingClientRect().height };
+};
+grip.onpointermove = (event) => {
+  if (!resize || !grip.hasPointerCapture(event.pointerId)) return;
+  const factor = composer.hasAttribute("data-docked") ? 1 : 2;
+  setTextboxHeight(resize.height + (resize.y - event.clientY) * factor);
+};
+grip.onlostpointercapture = () => { resize = null; };
+grip.onkeydown = (event) => {
+  const [min, max] = textboxLimits();
+  const height = textbox.getBoundingClientRect().height;
+  const sizes = { ArrowUp: height + 24, ArrowDown: height - 24, Home: min, End: max };
+  if (!Object.hasOwn(sizes, event.key)) return;
+  event.preventDefault();
+  setTextboxHeight(sizes[event.key]);
+};
 function documentView(s, proposal, history) {
   const box = el("div"),
     select = el("select");

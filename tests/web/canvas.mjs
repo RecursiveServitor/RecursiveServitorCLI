@@ -94,6 +94,24 @@ try {
   });
   assert.equal(await page.locator("textarea").count(), 1);
   assert.equal(await composer.locator("textarea").getAttribute("data-original"), "yes");
+  const panel = page.locator("#panel");
+  const panelBounds = await panel.boundingBox();
+  const docked = await composer.boundingBox();
+  assert.ok(Math.abs(viewport.height - panelBounds.y - panelBounds.height - 14) < 2);
+  assert.ok(docked.x + docked.width < panelBounds.x);
+  const grip = page.getByRole("separator", { name: "Resize textbox" });
+  const handle = await grip.boundingBox();
+  const textbox = composer.locator("textarea");
+  const initialHeight = (await textbox.boundingBox()).height;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2 - 56);
+  await page.mouse.up();
+  assert.ok(Math.abs((await textbox.boundingBox()).height - initialHeight - 56) < 2);
+  const resized = await composer.boundingBox();
+  assert.ok(Math.abs(resized.y + resized.height - (docked.y + docked.height)) < 2);
+  await grip.press("Home");
+  assert.ok(Math.abs((await textbox.boundingBox()).height - 46) < 2);
   const brief = await page.locator('[data-kind="brief"]').first().boundingBox();
   assert.ok(Math.abs(brief.x + brief.width / 2 - (centered.x + centered.width / 2)) < 2);
   assert.ok(Math.abs(brief.y + brief.height / 2 - (centered.y + centered.height / 2)) < 2);
@@ -311,6 +329,11 @@ try {
     .getByText("+ Never extend over holidays.", { exact: true })
     .waitFor();
   await page.setViewportSize({ width: 375, height: 740 });
+  await page.waitForFunction(() => {
+    const panel = document.querySelector("#panel").getBoundingClientRect();
+    const composer = document.querySelector("#composer").getBoundingClientRect();
+    return panel.bottom < composer.top && Math.abs(composer.left - 16) < 2;
+  });
   await page.getByRole("button", { name: "Approve this draft" }).focus();
   await page.keyboard.press("Enter");
   await page.waitForFunction(() =>
