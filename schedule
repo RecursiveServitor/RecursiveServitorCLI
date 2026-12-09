@@ -324,6 +324,10 @@ if [[ -v options[--launch-key] ]]; then
 else
   read -r SERVITOR_RUN_ID < /proc/sys/kernel/random/uuid
 fi
+if ! command -v at >/dev/null; then
+  printf '%s\n' 'Cannot schedule: install the at package and start atd.' >&2
+  exit 69
+fi
 printf '\n\n[ServitorCLI]\nGeneration: %s\nCountdown: %s\nInspect this run and its children: %q monitor --run-id %q\n%s\n' \
   "$generation" "$countdown" "$cli" "$SERVITOR_RUN_ID" "$delegation" > "$SERVITOR_RUN_DIR/footer"
 

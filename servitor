@@ -83,13 +83,17 @@ sub capture {
     local $/;
     my $out = <$fh> // '';
     my $ok = close $fh;
-    return ($ok, $out);
+    return ($ok, $out, $?);
 }
 
 sub component {
     my ($component, @args) = @_;
     @args = map { utf8::is_utf8($_) ? encode_utf8($_) : $_ } @args;
-    my ($ok, $out) = capture("$FindBin::Bin/$component", @args);
+    my ($ok, $out, $status) = capture("$FindBin::Bin/$component", @args);
+    if (!$ok && $component eq 'schedule') {
+        die "Cannot schedule: install the at package and start atd.\n" if $status == (69 << 8);
+        die "Scheduler submission failed. See scheduler stderr for details.\n";
+    }
     die "$component @args failed\n" unless $ok;
     return [map { decode_json($_) } split /\n/, $out];
 }
