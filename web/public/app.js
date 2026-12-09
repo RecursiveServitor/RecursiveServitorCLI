@@ -110,9 +110,10 @@ function remember() {
 }
 function focusNode(k) {
   const p = loc(k);
-  view.x =
-    canvas.clientWidth * (panel.hidden || innerWidth <= 700 ? 0.5 : 0.31) -
-    (p.x + 104) * view.z;
+  const width = panel.hidden || innerWidth <= 700
+    ? canvas.clientWidth
+    : panel.getBoundingClientRect().left;
+  view.x = width / 2 - (p.x + 104) * view.z;
   view.y =
     canvas.clientHeight * (panel.hidden || innerWidth > 700 ? 0.46 : 0.18) -
     (p.y + 42) * view.z;
@@ -454,45 +455,82 @@ function setComposer(target, focus = false) {
 new ResizeObserver(() => {
   document.body.style.setProperty("--composer-height", composer.offsetHeight + "px");
 }).observe(composer);
-const grip = $("composer-grip"),
-  textbox = $("brief");
-let resize = null;
-function textboxLimits() {
-  const { minHeight, maxHeight } = getComputedStyle(textbox);
-  return [parseFloat(minHeight), parseFloat(maxHeight)];
+function resizeFromEdge(grip, element, axis, apply, dragFactor = () => 1) {
+  let drag = null;
+
+  function limits(horizontal) {
+    const style = getComputedStyle(element);
+    return horizontal
+      ? [parseFloat(style.minWidth), parseFloat(style.maxWidth)]
+      : [parseFloat(style.minHeight), parseFloat(style.maxHeight)];
+  }
+  function size(horizontal) {
+    const bounds = element.getBoundingClientRect();
+    return horizontal ? bounds.width : bounds.height;
+  }
+  function resize(horizontal, value) {
+    const [min, max] = limits(horizontal);
+    apply(horizontal, Math.min(max, Math.max(min, value)) + "px");
+  }
+  function updateAccessibility() {
+    if (!element.getClientRects().length) return;
+    const horizontal = axis();
+    const [min, max] = limits(horizontal);
+    const fraction = max > min ? (size(horizontal) - min) / (max - min) : 0;
+    grip.setAttribute("aria-orientation", horizontal ? "vertical" : "horizontal");
+    grip.setAttribute("aria-valuenow", String(Math.round(100 * Math.min(1, Math.max(0, fraction)))));
+  }
+  new ResizeObserver(updateAccessibility).observe(element);
+  window.addEventListener("resize", updateAccessibility);
+  grip.onpointerdown = (event) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    grip.focus({ preventScroll: true });
+    grip.setPointerCapture(event.pointerId);
+    const horizontal = axis();
+    drag = {
+      horizontal,
+      start: horizontal ? event.clientX : event.clientY,
+      size: size(horizontal),
+    };
+  };
+  grip.onpointermove = (event) => {
+    if (!drag || !grip.hasPointerCapture(event.pointerId) || drag.horizontal !== axis()) return;
+    const position = drag.horizontal ? event.clientX : event.clientY;
+    resize(drag.horizontal, drag.size + (drag.start - position) * dragFactor());
+  };
+  grip.onlostpointercapture = () => { drag = null; };
+  grip.onkeydown = (event) => {
+    const horizontal = axis();
+    const [min, max] = limits(horizontal);
+    const current = size(horizontal);
+    const sizes = {
+      [horizontal ? "ArrowLeft" : "ArrowUp"]: current + 24,
+      [horizontal ? "ArrowRight" : "ArrowDown"]: current - 24,
+      Home: min,
+      End: max,
+    };
+    if (!Object.hasOwn(sizes, event.key)) return;
+    event.preventDefault();
+    resize(horizontal, sizes[event.key]);
+  };
 }
-function setTextboxHeight(height) {
-  const [min, max] = textboxLimits();
-  textbox.style.height = Math.min(max, Math.max(min, height)) + "px";
-}
-new ResizeObserver(() => {
-  const [min, max] = textboxLimits();
-  const height = textbox.getBoundingClientRect().height;
-  grip.setAttribute("aria-valuenow", String(Math.round(max > min
-    ? 100 * Math.min(1, Math.max(0, (height - min) / (max - min)))
-    : 0)));
-}).observe(textbox);
-grip.onpointerdown = (event) => {
-  if (event.button !== 0 || !event.isPrimary) return;
-  event.preventDefault();
-  grip.focus({ preventScroll: true });
-  grip.setPointerCapture(event.pointerId);
-  resize = { y: event.clientY, height: textbox.getBoundingClientRect().height };
-};
-grip.onpointermove = (event) => {
-  if (!resize || !grip.hasPointerCapture(event.pointerId)) return;
-  const factor = composer.hasAttribute("data-docked") ? 1 : 2;
-  setTextboxHeight(resize.height + (resize.y - event.clientY) * factor);
-};
-grip.onlostpointercapture = () => { resize = null; };
-grip.onkeydown = (event) => {
-  const [min, max] = textboxLimits();
-  const height = textbox.getBoundingClientRect().height;
-  const sizes = { ArrowUp: height + 24, ArrowDown: height - 24, Home: min, End: max };
-  if (!Object.hasOwn(sizes, event.key)) return;
-  event.preventDefault();
-  setTextboxHeight(sizes[event.key]);
-};
+resizeFromEdge(
+  $("composer-grip"),
+  $("brief"),
+  () => false,
+  (_, height) => { $("brief").style.height = height; },
+  () => composer.hasAttribute("data-docked") ? 1 : 2,
+);
+resizeFromEdge(
+  $("panel-grip"),
+  panel,
+  () => innerWidth > 700,
+  (horizontal, size) => {
+    const property = horizontal ? "--requested-detail-width" : "--requested-detail-height";
+    document.body.style.setProperty(property, size);
+  },
+);
 function documentView(s, proposal, history) {
   const box = el("div"),
     select = el("select");

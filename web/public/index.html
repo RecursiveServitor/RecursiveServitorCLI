@@ -19,7 +19,7 @@
       </div>
     </main>
     <form id="composer" hidden>
-      <div id="composer-grip" role="separator" tabindex="0"
+      <div id="composer-grip" class="resize-grip" role="separator" tabindex="0"
         aria-label="Resize textbox" aria-orientation="horizontal"
         aria-controls="brief"></div>
       <label id="composer-label" for="brief">What do you want to build?</label>
@@ -46,11 +46,16 @@
       ><button id="activity" aria-pressed="false">Activity</button>
     </nav>
     <aside id="panel" hidden aria-label="Selected subject">
-      <div class="panelbar">
-        <span id="kind"></span
-        ><button id="close" aria-label="Close detail">×</button>
+      <div id="panel-grip" class="resize-grip" role="separator" tabindex="0"
+        aria-label="Resize details panel" aria-orientation="vertical"
+        aria-controls="panel-scroll"></div>
+      <div id="panel-scroll">
+        <div class="panelbar">
+          <span id="kind"></span
+          ><button id="close" aria-label="Close detail">×</button>
+        </div>
+        <div id="detail"></div>
       </div>
-      <div id="detail"></div>
     </aside>
     <div id="notice" role="status" hidden></div>
     <script type="module" src="/app.js"></script>

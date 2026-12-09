@@ -99,6 +99,19 @@ try {
   const docked = await composer.boundingBox();
   assert.ok(Math.abs(viewport.height - panelBounds.y - panelBounds.height - 14) < 2);
   assert.ok(docked.x + docked.width < panelBounds.x);
+  const panelGrip = page.getByRole("separator", { name: "Resize details panel" });
+  const panelHandle = await panelGrip.boundingBox();
+  await page.mouse.move(panelHandle.x + panelHandle.width / 2, panelHandle.y + panelHandle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(panelHandle.x + panelHandle.width / 2 - 72, panelHandle.y + panelHandle.height / 2);
+  await page.mouse.up();
+  const wider = await panel.boundingBox();
+  assert.ok(Math.abs(wider.width - panelBounds.width - 72) < 2);
+  assert.ok(Math.abs(wider.x + wider.width - (panelBounds.x + panelBounds.width)) < 2);
+  const movedComposer = await composer.boundingBox();
+  assert.ok(movedComposer.x + movedComposer.width < wider.x);
+  await panelGrip.press("ArrowRight");
+  assert.ok(Math.abs((await panel.boundingBox()).width - wider.width + 24) < 2);
   const grip = page.getByRole("separator", { name: "Resize textbox" });
   const handle = await grip.boundingBox();
   const textbox = composer.locator("textarea");
@@ -334,6 +347,16 @@ try {
     const composer = document.querySelector("#composer").getBoundingClientRect();
     return panel.bottom < composer.top && Math.abs(composer.left - 16) < 2;
   });
+  await panelGrip.press("End");
+  const expandedPanel = await panel.boundingBox();
+  const topHandle = await panelGrip.boundingBox();
+  await page.mouse.move(topHandle.x + topHandle.width / 2, topHandle.y + topHandle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(topHandle.x + topHandle.width / 2, topHandle.y + topHandle.height / 2 + 56);
+  await page.mouse.up();
+  const shorterPanel = await panel.boundingBox();
+  assert.ok(Math.abs(shorterPanel.height - expandedPanel.height + 56) < 2);
+  assert.ok(Math.abs(shorterPanel.y + shorterPanel.height - (expandedPanel.y + expandedPanel.height)) < 2);
   await page.getByRole("button", { name: "Approve this draft" }).focus();
   await page.keyboard.press("Enter");
   await page.waitForFunction(() =>

@@ -18,7 +18,9 @@
 }
 body {
   margin: 0;
-  --detail-width: min(450px, 45vw);
+  --detail-min-width: 280px;
+  --detail-max-width: min(680px, calc(100vw - 300px));
+  --detail-width: clamp(var(--detail-min-width), var(--requested-detail-width, min(450px, 45vw)), var(--detail-max-width));
   --detail-inset: 0px;
 }
 button,
@@ -249,24 +251,26 @@ header button {
   transform: translate(-50%, -100%);
   padding: 14px 18px;
 }
-#composer-grip {
+.resize-grip {
   position: absolute;
-  inset: 0 16px auto;
-  height: 14px;
   display: grid;
   place-items: center;
-  cursor: ns-resize;
   touch-action: none;
 }
-#composer-grip::before {
+.resize-grip::before {
   content: "";
   width: 36px;
   height: 3px;
   border-radius: 2px;
   background: #738e78;
 }
-#composer-grip:is(:hover, :focus-visible)::before {
+.resize-grip:is(:hover, :focus-visible)::before {
   background: var(--green);
+}
+#composer-grip {
+  inset: 0 16px auto;
+  height: 14px;
+  cursor: ns-resize;
 }
 @media (prefers-reduced-motion: no-preference) {
   #composer {
@@ -378,15 +382,34 @@ nav [aria-pressed="true"] {
 }
 aside {
   position: fixed;
+  display: flex;
+  flex-direction: column;
   top: 74px;
   right: 14px;
   bottom: 14px;
   width: var(--detail-width);
-  overflow: auto;
+  min-width: var(--detail-min-width);
+  max-width: var(--detail-max-width);
   background: #202822;
   border: 1px solid #435045;
   border-radius: 14px;
   box-shadow: 0 12px 36px #0004;
+}
+#panel-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  border-radius: inherit;
+}
+#panel-grip {
+  inset: 12px auto 12px -8px;
+  width: 14px;
+  z-index: 2;
+  cursor: ew-resize;
+}
+#panel-grip::before {
+  width: 3px;
+  height: 36px;
 }
 .panelbar {
   position: sticky;
@@ -481,7 +504,7 @@ select {
     --detail-inset: calc(var(--detail-width) + 14px);
   }
 }
-@media (700px < width <= 1400px) {
+@media (700px < width <= 1650px) {
   body:has(#panel:not([hidden])) nav {
     bottom: calc(var(--composer-height, 140px) + 24px);
   }
@@ -506,12 +529,27 @@ select {
     max-height: max(46px, 33dvh);
   }
   aside {
+    --detail-max-height: max(0px, min(70dvh, calc(100dvh - var(--composer-height, 140px) - 78px)));
     width: 100%;
-    max-height: min(70dvh, calc(100dvh - var(--composer-height, 140px) - 78px));
+    min-width: 0;
+    max-width: none;
+    height: var(--requested-detail-height, auto);
+    min-height: min(140px, var(--detail-max-height));
+    max-height: var(--detail-max-height);
     top: auto;
     bottom: calc(var(--composer-height, 140px) + 20px);
     right: 0;
     border-radius: 15px 15px 0 0;
+  }
+  #panel-grip {
+    inset: -8px 12px auto;
+    width: auto;
+    height: 14px;
+    cursor: ns-resize;
+  }
+  #panel-grip::before {
+    width: 36px;
+    height: 3px;
   }
   nav {
     left: 10px;
