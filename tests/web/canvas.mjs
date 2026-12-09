@@ -285,8 +285,15 @@ try {
   await failedNode.waitFor({ state: "hidden" });
   await page.reload();
   await page.getByRole("button", { name: "Activity" }).click();
-  await page.getByRole("button", { name: "Fit", exact: true }).click();
-  await failedNode.click();
+  const graph = call("telos", "graph");
+  for (const node of graph.nodes.filter((n) => n.archived)) {
+    assert.equal(await page.locator(".node").evaluateAll(
+      (nodes, key) => nodes.some((n) => n.dataset.key === key),
+      node.key,
+    ), false);
+  }
+  await page.goto(url + "#interview:" + failed);
+  await page.reload();
   await page.getByText("archived · visit 0", { exact: true }).waitFor();
   const archived = call("telos", "interview", "show", "--id", failed, "--history");
   assert.equal(archived.archived, true);

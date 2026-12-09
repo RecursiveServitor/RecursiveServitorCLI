@@ -213,7 +213,7 @@ function draw() {
   index = new Map(graph.nodes.map((n) => [n.key, n]));
   shown = new Set(
     graph.nodes
-      .filter((n) => expanded || !n.archived)
+      .filter((n) => !n.archived)
       .filter(
         (n) =>
           expanded ||
@@ -265,7 +265,7 @@ function draw() {
   for (const b of existing.values()) b.remove();
   drawEdges();
   camera();
-  $("tools").hidden = !graph.nodes.length;
+  $("tools").hidden = !graph.nodes.some((n) => !n.archived);
   $("new").hidden = !shown.size;
   composer.hidden = !!shown.size && !composing;
   $("dismiss").hidden = !shown.size;
@@ -612,7 +612,7 @@ async function submit(item) {
     if (item.archive) {
       save(sessionStorage, "pending", null);
       closePanel();
-      notice("Interview archived. Open Activity to inspect it.");
+      notice("Interview archived.");
       await refresh();
       return;
     }

@@ -44,7 +44,7 @@ Use same-origin JSON requests under `/api`. IDs are opaque and URL-encoded as pa
 | GET /api/specs | — | telos spec list, projected to id, title and current_revision |
 | GET /api/specs/{id}/revisions/{revision} | — | telos spec show --id ID --revision REV |
 
-An assessment whose executor failed can be archived from its detail panel. The controller retires the failed action while retaining its result and the interview history. Archived interviews are visible through Activity. From the CLI, use `servitor telos interview archive --id ID --expected SEQ`.
+An assessment whose executor failed can be archived from its detail panel. The controller retires the failed action while retaining its result and the interview history. Archived interviews stay off the canvas, including in Activity. Inspect them through a saved detail URL or `servitor telos interview show --id ID --history`. To archive from the CLI, use `servitor telos interview archive --id ID --expected SEQ`.
 
 The browser generates an interview ID before submitting start. A retry sends the same ID and body. For decisions, it generates one operation ID per submission and freezes the whole payload, including the displayed sequence and draft digest. A successful write returns HTTP 200 and the original CLI receipt, including on replay. The browser then fetches the latest snapshot. Use the snapshot’s actions to render the available controls.
 
