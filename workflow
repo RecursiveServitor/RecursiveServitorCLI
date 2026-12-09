@@ -32,6 +32,7 @@ Usage: recursive-servitor workflow COMMAND [options]
   handoff show --key KEY
   handoff attach --key KEY --queue-id ID
 
+instance start and transition apply also accept --refs-file PATH containing a JSON object of string refs.
 Definition files are JSON (use - for stdin). The first revision uses --expected 0.
 Output is one JSON object per line. A busy database exits with status 75.
 HELP
@@ -40,14 +41,14 @@ my %options = (
     'definition publish' => [qw(id=s expected=s file=s)],
     'definition list' => [],
     'definition show' => [qw(id=s revision=s)],
-    'instance start' => [qw(id=s definition=s revision=s ref=s@)],
+    'instance start' => [qw(id=s definition=s revision=s ref=s@ refs-file=s)],
     'instance list' => [qw(active)],
     'instance show' => [qw(id=s)],
     'transition list' => [qw(id=s)],
     'transition history' => [qw(id=s)],
     'transition reserve' => [qw(id=s expected=s operation-id=s name=s)],
     'transition release' => [qw(id=s expected=s operation-id=s)],
-    'transition apply' => [qw(id=s expected=s operation-id=s name=s ref=s@)],
+    'transition apply' => [qw(id=s expected=s operation-id=s name=s ref=s@ refs-file=s)],
     'child start' => [qw(id=s expected=s child=s definition=s revision=s until=s require=s@ ref=s@)],
     'child join' => [qw(id=s expected=s child=s@ operation-id=s name=s ref=s@)],
     'child list' => [qw(id=s expected=s)],
@@ -178,8 +179,17 @@ sub request_refs {
     $table //= 'request_refs';
     my $sql = "CREATE TEMP TABLE $table(name TEXT PRIMARY KEY, ref TEXT NOT NULL);";
     my %seen;
-    for my $pair (@{$opt{$option} // []}) {
-        my ($key, $ref) = split /=/, utf8($pair), 2;
+    my @pairs = map { [split /=/, utf8($_), 2] } @{$opt{$option} // []};
+    if (defined $opt{'refs-file'} && $option eq 'ref') {
+        open my $fh, '<:raw', required('refs-file') or die "Open refs: $!";
+        local $/;
+        my $refs = decode_json(<$fh>);
+        die "Expected a refs object\n" unless ref($refs) eq 'HASH';
+        push @pairs, map { [$_,$refs->{$_}] } keys %$refs;
+    }
+    for my $pair (@pairs) {
+        my ($key, $ref) = @$pair;
+        die "Invalid reference value\n" if ref($ref) || (defined($ref) && index($ref,"\0") >= 0);
         name($key);
         die "Missing value for reference $key\n" unless defined $ref && length $ref;
         die "Duplicate reference $key\n" if $seen{$key}++;

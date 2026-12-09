@@ -94,4 +94,12 @@ CREATE TABLE IF NOT EXISTS acceptance_authorities (
     work_id TEXT PRIMARY KEY NOT NULL REFERENCES acceptances(work_id),
     authority TEXT NOT NULL
 );
-PRAGMA user_version=2;
+CREATE TABLE IF NOT EXISTS spec_publications (
+    project TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    spec_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    PRIMARY KEY (project, operation_id),
+    FOREIGN KEY (spec_id, revision) REFERENCES spec_revisions(spec_id, revision)
+);
+PRAGMA user_version=3;

@@ -1,0 +1,110 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use TelosInterview;
+use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
+use Encode qw(decode FB_CROAK);
+use JSON::PP;
+
+my $help = <<'HELP';
+Usage: recursive-servitor telos interview COMMAND [options]
+  start --brief-file PATH (--title TITLE | --spec-id SPEC --expected REV) [--id ID] [--provider NAME]
+  show --id ID [--history]
+  answer --id ID --expected SEQ --operation-id OP --answer-file PATH
+  request-changes --id ID --expected SEQ --operation-id OP --changes-file PATH
+  approve --id ID --expected SEQ --operation-id OP --draft-revision SHA
+Files contain UTF-8 Markdown. Use - for stdin. Successful commands emit JSON.
+Run the project controller with "recursive-servitor servitor run" to process automatic stages.
+HELP
+my $cmd = shift // '';
+if ($cmd eq '--help' || $cmd eq '-h' || grep { $_ eq '--help' } @ARGV) { print $help; exit }
+my %options = (
+    start=>[qw(brief-file=s title=s spec-id=s expected=s id=s provider=s)],
+    show=>[qw(id=s history)],
+    answer=>[qw(id=s expected=s operation-id=s answer-file=s)],
+    'request-changes'=>[qw(id=s expected=s operation-id=s changes-file=s)],
+    approve=>[qw(id=s expected=s operation-id=s draft-revision=s)],
+);
+my %o;
+die $help unless $options{$cmd} && GetOptionsFromArray(\@ARGV,\%o,@{$options{$cmd}}) && !@ARGV;
+sub need { my ($k)=@_; die "Missing --$k\n" unless defined $o{$k} && length $o{$k}; return $o{$k} }
+sub markdown {
+    my $path = need($_[0]);
+    my $fh = \*STDIN;
+    open $fh, '<:raw',$path or die "$path: $!" unless $path eq '-';
+    my $bytes = do { local $/; <$fh> // '' };
+    my $text = decode('UTF-8',$bytes,FB_CROAK);
+    die "Expected nonempty Markdown without NUL\n" unless $text =~ /\S/ && index($text,"\0") < 0;
+    return $text;
+}
+sub start {
+    my $refs = {brief=>markdown('brief-file'),interpreter_provider=>$o{provider} // 'codex'};
+    die "Unknown interpreter provider\n" unless $refs->{interpreter_provider} =~ /\A[a-z0-9]+(?:[-_][a-z0-9]+)*\z/
+        && -x "$TelosInterview::root/providers/$refs->{interpreter_provider}";
+    if (defined $o{'spec-id'}) {
+        die "--title applies to new specs\n" if defined $o{title};
+        my ($spec) = TelosInterview::rows('telos','spec','show','--id',need('spec-id'),'--revision',need('expected'));
+        @{$refs}{qw(spec_id base_revision title base_body)} = @{$spec}{qw(id revision title body)};
+        delete $refs->{base_body} unless length $refs->{base_body};
+    } else {
+        die "--expected requires --spec-id\n" if defined $o{expected};
+        my $title = need('title');
+        $refs->{title} = decode('UTF-8',$title,FB_CROAK);
+    }
+    unless (defined $o{id}) {
+        open my $fh,'<','/proc/sys/kernel/random/uuid' or die $!;
+        chomp($o{id}=<$fh>);
+    }
+    TelosInterview::install();
+    my $file = TelosInterview::refs_file($refs);
+    my ($receipt) = TelosInterview::rows('workflow','instance','start','--id',need('id'),'--definition',$TelosInterview::definition,
+        '--revision',$TelosInterview::revision,'--refs-file',$file->filename);
+    delete $receipt->{refs};
+    return $receipt;
+}
+sub visit {
+    my $id = need('id');
+    my ($i,$history) = TelosInterview::snapshot($id);
+    my $last = $history->[-1];
+    if ($cmd eq 'show') {
+        my $refs = delete $i->{refs};
+        $i->{brief} = $refs->{brief};
+        $i->{title} = $refs->{title};
+        $i->{base} = {spec_id=>$refs->{spec_id},revision=>0+$refs->{base_revision},body=>$refs->{base_body}//''} if defined $refs->{spec_id};
+        $i->{actions} = [];
+        if ($i->{state} eq 'awaiting_answer') {
+            $i->{questions} = $last->{refs}{questions};
+            $i->{actions} = ['answer'];
+        } elsif ($i->{state} eq 'awaiting_review') {
+            $i->{draft} = $last->{refs}{draft};
+            $i->{draft_revision} = TelosInterview::draft_revision($i->{draft});
+            $i->{actions} = ['request-changes','approve'];
+        } elsif ($i->{state} eq 'published') {
+            $i->{spec_ref} = $last->{refs}{release};
+        } elsif ($i->{state} eq 'publishing' || $i->{state} eq 'assessing') {
+            my ($action) = grep { $_->{sequence} == $i->{sequence} } TelosInterview::rows('servitor','action','list','--instance',$id);
+            $i->{blocker} = $action->{blocker} if $action && defined $action->{blocker};
+        }
+        $i->{history} = $history if $o{history};
+        return $i;
+    }
+    my $seq = need('expected');
+    die "Invalid --expected\n" unless $seq =~ /\A[0-9]{1,18}\z/;
+    my $refs;
+    if ($cmd eq 'approve') {
+        my ($draft) = grep { $_->{sequence} == $seq && $_->{name} eq 'propose' } @$history;
+        my $candidate = need('draft-revision');
+        die "Draft revision does not match the proposal\n" unless $draft && $candidate eq TelosInterview::draft_revision($draft->{refs}{draft});
+        $refs = {candidate=>$candidate};
+    } else {
+        my $key = $cmd eq 'answer' ? 'answer' : 'changes';
+        $refs = {$key=>markdown("$key-file")};
+    }
+    my $file = TelosInterview::refs_file($refs);
+    my ($receipt) = TelosInterview::rows('workflow','transition','apply','--id',$id,'--expected',$seq,'--operation-id',need('operation-id'),
+        '--name',$cmd,'--refs-file',$file->filename);
+    return $receipt;
+}
+print encode_json($cmd eq 'start' ? start() : visit()),"\n";

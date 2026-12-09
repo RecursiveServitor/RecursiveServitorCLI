@@ -17,6 +17,7 @@ use Runs;
 use ServitorRunner;
 use StateDB;
 use TaskWorkspace;
+use TelosInterview ();
 use ProviderCommand;
 
 my $help = <<'HELP';
@@ -141,9 +142,12 @@ sub policy {
     my $id = sql_text($instance->{id});
     my $saved = rows("SELECT policy FROM instance_policy WHERE project=$project AND instance=$id;")->[0];
     return $json->decode($saved->{policy}) if $saved;
-    return unless defined $opt{policy};
-    my $path = abs_path($opt{policy}) // die "Cannot resolve policy path\n";
-    my $config = ServitorRunner::read_record($path);
+    my $config = TelosInterview::policy($instance);
+    unless ($config) {
+        return unless defined $opt{policy};
+        my $path = abs_path($opt{policy}) // die "Cannot resolve policy path\n";
+        $config = ServitorRunner::read_record($path);
+    }
     die "Invalid Servitor policy\n" unless ref($config) eq 'HASH' && ref($config->{states}) eq 'HASH'
         && defined $config->{definition};
     return unless $config->{definition} eq $instance->{definition};
@@ -248,6 +252,11 @@ sub prepare {
     $data->{prerequisites} = $stage->{prerequisites} // [];
     if (!defined($stage->{executor}) && !defined($stage->{publish_ref}) && !defined($stage->{effect})) {
         $data->{scheduled} = 1;
+        $data->{prompt} = $stage->{prompt} if defined $stage->{prompt};
+        if ($stage->{include_history}) {
+            $data->{initial_refs} = $instance->{refs};
+            $data->{history} = $history;
+        }
         my $edges = rscli('workflow','transition','list','--id',$instance->{id});
         $data->{contracts} = {map { $_->{name} => $_->{requires} } @$edges};
         my $submission = $stage->{candidate_transition} // 'submit_candidate';
@@ -490,10 +499,11 @@ sub advance {
             return record($action,'applied','transition_receipt');
         }
         if ($current) {
-            my @refs = map { ('--ref', "$_=$d->{result}{refs}{$_}") } sort keys %{$d->{result}{refs}};
+            make_path($run_dir);
+            ServitorRunner::publish($run_dir,'transition-refs.json',$d->{result}{refs});
             my $applied = eval {
                 rscli('workflow','transition','apply','--id',$action->{instance},'--expected',$action->{sequence},
-                    '--operation-id',$id,'--name',$d->{edge},@refs)->[0]
+                    '--operation-id',$id,'--name',$d->{edge},'--refs-file',"$run_dir/transition-refs.json")->[0]
             };
             die $@ if $@;
             $d->{transition} = $applied;
@@ -631,6 +641,7 @@ sub advance {
             die "Queue claim was lost before launch\n" unless claim_is_current($action);
             make_path($run_dir);
             my $request = {map { $_ => $d->{$_} } qw(instance sequence visit definition revision refs work cwd launch_id queue_id tags prerequisites outcomes contracts task)};
+            $request->{$_} = $d->{$_} for grep { exists $d->{$_} } qw(initial_refs history);
             ServitorRunner::publish($run_dir,'request.json',$request);
             my @contract = $d->{result_contract} ? ('--result-contract',$utf8->encode($d->{result_contract})) : ();
             my @resume = $d->{source_attempt} ? ('--resume-attempt',$d->{source_attempt}) : ();
@@ -642,7 +653,7 @@ sub advance {
                 '--provider',$d->{provider},'--at','now','--guard',"$FindBin::Bin/lib/servitor-launch-guard",@resume,
                 (defined $ENV{RECURSIVE_SERVITOR_CLI_GENERATION} ? () : ('--generation',0)),
                 '--countdown',0,'--file',"$run_dir/request.json",
-                '--prompt','Execute the supplied workflow visit. Return a JSON object with outcome and refs. Use an outcome from outcomes and provide the references required by its transition in contracts.')->[0] };
+                '--prompt',($d->{prompt} ? "$d->{prompt} " : '') . 'Execute the supplied workflow visit. Return a JSON object with outcome and refs. Use an outcome from outcomes and provide the references required by its transition in contracts.')->[0] };
             my $error = $@;
             chdir $before or die "Restore checkout: $!\n";
             die $error if $error;

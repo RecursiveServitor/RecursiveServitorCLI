@@ -279,6 +279,7 @@ progress. See `recursive-servitor workflow --help` for the full interface.
 foreground. The controller composes Workflow, the queue, Telos, and execution through
 scheduled providers or local executables. See the [Servitor guide](docs/servitor.md) for the policy,
 executor protocol, inspection commands, and recovery behavior.
+See the [Telos interview CLI](docs/telos-interview.md) for non-interactive specification interviews.
 
 ### Scheduled dispatch receipts
 

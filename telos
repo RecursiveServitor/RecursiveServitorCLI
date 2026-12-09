@@ -12,7 +12,9 @@ use JSON::PP;
 
 my $help = <<'HELP';
 Usage: recursive-servitor telos COMMAND [options]
-  spec publish [--title TITLE | --id SPEC --expected REV] --body-file PATH
+  interview {start|show|answer|request-changes|approve} [options] (see interview --help)
+  spec receipt --operation-id ID
+  spec publish [--title TITLE | --id SPEC --expected REV] --body-file PATH [--operation-id ID]
   spec list
   spec show --id SPEC [--revision REV]
   work create --spec-id SPEC --spec-revision REV --instructions-file PATH --criteria-file PATH
@@ -35,7 +37,8 @@ Output is one JSON object per line. A busy database exits with status 75.
 HELP
 
 my %options = (
-    'spec publish' => [qw(title=s id=s expected=s body-file=s)],
+    'spec publish' => [qw(title=s id=s expected=s body-file=s operation-id=s)],
+    'spec receipt' => [qw(operation-id=s)],
     'spec list' => [],
     'spec show' => [qw(id=s revision=s)],
     'work create' => [qw(spec-id=s spec-revision=s instructions-file=s criteria-file=s)],
@@ -52,6 +55,10 @@ my %options = (
     'evidence add' => [qw(id=s execution-id=s kind=s ref=s note-file=s)],
     'evidence list' => [qw(work-id=s)],
 );
+if (@ARGV && $ARGV[0] eq 'interview') {
+    shift @ARGV;
+    exec $^X, "$FindBin::Bin/lib/telos-interview", @ARGV or die $!;
+}
 if (@ARGV && ($ARGV[0] eq '-h' || $ARGV[0] eq '--help' || $ARGV[-1] eq '--help')) {
     print $help;
     exit;
@@ -158,6 +165,7 @@ sub publish_spec {
     }
     return $sql . "INSERT INTO spec_revisions
         SELECT id,current_revision,$body,unixepoch() FROM specs WHERE id=$id;"
+        . (defined $opt{'operation-id'} ? "INSERT INTO spec_publications SELECT $project," . qsql(required('operation-id')) . ",id,current_revision FROM specs WHERE id=$id;" : '')
         . spec_row("s.id=$id AND r.revision=s.current_revision");
 }
 
@@ -313,6 +321,7 @@ my %writes = (
     'evidence add' => \&add_evidence,
 );
 my %reads = (
+    'spec receipt' => sub { "SELECT spec_id,revision FROM spec_publications WHERE project=$project AND operation_id=" . qsql(required('operation-id')) . ";" },
     'spec list' => sub { spec_row('r.revision=s.current_revision') },
     'spec show' => \&show_spec, 'work list' => \&list_work, 'work show' => \&show_work,
     'work acceptance' => sub { acceptance_row(qsql(required('id'))) },
@@ -322,7 +331,7 @@ my %reads = (
 );
 my $write = $writes{$command};
 my $sql = ($write // $reads{$command})->();
-StateDB::init($db, "$FindBin::Bin/lib/telos.sql",2);
+StateDB::init($db, "$FindBin::Bin/lib/telos.sql",3);
 my $rows = $write ? StateDB::transaction($db, $sql) : StateDB::query($db, $sql, 1);
 die "No matching Telos record\n" if !@$rows && $command =~ /(?:show|resolve|acceptance)\z/;
 my $json = JSON::PP->new->utf8->canonical;
