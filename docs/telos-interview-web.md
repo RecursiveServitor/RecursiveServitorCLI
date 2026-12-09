@@ -1,6 +1,6 @@
-# Telos interview web interface
+# Telos project canvas
 
-Proposed first release. An operator can start an interview, answer questions, compare proposals, and approve a specific draft from a desktop or phone browser. The [interview CLI](telos-interview.md) owns the meaning of every operation.
+Proposed first release. The project opens on a freely navigable graph of intent, spec revisions, derived work and execution evidence. The interview takes place on that same canvas. The [interview CLI](telos-interview.md) owns the meaning of every operation.
 
 ## Running it
 
@@ -12,10 +12,20 @@ The project controller runs independently with `servitor run`. The web server ca
 
 ## Operator experience
 
-- **Home.** List interviews needing an answer or approval first, then ongoing and published interviews. Within each group, show most recently updated first. Each row has a title, state, and last activity. Provide a stable, bookmarkable URL per interview. Start with a brief and either a new title or an existing spec and its displayed revision.
+- **Empty canvas.** Show one textbox asking “What do you want to build?” and a way to submit it. Submission anchors the brief at that location. Derive a provisional title from its first nonempty line for the existing start command. Starting a revision from a spec node pins the displayed revision.
+- **Growing graph.** Place the interview beside its brief. A pending question opens a reply box there. A proposed spec branches from that interview and opens into a readable document on selection. On publication, retain the interview and connect it to the exact published revision. When a project workflow actually derives work, its tasks appear around their source revision. Independent briefs can form separate clusters.
+- **Activity in place.** Show a queued dispatch or a running interpreter, planner, worker or reviewer on its recorded subject. Selecting it reveals the execution and evidence. Keep proposed, running, reviewed and accepted states distinct. Collapse finished activity into its subject with history available on demand. A spec can remain published indefinitely with no derived tasks.
+- **Spatial interaction.** Pan, zoom, drag a node, follow a connection, or fit the selected cluster. Place new neighbors in nearby open space. Existing nodes and the viewport stay put while someone reads, types or drags. Brief animation may reveal a new branch. Honor reduced motion. Store manual positions and viewport locally per project. Moving a node changes presentation only.
+- **Focus.** Zoomed out, show titles, relationships and which subjects need attention. Selecting a node opens its detail in place or in an anchored reading panel. A bookmark restores that subject in its graph context. Support keyboard traversal of connected nodes, explicit zoom and fit controls, and touch navigation. Returning from a document restores the same location.
 - **Questions.** Display the interpreter’s Markdown questions together, with the brief and pinned spec available alongside them. One Markdown reply covers the round and can challenge a premise. On a narrow screen, keep the questions and reply in reading order and collapse the reference material.
 - **Draft review.** Display the full proposed document and a line diff. For the first proposal against an existing spec, compare with the pinned base. For subsequent proposals, compare with the previous proposal by default and offer the base as an alternative. For the first proposal for a new spec, open the document directly. Identify both sides of each comparison. Distinguish additions and deletions using text markers as well as color. Offer request changes and approve for the displayed proposal.
 - **Waiting and completion.** Keep the last substantive exchange visible during assessment or publication. Show any controller blocker verbatim as text. On publication, link to the exact published spec revision. Make the chronological transcript available throughout. Render Markdown safely, with raw HTML disabled. All decisions must work with a keyboard.
+
+## Graph data
+
+Add a project-scoped read command, proposed as `servitor telos graph`, and expose its snapshot through `GET /api/graph`. Project from the existing component records. Give each node a stable typed identity and a detail reference. Each edge has a source, target and explicit relationship, such as a Work revision derived from a spec revision, a run associated with that Work, or evidence cited by its acceptance. Preserve the same node when several paths reach it. Only draw relationships supported by stored references. Include records created through the CLI or another workflow, even when they have no interview. Keep full documents and logs in detail reads.
+
+Refresh the visible project graph while the page is active, including when a previously idle project gains work elsewhere. Reconcile updates by identity. If the projection lacks a link needed to show a planning handoff, expose that missing relationship at its owning component before depicting it. Browser layout and selection survive refresh independently of domain state.
 
 ## HTTP and CLI contract
 
@@ -23,7 +33,7 @@ Use same-origin JSON requests under `/api`. IDs are opaque and URL-encoded as pa
 
 | Method and path | Request | CLI operation |
 | --- | --- | --- |
-| GET /api/interviews | — | telos interview list |
+| GET /api/graph | — | telos graph |
 | POST /api/interviews | id, brief, and either title or spec_id + expected_revision | telos interview start |
 | GET /api/interviews/{id} | Optional history=1 | telos interview show, optionally --history |
 | POST /api/interviews/{id}/answer | expected, operation_id, answer | telos interview answer |
@@ -40,7 +50,7 @@ Poll visible interviews during assessing and publishing, with at most one snapsh
 
 ## CLI additions and errors
 
-Add project-scoped `telos interview list`, returning one summary per interview with id, title, state, sequence, and updated_at (latest transition time, or start time before the first transition). Read summaries in one query without loading draft bodies or invoking show per interview. Use project scope from the same mechanism as show. Expose a stable project identifier to the frontend for scoping saved browser input.
+Include a stable project identifier in the graph snapshot for scoping saved browser input and layout. The graph supplies interview discovery and summary data. A detail read loads the selected subject.
 
 The CLI currently reports several failures as human-readable stderr. Give the web-facing commands machine-readable failure categories before making them an HTTP contract. Preserve human-readable diagnostics for terminal users. A stable error code maps to 400 for invalid input, 404 for an unknown interview or spec, 409 for conflicting replay, stale sequence, or draft mismatch, and 503 for temporarily busy storage. Unexpected execution failures return 500. Return a JSON error object with code and message. A controller blocker in a valid snapshot still returns 200.
 
@@ -57,3 +67,6 @@ This release serves one trusted operator through loopback or an SSH tunnel. The 
 5. Restart the web server mid-interview and stop the controller during assessment. The browser can recover the snapshot, shows the pending stage, and observes progress when the controller restarts.
 6. Exercise a fresh project with no interviews, a new spec without a base, a controller blocker, and two projects served successively on the same origin. Saved input stays associated with the right project.
 7. Complete the question and review flows on a narrow screen and using only the keyboard. Markdown containing raw HTML or scripts displays without executing it.
+
+8. From the empty canvas, submit a brief and follow its interview through publication. In a project with a planning workflow, observe derived tasks branch from the pinned revision and open a task’s execution evidence. In a project without planning, the published revision acquires no invented tasks.
+9. Move a task, focus a draft, and start typing. Let a sibling run finish and a new task appear. The new activity becomes visible without moving the task, stealing focus or disturbing the draft. Reload and recover the same project layout.
