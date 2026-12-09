@@ -6,7 +6,7 @@ use File::Temp qw(tempdir);
 use Cwd qw(abs_path);
 use JSON::PP;
 use Test::More;
-my $cli=abs_path("$FindBin::Bin/../bin/recursive-servitor");
+my $cli=abs_path("$FindBin::Bin/../bin/servitor");
 my $tmp=tempdir(CLEANUP=>1);
 local $ENV{XDG_STATE_HOME}="$tmp/state";
 local $ENV{FIXTURE}=$tmp;
@@ -16,7 +16,7 @@ chdir $tmp or die $!;
 sub put {open my $f,'>',$_[0] or die $!;print {$f} $_[1];close $f or die $!}
 sub rows {open my $f,'-|',$cli,@_ or die $!;my @out=map {decode_json($_)} <$f>;close $f or die "@_ failed";return @out}
 sub one { my ($one)=rows(@_);return $one }
-sub step {one(qw(servitor step --policy policy))}
+sub step {one(qw(step --policy policy))}
 system(qw(git init -q))==0 or die;
 system(qw(git -c user.name=test -c user.email=test@localhost commit -qm base --allow-empty))==0 or die;
 put('at', <<'AT');
@@ -64,7 +64,7 @@ put('policy',encode_json({definition=>'flow',states=>{
 one(qw(workflow instance start --id instance --definition flow --revision 1 --ref),"work=$work->{ref}");
 my $first;
 for (1..50) {
-    step(); ($first)=rows(qw(servitor action list --instance instance));
+    step(); ($first)=rows(qw(action list --instance instance));
     last if $first && $first->{state} eq 'result_recorded';select undef,undef,undef,.03;
 }
 is($first->{state},'result_recorded','local executor returned after queuing a child');
@@ -78,11 +78,11 @@ for (1..80) {
     select undef,undef,undef,.03;
 }
 is(one(qw(workflow instance show --id instance))->{state},'waiting','successor receives both executor and child edits');
-my @actions=rows(qw(servitor action list --instance instance));
+my @actions=rows(qw(action list --instance instance));
 is($actions[-1]{data}{cwd},$cwd,'sequential visits have the same on-disk workspace');
 my $ev=one(qw(telos evidence list --work-id),$work->{id});
 one(qw(telos work accept --id),$work->{id},qw(--expected 1 --evidence),$ev->{id},qw(--rationale-file md));
 for (1..5) {step()}
 ok(!-e $cwd,'accepting the task removes its workspace while workflow remains active');
-is(one(qw(servitor workspace list))->{state},'removed','cleanup receipt is durable');
+is(one(qw(workspace list))->{state},'removed','cleanup receipt is durable');
 chdir '/';done_testing();

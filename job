@@ -4,7 +4,7 @@ set -eu
 emit_job() {
   local resource=$1
   shift
-  printf '%s\0' RECURSIVE_SERVITOR_CLI_JOB_V2 "$resource" "$#" "$@"
+  printf '%s\0' SERVITOR_JOB_V2 "$resource" "$#" "$@"
 }
 
 case ${1:-} in
@@ -37,8 +37,8 @@ case ${1:-} in
     ;;
   -h|--help)
     cat <<'HELP'
-Usage: recursive-servitor job [--resource CLASS] --command CMD [--arg ARG ...]
-       recursive-servitor job command [arg ...]
+Usage: servitor job [--resource CLASS] --command CMD [--arg ARG ...]
+       servitor job command [arg ...]
 
 Pipe exactly one job into each schedule --continue invocation. Named arguments preserve
 empty values and spaces. Resource classes are admitted by the shared job
@@ -47,13 +47,13 @@ runner, across all projects and worktrees:
   build-test   Serialize builds, tests, smoke suites and acceptance suites.
 
 Example:
-  recursive-servitor job --resource build-test --command dotnet --arg build --arg BabyServitor.slnx |
-    recursive-servitor schedule --provider NAME --continue
+  servitor job --resource build-test --command dotnet --arg build --arg BabyServitor.slnx |
+    servitor schedule --provider NAME --continue
 
 Legacy positional form remains available for unclassified jobs.
 HELP
     exit 0 ;;
 esac
 
-[ -n "${1:-}" ] || { echo 'Usage: recursive-servitor job command [arg ...]' >&2; exit 2; }
+[ -n "${1:-}" ] || { echo 'Usage: servitor job command [arg ...]' >&2; exit 2; }
 emit_job none "$@"

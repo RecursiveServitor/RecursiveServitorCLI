@@ -8,7 +8,7 @@ use File::Temp qw(tempdir);
 use JSON::PP;
 use Test::More;
 
-my $cli = "$FindBin::Bin/../bin/recursive-servitor";
+my $cli = "$FindBin::Bin/../bin/servitor";
 my $tmp = tempdir(CLEANUP=>1);
 chdir $tmp or die $!;
 system(qw(git init -q)) == 0 or die;
@@ -25,8 +25,8 @@ sub rows {
 sub one { my ($row) = rows(@_); return $row }
 system('git','init','-q','--bare',"$tmp/upstream.git") == 0 or die;
 system('git','remote','add','upstream',"$tmp/upstream.git") == 0 or die;
-mkdir '.recursive-servitor' or die $!;
-put('.recursive-servitor/workspace.json',encode_json({provider=>'git',options=>{remote=>'upstream'}}));
+mkdir '.servitor' or die $!;
+put('.servitor/workspace.json',encode_json({provider=>'git',options=>{remote=>'upstream'}}));
 put('at', "#!/bin/sh\nexec /bin/sh\n");
 put('codex', <<'MOCK');
 #!/usr/bin/env perl
@@ -91,10 +91,10 @@ put('policy',encode_json({definition=>'flow',states=>{
 sub start { one(qw(workflow instance start --id),$_[0],qw(--definition flow --revision 1 --ref),"work=$_[1]") }
 start('a-broken','invalid-work-reference');
 start('b-delivery',$work->{ref});
-sub step { one(qw(servitor step --policy policy)) }
+sub step { one(qw(step --policy policy)) }
 is(step()->{state},'preparation_blocked','bad reference has its own durable blocker');
 for (1..5) {step()}
-my ($first) = rows(qw(servitor action list --instance b-delivery));
+my ($first) = rows(qw(action list --instance b-delivery));
 is($first->{state},'linked','independent visit waits for its prerequisite');
 my $item = one(qw(queue first --id),$first->{data}{queue_id});
 is_deeply($item->{tags},['implementation'],'handoff preserves tags');
@@ -104,7 +104,7 @@ for (1..65) {
     step();
     last if one(qw(workflow instance show --id b-delivery))->{state} eq 'done';
 }
-my @actions = sort { $a->{sequence} <=> $b->{sequence} } rows(qw(servitor action list --instance b-delivery));
+my @actions = sort { $a->{sequence} <=> $b->{sequence} } rows(qw(action list --instance b-delivery));
 is_deeply([map { $_->{state} } @actions],[('applied') x 3],'provider results drive the review loop');
 my ($original,$review,$rework) = map { $_->{data} } @actions;
 is($review->{result}{refs}{note},'additional evidence','provider extras survive normalization');
@@ -112,7 +112,7 @@ my $candidate = $original->{result}{refs}{candidate};
 is($candidate,$original->{workspace_revision},'submission takes candidate from the checkpoint receipt');
 ok($candidate ne $rework->{workspace_revision},'later edits produce a distinct checkpoint');
 is(qx(git show $candidate:uncommitted-draft),"original draft\n",'reviewed revision retains the submitted file');
-is(qx(git --git-dir="$tmp/upstream.git" for-each-ref --format='%(objectname)' refs/tags/rscli/candidates),"$candidate\n",
+is(qx(git --git-dir="$tmp/upstream.git" for-each-ref --format='%(objectname)' refs/tags/servitor/candidates),"$candidate\n",
     'project provider configuration syncs the immutable submission');
 my $queue = one(qw(queue first --id),$original->{queue_id});
 open my $evidence,'<',$queue->{result} or die $!;
@@ -126,7 +126,7 @@ start('c-cancel',$work->{ref});
 my $action;
 for (1..12) {
     step();
-    ($action) = rows(qw(servitor action list --instance c-cancel));
+    ($action) = rows(qw(action list --instance c-cancel));
     last if $action && $action->{state} eq 'launch_requested';
 }
 one(qw(workflow transition apply --id c-cancel --expected 0 --operation-id external --name finish));

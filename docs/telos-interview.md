@@ -1,14 +1,14 @@
 # Telos interview CLI
 
-Use `recursive-servitor telos interview` from the project directory. Each invocation reads its inputs, emits one JSON object on success, and exits. Markdown file options accept a path or `-` for stdin. Errors go to stderr with a nonzero exit status.
+Use `servitor telos interview` from the project directory. Each invocation reads its inputs, emits one JSON object on success, and exits. Markdown file options accept a path or `-` for stdin. Errors go to stderr with a nonzero exit status.
 
-Start the project’s ordinary controller with `recursive-servitor servitor run`. A controller serving another project workflow policy in the same project can also service interviews. Start and operator commands record decisions immediately. The controller handles assessment and publication asynchronously. An interface can disconnect and later read the current snapshot.
+Start the project’s ordinary controller with `servitor run`. A controller serving another project workflow policy in the same project can also service interviews. Start and operator commands record decisions immediately. The controller handles assessment and publication asynchronously. An interface can disconnect and later read the current snapshot.
 
 ## Start and inspect
 
 ```sh
-recursive-servitor telos interview start --id lending --title 'Library lending' --brief-file brief.md
-recursive-servitor telos interview show --id lending
+servitor telos interview start --id lending --title 'Library lending' --brief-file brief.md
+servitor telos interview show --id lending
 ```
 
 For an edit, replace `--title` with `--spec-id SPEC --expected REV`. This pins the original spec and its Markdown. Use `--provider NAME` to choose an installed interpreter provider (default `codex`). Supplying an instance ID makes start replayable. Omitting it generates an ID. The start receipt describes the initial visit even on replay.
@@ -28,9 +28,9 @@ The bundled [workflow definition](../workflows/telos-interview-v1.json) is insta
 The numbers in this example assume one question round followed by a proposal. Always send the sequence from the snapshot the operator saw.
 
 ```sh
-recursive-servitor telos interview answer --id lending --expected 1 --operation-id reply-1 --answer-file answers.md
-recursive-servitor telos interview request-changes --id lending --expected 3 --operation-id edit-1 --changes-file feedback.md
-recursive-servitor telos interview approve --id lending --expected 5 --operation-id approve-1 --draft-revision "$draft_revision"
+servitor telos interview answer --id lending --expected 1 --operation-id reply-1 --answer-file answers.md
+servitor telos interview request-changes --id lending --expected 3 --operation-id edit-1 --changes-file feedback.md
+servitor telos interview approve --id lending --expected 5 --operation-id approve-1 --draft-revision "$draft_revision"
 ```
 
 Generate one operation ID per decision and retain it across retries. A successful response is the Workflow transition receipt. The same operation and inputs replay after the interview has advanced. Conflicting reuse or a stale visit fails. An approval carries the SHA-256 digest of the displayed UTF-8 draft. The interface should echo that value unchanged.

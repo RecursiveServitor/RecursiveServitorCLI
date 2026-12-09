@@ -1,13 +1,13 @@
 #!/bin/bash
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-cli=$root/bin/recursive-servitor
+cli=$root/bin/servitor
 tmp=$(mktemp -d)
 trap 'touch "$tmp/release"; rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 export XDG_STATE_HOME="$tmp/state" FIXTURE="$tmp"
-export PATH="$tmp:$PATH" RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK=codex-sol-low
-unset RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN
+export PATH="$tmp:$PATH" SERVITOR_CODEX_FALLBACK=codex-sol-low
+unset SERVITOR_GENERATION SERVITOR_COUNTDOWN
 cat > at <<'SH'
 #!/bin/sh
 exec /bin/sh
@@ -22,9 +22,9 @@ cat > codex <<'SH'
 set -eu
 case " $* " in *" --json "*) ;; *) exit 99 ;; esac
 cat > "$FIXTURE/codex-input"
-if [ "$RECURSIVE_SERVITOR_CLI_WORKER" != "${RECURSIVE_SERVITOR_CLI_WORKER%/codex}" ]; then
+if [ "$SERVITOR_WORKER" != "${SERVITOR_WORKER%/codex}" ]; then
   if [ ! -f "$FIXTURE/run-id" ]; then
-    printf '%s\n' "$RECURSIVE_SERVITOR_CLI_RUN_ID" > "$FIXTURE/run-id"
+    printf '%s\n' "$SERVITOR_RUN_ID" > "$FIXTURE/run-id"
     printf '%s\n' '{"type":"thread.started","thread_id":"first-session"}'
     printf '%s\n' '{"type":"thread.started","thread_id":"first-session"}'
     printf '%s\n' '{"type":"thread.started","thread_id":"conflicting-session"}'
@@ -89,7 +89,7 @@ chmod +x "$tmp/text-fixture"
 printf '#!/bin/sh\nexec "$FIXTURE/text-fixture"\n' > "$tmp/copilot"
 chmod +x "$tmp/copilot"
 "$cli" schedule --provider copilot --prompt example --generation 1 --countdown 0 > "$tmp/text-output" 2> "$tmp/text-log"
-text_run=$(sed -n 's/^recursive-servitor monitor //p' "$tmp/text-log")
+text_run=$(sed -n 's/^servitor monitor //p' "$tmp/text-log")
 "$cli" run sessions "$text_run" | grep -q '"session_handle":null'
 grep -qx 'plain output' "$tmp/text-output"
 echo 'ok 5 - existing text adapter records an attempt with no session handle'

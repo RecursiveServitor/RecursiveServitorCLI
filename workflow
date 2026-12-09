@@ -11,7 +11,7 @@ use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
 use JSON::PP;
 
 my $help = <<'HELP';
-Usage: recursive-servitor workflow COMMAND [options]
+Usage: servitor workflow COMMAND [options]
   definition publish --id ID --expected REV --file PATH
   definition list
   definition show --id ID [--revision REV]

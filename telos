@@ -11,7 +11,7 @@ use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
 use JSON::PP;
 
 my $help = <<'HELP';
-Usage: recursive-servitor telos COMMAND [options]
+Usage: servitor telos COMMAND [options]
   interview {start|show|answer|request-changes|approve} [options] (see interview --help)
   spec receipt --operation-id ID
   spec publish [--title TITLE | --id SPEC --expected REV] --body-file PATH [--operation-id ID]

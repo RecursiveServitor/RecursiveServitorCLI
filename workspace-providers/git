@@ -22,8 +22,8 @@ die "Missing task\n" unless defined($task) && !ref($task) && length($task);
 my $digest = sha256_hex(JSON::PP->new->utf8->encode($task));
 my $dir = "$Runs::dir/workspaces/" . sha256_hex(ProjectScope::key()) . "/$digest";
 my $tree = "$dir/tree";
-my $pin = "refs/rscli/tasks/$digest";
-my $remote_ref = "refs/heads/rscli/tasks/$digest";
+my $pin = "refs/servitor/tasks/$digest";
+my $remote_ref = "refs/heads/servitor/tasks/$digest";
 make_path($dir);
 open my $lock,'>>',"$dir/lock" or die $!;
 flock($lock,LOCK_EX) or die $!;
@@ -143,7 +143,7 @@ sub candidate_ref {
     my ($key) = @_;
     die "Invalid candidate key\n" unless defined($key) && !ref($key) && length($key);
     my $id = sha256_hex(JSON::PP->new->utf8->encode([$task,$key]));
-    return "refs/tags/rscli/candidates/$id";
+    return "refs/tags/servitor/candidates/$id";
 }
 sub retain_candidate {
     my ($ref,$rev) = @_;
@@ -188,7 +188,7 @@ sub checkpoint {
 sub retained {
     my ($commit) = @_;
     my @refs = split /\n/,git('for-each-ref',"--contains=$commit",'--format=%(refname)','refs/heads','refs/tags');
-    return scalar grep { !m{^refs/heads/rscli/tasks/} } @refs;
+    return scalar grep { !m{^refs/heads/servitor/tasks/} } @refs;
 }
 sub check_removal {
     owned();

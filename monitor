@@ -12,7 +12,7 @@ use Encode qw(encode_utf8);
 binmode STDOUT, ':encoding(UTF-8)';
 my ($watch,$all,$help);
 our $prefix;
-my $usage = "Usage: recursive-servitor monitor [--watch] [--all] [--run-id ID]\n";
+my $usage = "Usage: servitor monitor [--watch] [--all] [--run-id ID]\n";
 GetOptions('run-id=s'=>\$prefix,'watch'=>\$watch,'all'=>\$all,'help|h'=>\$help) or die $usage;
 if ($help) {
     print $usage, <<'HELP';

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -eu
 umask 077
-dir=${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli
+dir=${XDG_STATE_HOME:-$HOME/.local/state}/servitor
 quote() {
   local apostrophe="'"
   if (( $# )); then
@@ -10,7 +10,7 @@ quote() {
     printf NULL
   fi
 }
-id=$(quote "$RECURSIVE_SERVITOR_CLI_RUN_ID")
+id=$(quote "$SERVITOR_RUN_ID")
 resource_sql=
 process_identity() {
     identity=''
@@ -84,12 +84,12 @@ case $action in
     parent=$(quote "$1")
     process_identity "$PPID"
     resource_sql="INSERT INTO run_resources(run,submitter,identity) VALUES($id,$PPID,$(quote "$identity"));"
-    if [[ -n ${RECURSIVE_SERVITOR_CLI_JOB_ID:-} ]]; then
-      job=$(quote "$RECURSIVE_SERVITOR_CLI_JOB_ID")
-      job_sql="INSERT INTO jobs(id,run,command,resource) VALUES($job,$id,$(quote "$RECURSIVE_SERVITOR_CLI_JOB"),$(quote "$RECURSIVE_SERVITOR_CLI_JOB_RESOURCE"));
+    if [[ -n ${SERVITOR_JOB_ID:-} ]]; then
+      job=$(quote "$SERVITOR_JOB_ID")
+      job_sql="INSERT INTO jobs(id,run,command,resource) VALUES($job,$id,$(quote "$SERVITOR_JOB"),$(quote "$SERVITOR_JOB_RESOURCE"));
         INSERT INTO events VALUES($id,unixepoch(),'job_id',$job);"
-    elif [[ -n ${RECURSIVE_SERVITOR_CLI_AFTER_JOB:-} ]]; then
-      job=$(quote "$RECURSIVE_SERVITOR_CLI_AFTER_JOB")
+    elif [[ -n ${SERVITOR_AFTER_JOB:-} ]]; then
+      job=$(quote "$SERVITOR_AFTER_JOB")
       job_sql="CREATE TEMP TABLE dependency(ok INTEGER CONSTRAINT unknown_job_id CHECK(ok=1));
         INSERT INTO dependency SELECT EXISTS(SELECT 1 FROM jobs WHERE id=$job);
         INSERT INTO events VALUES($id,unixepoch(),'after_job',$job);"
@@ -102,8 +102,8 @@ case $action in
     if [[ -n ${9:-} ]]; then
       job_sql+="INSERT INTO launch_keys(run_id,digest) VALUES($id,$(quote "$9"));"
     fi
-    if [[ -n ${RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE:-} ]]; then
-      job_sql+="INSERT INTO workspace_runs VALUES($id,$(quote "$RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE"));"
+    if [[ -n ${SERVITOR_WORKSPACE_GATE:-} ]]; then
+      job_sql+="INSERT INTO workspace_runs VALUES($id,$(quote "$SERVITOR_WORKSPACE_GATE"));"
     fi
     guard_id=$parent
     provider=$(quote "$2")
@@ -172,15 +172,15 @@ case $action in
       job_sql="INSERT INTO provider_attempts(attempt_id,run_id,provider,started_at)
                VALUES($attempt,$id,$provider,unixepoch());"
     fi
-    if [[ $action == job_exit && -n ${RECURSIVE_SERVITOR_CLI_JOB_ID:-} ]]; then
+    if [[ $action == job_exit && -n ${SERVITOR_JOB_ID:-} ]]; then
       job_sql="UPDATE jobs SET exit_status=$(quote \"$1\") WHERE run=$id;"
     fi
     process_identity "${4:-}"
-    if [[ $action == starting && -n ${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT:-} ]]; then
-      if [[ -n ${RECURSIVE_SERVITOR_CLI_JOB_ID:-} ]]; then
+    if [[ $action == starting && -n ${SERVITOR_CALLER_PROMPT:-} ]]; then
+      if [[ -n ${SERVITOR_JOB_ID:-} ]]; then
         job_sql="UPDATE jobs SET runner=$4,identity=$(quote "$identity") WHERE run=$id;"
       fi
-      workdir=${RECURSIVE_SERVITOR_CLI_CALLER_PROMPT%/*}
+      workdir=${SERVITOR_CALLER_PROMPT%/*}
       stamp=$(stat -c '%d:%i' -- "$workdir")
       resource_sql="INSERT INTO run_resources(run,workdir,stamp) VALUES($id,$(quote "$workdir"),$(quote "$stamp"))
         ON CONFLICT(run) DO UPDATE SET workdir=excluded.workdir,stamp=excluded.stamp;"
@@ -225,5 +225,5 @@ COMMIT;
 SQL
 )
 if [[ $result == cleanup ]]; then
-  exec "$(dirname -- "$0")/../stop" "$RECURSIVE_SERVITOR_CLI_RUN_ID"
+  exec "$(dirname -- "$0")/../stop" "$SERVITOR_RUN_ID"
 fi

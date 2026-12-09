@@ -1,4 +1,41 @@
 #!/bin/sh
 set -eu
 entry=$(realpath -- "$0")
-exec "${entry%/bin/*}/servitor" "$@"
+root=${entry%/bin/*}
+
+case ${1:-} in
+  -h|--help)
+    cat <<'HELP'
+Usage: servitor COMMAND [arguments...]
+
+  run                    Run the project controller
+  step | status          Advance or inspect the controller
+  pause | resume         Pause or resume dispatch
+  action | event         Inspect controller actions and events
+  decision | effect      Inspect decisions or resolve publication effects
+  schedule | job         Schedule executors and command continuations
+  monitor | stop         Inspect or stop runs
+  run show | run sessions  Inspect a scheduled run or its provider sessions
+  queue                  Submit, find and claim work
+  telos                  Manage specifications, interviews, work and evidence
+  workflow               Define state machines and record transitions
+  workspace              List or manage task workspaces
+
+Run servitor COMMAND --help for details.
+HELP
+    ;;
+  run)
+    case ${2:-} in
+      show|sessions) shift; exec "$root/run" "$@" ;;
+      *) exec "$root/servitor" "$@" ;;
+    esac ;;
+  workspace)
+    case ${2:-} in list) exec "$root/servitor" "$@" ;; esac
+    shift; exec "$root/workspace" "$@" ;;
+  step|status|pause|resume|action|event|decision|effect) exec "$root/servitor" "$@" ;;
+  schedule|job|monitor|stop|queue|telos|workflow)
+    command=$1
+    shift
+    exec "$root/$command" "$@" ;;
+  *) echo 'Usage: servitor COMMAND [arguments...] (see servitor --help)' >&2; exit 2 ;;
+esac

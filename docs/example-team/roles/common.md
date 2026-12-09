@@ -3,7 +3,7 @@ Work on the operator's stated task in the Git repository at `$TEAM_REPO`. Keep p
 For a new role, queue one child with the matching semantic provider and both role files. For example:
 
 ```sh
-recursive-servitor schedule --provider reviewer \
+servitor schedule --provider reviewer \
   --role "$TEAM_ROLES/common.md" --role "$TEAM_ROLES/reviewer.md" \
   --prompt "$handoff"
 ```

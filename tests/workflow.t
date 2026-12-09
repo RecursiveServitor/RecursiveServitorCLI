@@ -7,7 +7,7 @@ use FindBin;
 use JSON::PP;
 use POSIX qw(_exit);
 
-my $cli = "$FindBin::Bin/../bin/recursive-servitor";
+my $cli = "$FindBin::Bin/../bin/servitor";
 my $definition = "$FindBin::Bin/../docs/delivery-workflow.json";
 my $tmp = tempdir(CLEANUP => 1);
 local $ENV{XDG_STATE_HOME} = "$tmp/state";
@@ -15,7 +15,7 @@ local $ENV{XDG_STATE_HOME} = "$tmp/state";
 sub rows {
     open my $fh, '-|', $cli, @_ or die $!;
     my @out = map { decode_json($_) } <$fh>;
-    close $fh or die "recursive-servitor @_ failed";
+    close $fh or die "servitor @_ failed";
     return @out;
 }
 sub wf { my ($row) = rows('workflow', @_); return $row; }
@@ -73,7 +73,7 @@ is(wf(step(3,'worker_failed','failure=build.log'))->{destination},'blocked','wor
 wf(step(4,'retry_work','resolution=retry-approved'));
 
 my $legacy = queue('submit','--ref','legacy','--provider','test');
-my $queue_db = "$ENV{XDG_STATE_HOME}/recursiveservitorcli/queue.sqlite3";
+my $queue_db = "$ENV{XDG_STATE_HOME}/servitor/queue.sqlite3";
 system('sqlite3',$queue_db,'DROP TABLE queue_submissions;') == 0 or die 'prepare legacy schema';
 is(queue('first','--id',$legacy->{id})->{ref},'legacy','queue migration preserves existing items');
 my $dependency = queue('claim','--id',$legacy->{id});

@@ -5,19 +5,19 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 export PATH="$tmp:$root/bin:$PATH" XDG_STATE_HOME="$tmp/state"
-unset RECURSIVE_SERVITOR_CLI_RUN_ID RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK
+unset SERVITOR_RUN_ID SERVITOR_GENERATION SERVITOR_COUNTDOWN SERVITOR_CODEX_FALLBACK
 printf '#!/bin/sh\nexec /bin/sh\n' > at
 cat > codex <<'SH'
 #!/bin/sh
 set -eu
-if [ "$RECURSIVE_SERVITOR_CLI_GENERATION" = 0 ] && [ "$RECURSIVE_SERVITOR_CLI_COUNTDOWN" = 1 ]; then
+if [ "$SERVITOR_GENERATION" = 0 ] && [ "$SERVITOR_COUNTDOWN" = 1 ]; then
   cat > root-input
   printf 'common-updated\n' > 'common role.md'
-  recursive-servitor schedule --reuse > inherited
-  recursive-servitor schedule --reuse --file 'new data.md' > files-only
-  recursive-servitor schedule --reuse --role 'other common.md' --role 'reviewer.md' > roles-only
-  recursive-servitor schedule --reuse --role 'common role.md' --role 'reviewer.md' --file 'new data.md' --name custom > combined
-  recursive-servitor job --command printf --arg job-result | recursive-servitor schedule --provider codex --continue > continued
+  servitor schedule --reuse > inherited
+  servitor schedule --reuse --file 'new data.md' > files-only
+  servitor schedule --reuse --role 'other common.md' --role 'reviewer.md' > roles-only
+  servitor schedule --reuse --role 'common role.md' --role 'reviewer.md' --file 'new data.md' --name custom > combined
+  servitor job --command printf --arg job-result | servitor schedule --provider codex --continue > continued
 else
   cat
 fi
@@ -30,7 +30,7 @@ printf 'reviewer-role\n' > reviewer.md
 printf 'old-data\n' > 'old data.md'
 printf 'new-data\n' > 'new data.md'
 echo '1..5'
-recursive-servitor schedule --provider codex --role 'common role.md' --file 'old data.md' --role worker.md --generation 0 --countdown 1
+servitor schedule --provider codex --role 'common role.md' --file 'old data.md' --role worker.md --generation 0 --countdown 1
 has() { grep -Fxq "$2" "$1"; }
 lacks() { if grep -Fxq "$2" "$1"; then return 1; fi; }
 ordered() {

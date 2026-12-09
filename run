@@ -6,7 +6,7 @@ use lib "$FindBin::Bin/lib";
 use JSON::PP qw(encode_json);
 use Runs;
 
-my $usage = "Usage: recursive-servitor run {sessions|show} RUN_ID\n";
+my $usage = "Usage: servitor run {sessions|show} RUN_ID\n";
 if (@ARGV && ($ARGV[0] eq '--help' || $ARGV[0] eq '-h')) {
     print $usage;
     exit 0;

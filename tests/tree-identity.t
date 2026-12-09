@@ -5,13 +5,13 @@ use FindBin;
 use File::Temp qw(tempdir);
 use Test::More;
 
-my $seed = $ENV{RSCLI_TEST_SEED} // int(rand(1_000_000_000));
-die "Expected numeric RSCLI_TEST_SEED" unless $seed =~ /\A[0-9]+\z/;
+my $seed = $ENV{SERVITOR_TEST_SEED} // int(rand(1_000_000_000));
+die "Expected numeric SERVITOR_TEST_SEED" unless $seed =~ /\A[0-9]+\z/;
 srand($seed);
-note "RSCLI_TEST_SEED=$seed";
+note "SERVITOR_TEST_SEED=$seed";
 my $dir = tempdir(CLEANUP => 1);
 chdir $dir or die $!;
-delete @ENV{grep { /^RECURSIVE_SERVITOR_CLI_/ } keys %ENV};
+delete @ENV{grep { /^SERVITOR_/ } keys %ENV};
 $ENV{PATH} = "$dir:$FindBin::Bin/../bin:$ENV{PATH}";
 $ENV{XDG_STATE_HOME} = "$dir/state";
 
@@ -58,7 +58,7 @@ for my $tree (0..2) {
         }
         $role = $parent->{role} if $reuse;
         push @args, '--generation', $generation, '--countdown', $budget unless $parent;
-        my $command = "NODE=$id recursive-servitor schedule @args";
+        my $command = "NODE=$id servitor schedule @args";
         push @trace, ($parent ? $parent->{id} : 'root') . " -> $command";
         push @{$parent->{children}}, $command if $parent;
         push @nodes, {id => $id, command => $command, children => [], level => $level,
@@ -67,7 +67,7 @@ for my $tree (0..2) {
     for my $node (@nodes) {
         put("children-$node->{id}", join("\n", 'set -e', @{$node->{children}}, ''));
     }
-    my $trace = "RSCLI_TEST_SEED=$seed\n" . join("\n", @trace);
+    my $trace = "SERVITOR_TEST_SEED=$seed\n" . join("\n", @trace);
     system($nodes[0]{command}) == 0 or BAIL_OUT("Scheduling failed: $trace");
     for my $node (@nodes) {
         open my $fh, '<', "prompt-$node->{id}" or BAIL_OUT("Missing prompt: $trace");

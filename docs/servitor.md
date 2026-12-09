@@ -3,8 +3,8 @@
 Servitor tracks a control action for each configured Workflow visit. The
 workflow definition controls which transitions are legal. The project policy
 maps executor outcomes to those transitions. Serve a project from its checkout
-with `recursive-servitor servitor run --policy PATH`, or inspect a single
-reconciliation step with `recursive-servitor servitor step --policy PATH`.
+with `servitor run --policy PATH`, or inspect a single
+reconciliation step with `servitor step --policy PATH`.
 The commands serialize by project. `pause` holds new launches and Git
 publication while existing outcomes can still be recorded and applied.
 
@@ -52,7 +52,7 @@ candidate produced by an earlier execution of that stage requests continuation
 of that attempt. Both fresh and resumed sessions receive the full current
 request, including outcome mappings, required references, and review findings.
 
-For a scheduled visit, Servitor passes the scheduler a provider-neutral result contract mapping each outcome to its required executor-supplied refs. Providers receive its file path in `RECURSIVE_SERVITOR_CLI_RESULT_CONTRACT`. The Codex adapter generates an `--output-schema` for the current visit on fresh and resumed turns. Each outcome has its own required refs and permits extra key/value references. The adapter converts this representation back to the standard outcome and refs object. Other providers can continue returning that object directly. A plain `schedule --result-json` with no contract retains its original behavior.
+For a scheduled visit, Servitor passes the scheduler a provider-neutral result contract mapping each outcome to its required executor-supplied refs. Providers receive its file path in `SERVITOR_RESULT_CONTRACT`. The Codex adapter generates an `--output-schema` for the current visit on fresh and resumed turns. Each outcome has its own required refs and permits extra key/value references. The adapter converts this representation back to the standard outcome and refs object. Other providers can continue returning that object directly. A plain `schedule --result-json` with no contract retains its original behavior.
 
 Local adapters read one JSON request from stdin and write one JSON result to stdout.
 Use stderr for logs. The request includes the visit, sequence, launch ID,
@@ -95,17 +95,17 @@ lifetime in mind when configuring how its process group is stopped.
 ## Inspection
 
 ```sh
-recursive-servitor servitor status
-recursive-servitor servitor action list --instance delivery-42
-recursive-servitor servitor action show ACTION_ID
-recursive-servitor servitor action history ACTION_ID
-recursive-servitor servitor event list --after CURSOR
+servitor status
+servitor action list --instance delivery-42
+servitor action show ACTION_ID
+servitor action history ACTION_ID
+servitor event list --after CURSOR
 ```
 
 Inspection emits JSON lines and works while the controller runs. Events are
 committed with their state changes. External observers can consume them by
 cursor. Hook execution can be added as a separate consumer. State and local
-run artifacts live under RSCLI's state directory.
+run artifacts live under ServitorCLI's state directory.
 
 The [delivery workflow](delivery-workflow.json) defines the branches.
 `prove tests/servitor.t` exercises a locally isolated delivery, including a
@@ -121,7 +121,7 @@ detached worktree. Other projects configure an executable provider. If the
 provider is missing or fails, the action blocks before executor dispatch.
 Visits without a task reference use the policy checkout.
 
-Configure the provider once in `.recursive-servitor/workspace.json` in the
+Configure the provider once in `.servitor/workspace.json` in the
 project root (the main checkout for linked Git worktrees). For example:
 
 ```json
@@ -159,7 +159,7 @@ that receipt. The caller coordinates host assignment so one controller owns
 dispatch for the task at a time.
 
 ```sh
-recursive-servitor workspace open < handoff.json
+servitor workspace open < handoff.json
 ```
 
 ```json
@@ -185,7 +185,7 @@ they received. Their ordinary checkpoints leave the submitted revision pinned.
 
 Git reuses HEAD when clean or snapshots working files in a private commit.
 The worker's HEAD and staging layout are preserved. Each submission has an
-immutable `refs/tags/rscli/candidates/` tag locally and, when configured,
+immutable `refs/tags/servitor/candidates/` tag locally and, when configured,
 on the remote. These tags survive task cleanup so historical reviews can
 resolve their candidate. The existing Git publication stage fast-forwards
 the exact approved revision.
@@ -211,7 +211,7 @@ A local stage can declare an inspectable effect. The adapter path is resolved fr
 
 ```json
 {
-  "effect": {"adapter": "./.recursive-servitor/publish", "target": "OWNER/REPOSITORY@v0.1.0"},
+  "effect": {"adapter": "./.servitor/publish", "target": "OWNER/REPOSITORY@v0.1.0"},
   "outcomes": {"published": "publish_release"}
 }
 ```
@@ -230,10 +230,10 @@ If observation is unknown and an operator has independently established success,
 For a project-specific planning loop, register each child at the parent visit that requested it. The caller supplies a stable child ID, pinned definition, expected terminal state, optional required terminal result refs (`--require NAME=VALUE`), and initial refs. Registration and instance creation share one Workflow transaction. Retrying the identical request recovers the child. A child ID cannot be rebound to a different parent, visit, definition, inputs or condition.
 
 ```sh
-recursive-servitor workflow child start --id campaign --expected 1 --child engine \
+servitor workflow child start --id campaign --expected 1 --child engine \
   --definition delivery --revision 1 --until done --ref "work=$work"
-recursive-servitor workflow child list --id campaign --expected 1
-recursive-servitor workflow child join --id campaign --expected 1 --child engine \
+servitor workflow child list --id campaign --expected 1
+servitor workflow child join --id campaign --expected 1 --child engine \
   --operation-id assemble-1 --name assembled --ref "integrated=$revision"
 ```
 

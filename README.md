@@ -1,19 +1,17 @@
-# RecursiveServitorCLI
+# ServitorCLI
 
-RecursiveServitorCLI (RSCLI) is a tiny Linux orchestration framework for recursively scheduling tasks with CLI providers. Each run can delegate work, queue a command, and choose a provider to continue from its result. Codex and GitHub Copilot are the bundled providers.
+ServitorCLI is the Linux command-line interface for Servitor. Use `servitor` to develop a specification through a Telos interview, define workflows, dispatch executors, and trace the decisions that lead to publication. The bundled providers run Codex and GitHub Copilot.
 
 On Linux, install `at` and `sqlite3`, start `atd`, and make sure the CLI used by your provider is on PATH and configured for unattended use.
 
 ## Setup
 
 ```sh
-git clone https://github.com/RecursiveServitor/RecursiveServitorCLI.git "$HOME/RecursiveServitorCLI"
-export PATH="$HOME/RecursiveServitorCLI/bin:$PATH"
+git clone https://github.com/RecursiveServitor/ServitorCLI.git "$HOME/ServitorCLI"
+export PATH="$HOME/ServitorCLI/bin:$PATH"
 ```
 
-If you previously added the repository root to `PATH`, replace that entry with its `bin` directory and start a fresh shell.
-
-Add the export line to your shell configuration to keep it across sessions. Update with `git -C "$HOME/RecursiveServitorCLI" pull --ff-only`.
+Add the export line to your shell configuration to keep it across sessions. Update with `git -C "$HOME/ServitorCLI" pull --ff-only`.
 
 For a runnable multi-role workflow with semantic provider aliases, see the [example delivery team](docs/example-team/README.md).
 
@@ -42,76 +40,76 @@ Select an adapter with `--provider`, for example `--provider codex-sol-medium`. 
 
 **Warning:** Use these adapters only on the dedicated Forge VM. They disable Codex sandboxing (`--sandbox danger-full-access`), suppress approval prompts (`--ask-for-approval never`), and run with all permissions of the `debian` account on that host. Do not use them on shared machines.
 
-To add a provider, place its adapter in `providers/` and mark it executable. For example, `chmod +x providers/my-agent` makes `recursive-servitor schedule --provider my-agent --prompt "Review the changes" --generation 1 --countdown 0` available. RSCLI discovers adapters before each submission and lists them in delegation instructions. Use lowercase ASCII letters or digits, optionally separated by single hyphens or underscores.
+To add a provider, place its adapter in `providers/` and mark it executable. For example, `chmod +x providers/my-agent` makes `servitor schedule --provider my-agent --prompt "Review the changes" --generation 1 --countdown 0` available. ServitorCLI discovers adapters before each submission and lists them in delegation instructions. Use lowercase ASCII letters or digits, optionally separated by single hyphens or underscores.
 
 ## Use from any project
 
 ```sh
-recursive-servitor schedule --provider codex --prompt "Summarize this directory" --generation 1 --countdown 0
+servitor schedule --provider codex --prompt "Summarize this directory" --generation 1 --countdown 0
 ```
 
 Use `--role roles/common.md --role roles/reviewer.md` to compose instruction files in the supplied order. The last role is the primary role and determines the default monitor name (`reviewer #1`). Role files can supply the entire task. Add `--prompt` when you have specific instructions. An explicit `--name` overrides the display name. The timeline in `monitor --run-id ID` records the primary role path as supplied, including on continuations that inherit the input. `schedule --reuse` carries the entire role list and advances the naming sequence. To switch roles while retaining task context, pass the complete replacement list, for example `schedule --reuse --role roles/common.md --role roles/other.md`. This starts a new naming sequence unless an explicit name is supplied.
 
-Add `--name "Review migrations"` to label an invocation in the monitor. An explicit name starts at `#1`. An unnamed child or job continuation inherits its parent’s name and advances the counter by one. Siblings can share a label and counter and have distinct run IDs. Setting `--name` again starts a fresh sequence. A fallback keeps the same name and counter. Recursion generation and countdown are independent of naming. Each successful submission prints `recursive-servitor monitor` with its full run ID alongside the `at` receipt.
+Add `--name "Review migrations"` to label an invocation in the monitor. An explicit name starts at `#1`. An unnamed child or job continuation inherits its parent’s name and advances the counter by one. Siblings can share a label and counter and have distinct run IDs. Setting `--name` again starts a fresh sequence. A fallback keeps the same name and counter. Recursion generation and countdown are independent of naming. Each successful submission prints `servitor monitor` with its full run ID alongside the `at` receipt.
 
 This queues a single generation-1 leaf. Set the countdown to 2 to allow two generations of descendants. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Replace `codex` with the name of the provider you want to run. Repeat `--file PATH` to include more text files. `--role` and `--file` retain absolute paths resolved from the submitting directory; their current contents are read at execution time. A missing or unreadable file fails the turn before any job or provider runs.
 
-Inside an executor, `recursive-servitor schedule --reuse` inherits the provider, role list, ordinary file list, literal task input and immutable job results. Override the provider with `--provider`, replace the entire role list by supplying one or more `--role` arguments, or replace the entire ordinary file list by supplying one or more `--file` arguments in order. Omitting `--file` preserves the previous list, independently of the role list. Omitting `--role` preserves every inherited role, even when ordinary files are replaced. Append an instruction with `recursive-servitor schedule --reuse --prompt "Check the rollback next"`. New references follow the retained input and handoff. Legacy queued runs retain their original snapshots or untyped references; role/file replacement is rejected for those runs because the old role cannot reliably be distinguished from ordinary files. Start a fresh task to adopt replacement semantics. The child gets a fresh footer and follows the usual generation, countdown, and naming rules.
+Inside an executor, `servitor schedule --reuse` inherits the provider, role list, ordinary file list, literal task input and immutable job results. Override the provider with `--provider`, replace the entire role list by supplying one or more `--role` arguments, or replace the entire ordinary file list by supplying one or more `--file` arguments in order. Omitting `--file` preserves the previous list, independently of the role list. Omitting `--role` preserves every inherited role, even when ordinary files are replaced. Append an instruction with `servitor schedule --reuse --prompt "Check the rollback next"`. New references follow the retained input and handoff. Legacy queued runs retain their original snapshots or untyped references; role/file replacement is rejected for those runs because the old role cannot reliably be distinguished from ordinary files. Start a fresh task to adopt replacement semantics. The child gets a fresh footer and follows the usual generation, countdown, and naming rules.
 
 Set the start time for an individual submission with `--at`. It accepts a quoted Linux `at` expression such as `"now + 5 minutes"` or `"09:30 tomorrow"`. The default is `"now + 1 minute"`.
 
-Each executor can schedule multiple children with `recursive-servitor schedule --provider copilot --prompt "Review the changes"`. Children inherit the next generation. By default a child of an unbounded parent is unbounded, and a child of a finite parent has its countdown reduced by one. Use `--countdown N` to explicitly bound a child: any nonnegative integer for an unbounded parent, or a nonnegative integer strictly less than a finite parent's countdown. This also applies to `--reuse` and `--continue`. A finite parent cannot create an unbounded child. At zero the executor runs as a leaf and cannot schedule any children. Countdown limits depth, not the number of siblings.
+Each executor can schedule multiple children with `servitor schedule --provider copilot --prompt "Review the changes"`. Children inherit the next generation. By default a child of an unbounded parent is unbounded, and a child of a finite parent has its countdown reduced by one. Use `--countdown N` to explicitly bound a child: any nonnegative integer for an unbounded parent, or a nonnegative integer strictly less than a finite parent's countdown. This also applies to `--reuse` and `--continue`. A finite parent cannot create an unbounded child. At zero the executor runs as a leaf and cannot schedule any children. Countdown limits depth, not the number of siblings.
 
 ## Jobs and continuations
 
 A running executor can submit a command and choose which provider handles its result.
 
 ```sh
-recursive-servitor job --resource build-test --command dotnet --arg build --arg -c --arg Release | recursive-servitor schedule --at "now + 5 minutes" --provider copilot --continue
+servitor job --resource build-test --command dotnet --arg build --arg -c --arg Release | servitor schedule --at "now + 5 minutes" --provider copilot --continue
 ```
 
-The command runs in the submitting directory at the requested time. When it exits, the selected provider starts immediately, including on failure. Its prompt contains the caller’s original task and attached files, then the command, combined stdout and stderr, exit status, and a fresh RecursiveServitorCLI footer. Further jobs carry earlier results forward.
+The command runs in the submitting directory at the requested time. When it exits, the selected provider starts immediately, including on failure. Its prompt contains the caller’s original task and attached files, then the command, combined stdout and stderr, exit status, and a fresh ServitorCLI footer. Further jobs carry earlier results forward.
 
-`recursive-servitor job` writes the command and its arguments as a NUL-delimited stream. `recursive-servitor schedule` queues them for later execution. Shell quoting preserves argument boundaries, including spaces and empty arguments. Each submission retains its own ordered input manifest (literal prompts, live file references and immutable execution evidence) so the caller can exit or schedule other jobs. Each continuation accepts one job. To review several checks together, run them in one script and submit that script as the job. A continuation counts as one child. A leaf cannot submit a job.
+`servitor job` writes the command and its arguments as a NUL-delimited stream. `servitor schedule` queues them for later execution. Shell quoting preserves argument boundaries, including spaces and empty arguments. Each submission retains its own ordered input manifest (literal prompts, live file references and immutable execution evidence) so the caller can exit or schedule other jobs. Each continuation accepts one job. To review several checks together, run them in one script and submit that script as the job. A continuation counts as one child. A leaf cannot submit a job.
 
 ## Monitor runs
 
 In an interactive `monitor --watch`, use Up/Down to select a run, Left/Right to collapse or expand its branch, and Enter to inspect its timeline and live output. Up/Down scroll the inspector. Escape returns to the selected run and `q` quits. The `job_exit` event records the command status separately from provider completion.
 
-Jobs that write large logs to their own files can opt in to live display. The job receives `RECURSIVE_SERVITOR_CLI_JOB_LIVE_LOG`, a private registration path. Atomically publish two NUL-terminated fields there: the log's `stat -c '%d:%i'` identity and its absolute path. The monitor reads the final 8 KiB directly from that same regular file while the job runs. Invalid or unavailable registrations fall back to normal job output. This does not change the durable result or the continuation input; the runner removes the registration before starting the provider.
+Jobs that write large logs to their own files can opt in to live display. The job receives `SERVITOR_JOB_LIVE_LOG`, a private registration path. Atomically publish two NUL-terminated fields there: the log's `stat -c '%d:%i'` identity and its absolute path. The monitor reads the final 8 KiB directly from that same regular file while the job runs. Invalid or unavailable registrations fall back to normal job output. This does not change the durable result or the continuation input; the runner removes the registration before starting the provider.
 
-The optional `recursive-servitor monitor` command also requires Perl with its standard modules.
+The optional `servitor monitor` command also requires Perl with its standard modules.
 
-Run `recursive-servitor monitor` in the same Git worktree (or the same submission directory outside Git). It groups queued and running invocations and unresolved outcomes under their root. Completed intermediate generations stay collapsed. Siblings have separate run IDs. Children inherit the root's project even if they change directories.
+Run `servitor monitor` in the same Git worktree (or the same submission directory outside Git). It groups queued and running invocations and unresolved outcomes under their root. Completed intermediate generations stay collapsed. Siblings have separate run IDs. Children inherit the root's project even if they change directories.
 
-- `recursive-servitor monitor --watch` refreshes every two seconds. From the main checkout it includes all registered worktrees of that repository. From a linked worktree it shows only chains rooted there. Add `--all` to include history.
-- `recursive-servitor monitor --all` includes completed roots.
-- `recursive-servitor monitor --run-id ID` shows an invocation's timeline, its parent and root, the last 8 KiB of available live output, and any recovery path. Full UUIDs resolve from any directory using the same runs database. In the main checkout, prefixes search all registered worktrees and must be unique. Combine with `--watch` to follow it.
+- `servitor monitor --watch` refreshes every two seconds. From the main checkout it includes all registered worktrees of that repository. From a linked worktree it shows only chains rooted there. Add `--all` to include history.
+- `servitor monitor --all` includes completed roots.
+- `servitor monitor --run-id ID` shows an invocation's timeline, its parent and root, the last 8 KiB of available live output, and any recovery path. Full UUIDs resolve from any directory using the same runs database. In the main checkout, prefixes search all registered worktrees and must be unique. Combine with `--watch` to follow it.
 
-New submissions write local metadata to `${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/runs.sqlite3`. The monitor reads it on demand. A missing runner or queued job is shown with an unknown outcome. Runs submitted before this feature have no record. SQLite retains metadata after completion. Successful provider output is only available live.
+New submissions write local metadata to `${XDG_STATE_HOME:-$HOME/.local/state}/servitor/runs.sqlite3`. The monitor reads it on demand. A missing runner or queued job is shown with an unknown outcome. Runs submitted before this feature have no record. SQLite retains metadata after completion. Successful provider output is only available live.
 
 ### Subscribe to an existing job
 
 A successful `job | schedule --continue` submission prints a separate **Job ID** on stderr. The producer's run timeline also includes a `job_id` event. Share the full job UUID with any executor using the same account and state directory.
 
 ```sh
-recursive-servitor schedule --after-job "$job_id" --provider reviewer \
+servitor schedule --after-job "$job_id" --provider reviewer \
   --role roles/common.md --role roles/reviewer.md --prompt "Review the build result"
 ```
 
 Use `--reuse --after-job "$job_id"` to carry the subscriber's own task forward. Each submission creates one child of the caller with normal generation and countdown rules. The scheduler records the dependency at creation. Its runner starts at `now` by default (or the requested `--at` time) and waits locally without invoking a provider or acquiring a build slot. Once the result exists it loads the current role and attachment files and starts the provider. Late subscribers read the same result immediately at runner startup. A nonzero command exit is delivered as evidence; stopping the producer before publication fails the waiting run. Stopping a subscriber follows its own run tree.
 
-Job results, including combined output and exit status, are retained under the RSCLI state directory in `job-results/`. Each waiting runner checks once per second. Jobs submitted before this feature have no shareable ID.
+Job results, including combined output and exit status, are retained under the ServitorCLI state directory in `job-results/`. Each waiting runner checks once per second. Jobs submitted before this feature have no shareable ID.
 
 ## Provider failures
 
-Every adapter supports `RECURSIVE_SERVITOR_CLI_<NAME>_FALLBACK`. Uppercase the adapter name and replace each hyphen with two underscores (`my-agent` becomes `MY__AGENT`). For example, `export RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK=copilot` sends failed Codex turns to Copilot. Set `RECURSIVE_SERVITOR_CLI_COPILOT_FALLBACK=codex` for the reverse direction.
+Every adapter supports `SERVITOR_<NAME>_FALLBACK`. Uppercase the adapter name and replace each hyphen with two underscores (`my-agent` becomes `MY__AGENT`). For example, `export SERVITOR_CODEX_FALLBACK=copilot` sends failed Codex turns to Copilot. Set `SERVITOR_COPILOT_FALLBACK=codex` for the reverse direction.
 
 Adapters can signal temporary failure with exit status `75`. For other ordinary failures the runner also recognizes common network diagnostics on the final output line, including connection resets, connection timeouts, temporary DNS failures, and interrupted streams. It retries the same provider after 5 seconds and then 10 seconds. Other failures go directly to fallback or recovery. Each retry receives previous failure output and a reminder to check existing work before repeating actions. Retries and fallback in the same scheduled turn use the same materialized file contents; subsequent turns reload the files.
 
 The fallback gets the same retry allowance and runs in the same generation with the task, attachments, prior job results, failed provider’s combined output, and exit status. The job itself runs only once. The previous provider may already have changed files or queued children.
 
-If no fallback is configured or the fallback also fails, the runner prints a recovery file path and exits with the last provider’s status. Files are stored under `${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/failures/` and include the full handoff prompt. Successful runs print the provider’s combined output on completion.
+If no fallback is configured or the fallback also fails, the runner prints a recovery file path and exits with the last provider’s status. Files are stored under `${XDG_STATE_HOME:-$HOME/.local/state}/servitor/failures/` and include the full handoff prompt. Successful runs print the provider’s combined output on completion.
 
 ## Copilot permissions
 
@@ -119,13 +117,13 @@ Scheduled Copilot sessions run unattended. To approve all tools for jobs submitt
 
 ```sh
 export COPILOT_ALLOW_ALL=1
-recursive-servitor schedule --provider copilot --prompt "Review the changes" --generation 1 --countdown 0
+servitor schedule --provider copilot --prompt "Review the changes" --generation 1 --countdown 0
 ```
 
-For a single job, prefix the `recursive-servitor schedule` command with `COPILOT_ALLOW_ALL=1`. The queued job inherits the setting, and descendants can inherit it too. The value `1` auto-approves tools. The literal value `true` also trusts the working directory and loads its configured extensions and hooks.
+For a single job, prefix the `servitor schedule` command with `COPILOT_ALLOW_ALL=1`. The queued job inherits the setting, and descendants can inherit it too. The value `1` auto-approves tools. The literal value `true` also trusts the working directory and loads its configured extensions and hooks.
 
 To grant Copilot access to an additional directory, set
-`RECURSIVE_SERVITOR_CLI_COPILOT_ADD_DIR` to its absolute path before scheduling.
+`SERVITOR_COPILOT_ADD_DIR` to its absolute path before scheduling.
 The provider passes it as `--add-dir`; Copilot also trusts that directory's
 `.github/skills` and `.github/agents`. The setting is inherited by descendants.
 
@@ -139,7 +137,7 @@ GNU Affero General Public License, version 3 or later (AGPL-3.0-or-later). See [
 
 ## Stopping a branch
 
-Run `recursive-servitor stop --run-id ID` with the ID from the receipt or a unique prefix from the monitor. Use the root ID for the entire chain. The command records the stop in SQLite before cleaning up. Future submissions and queued starts in that branch are refused, including retries and fallback. Finished work and files are retained.
+Run `servitor stop --run-id ID` with the ID from the receipt or a unique prefix from the monitor. Use the root ID for the entire chain. The command records the stop in SQLite before cleaning up. Future submissions and queued starts in that branch are refused, including retries and fallback. Finished work and files are retained.
 
 On Linux, stop uses Perl and pidfds to terminate a recorded runner and its attached process tree. Independently detached processes and remote work may need separate cleanup. The monitor shows `stopping` while cleanup is pending. If submission is still in progress, its queue receipt triggers cleanup when it arrives. If the submitter has exited, stop checks the queue for the run ID. It removes recorded runner temporary files after process cleanup succeeds. If cleanup is interrupted or fails, repeat `stop` with the same ID. A queue entry whose ownership cannot be verified is fenced from starting work. The stop fence also applies to previously queued scripts that use this checkout's recorder.
 
@@ -149,25 +147,25 @@ On Linux, stop uses Perl and pidfds to terminate a recorded runner and its attac
 Builds and tests can be submitted as jobs with an explicit resource class:
 
 ```sh
-recursive-servitor job --resource build-test --command dotnet --arg build --arg BabyServitor.slnx |
-  recursive-servitor schedule --provider codex-sol-medium --continue
+servitor job --resource build-test --command dotnet --arg build --arg BabyServitor.slnx |
+  servitor schedule --provider codex-sol-medium --continue
 ```
 
-`build-test` is a single shared slot for the current Unix account. It is coordinated by an OS file lock under `${XDG_STATE_HOME:-$HOME/.local/state}/recursiveservitorcli/resources/`, outside the repository, so every project and Git worktree on the host shares the same queue. A job waits for the slot, runs while holding it, then releases it before its continuation provider starts. Queue wait and command execution time are reported separately in the job result. Process exit or termination releases the lock automatically.
+`build-test` is a single shared slot for the current Unix account. It is coordinated by an OS file lock under `${XDG_STATE_HOME:-$HOME/.local/state}/servitor/resources/`, outside the repository, so every project and Git worktree on the host shares the same queue. A job waits for the slot, runs while holding it, then releases it before its continuation provider starts. Queue wait and command execution time are reported separately in the job result. Process exit or termination releases the lock automatically.
 
 Use this class for `dotnet build`, `dotnet test`, Baby Servitor Smoke suites and Acceptance suites. Do not run those resource-intensive operations directly from a provider shell. Ordinary commands and jobs without a resource class remain parallel. The current lock serializes access but does not promise strict FIFO ordering.
 
 ## Project work queue
 
-Use `recursive-servitor queue` to coordinate work by opaque reference. Within a Git clone, the main checkout and its linked worktrees share one queue. Other clones have their own queues. Outside Git the current directory identifies the queue. Queue state is stored in `queue.sqlite3` alongside the runs database.
+Use `servitor queue` to coordinate work by opaque reference. Within a Git clone, the main checkout and its linked worktrees share one queue. Other clones have their own queues. Outside Git the current directory identifies the queue. Queue state is stored in `queue.sqlite3` alongside the runs database.
 
 ```sh
-recursive-servitor queue submit --ref 'tasks/42' --provider worker-high --tag backend
-recursive-servitor queue submit --ref 'reviews/42' --provider reviewer --after "$item_id"
-recursive-servitor queue list --state pending
-recursive-servitor queue first --ready --tag backend
-recursive-servitor queue claim --provider worker-high --allow-tag backend
-recursive-servitor queue complete --id "$item_id" --token "$token" --result 'commits/abc123'
+servitor queue submit --ref 'tasks/42' --provider worker-high --tag backend
+servitor queue submit --ref 'reviews/42' --provider reviewer --after "$item_id"
+servitor queue list --state pending
+servitor queue first --ready --tag backend
+servitor queue claim --provider worker-high --allow-tag backend
+servitor queue complete --id "$item_id" --token "$token" --result 'commits/abc123'
 ```
 
 Each operation prints one JSON object per returned item. Take `item_id` from the first submission’s `id` and `token` from the successful claim. Repeat `--after` for multiple prerequisites. Look up their results with `queue first --id "$prerequisite_id"`. Reusing a work reference creates another queue item.
@@ -178,23 +176,23 @@ Release a claim with `queue release --id "$item_id" --token "$token"` to restore
 
 ## Telos
 
-`recursive-servitor telos` stores published specs, derived work, executions,
+`servitor telos` stores published specs, derived work, executions,
 evidence, and acceptance decisions in `telos.sqlite3` alongside the queue and
 run databases. It shares the work queue's project scope. The author supplies
 Markdown files, and a single Markdown field per command can use `-` for stdin.
 
 ```sh
-recursive-servitor telos spec publish --title 'Timer' --body-file spec.md
-recursive-servitor telos work create --spec-id "$spec_id" --spec-revision 1 \
+servitor telos spec publish --title 'Timer' --body-file spec.md
+servitor telos work create --spec-id "$spec_id" --spec-revision 1 \
   --instructions-file task.md --criteria-file criteria.md
-recursive-servitor queue submit --ref "$work_ref" --provider worker-high
-recursive-servitor telos resolve --ref "$work_ref"
+servitor queue submit --ref "$work_ref" --provider worker-high
+servitor telos resolve --ref "$work_ref"
 ```
 
 Take `spec_id` from the publication's `id` and `work_ref` from the work
 revision's `ref`. The reference resolves to the same instructions, criteria,
 and spec revision after later edits or supersession. Each command returns one
-JSON object per record. See `recursive-servitor telos --help` for the
+JSON object per record. See `servitor telos --help` for the
 available reads and writes.
 
 A dispatcher can record each attempt with `telos execution create --id
@@ -219,17 +217,17 @@ exit status 75 on database contention after a bounded wait.
 
 ## Workflow
 
-`recursive-servitor workflow` stores versioned state machines, instances, and
+`servitor workflow` stores versioned state machines, instances, and
 transition history in `workflow.sqlite3`. It shares Telos and the work
 queue's project scope. Publish a definition from JSON and start an instance
-on an exact revision. For example, from the RSCLI checkout:
+on an exact revision. For example, from the ServitorCLI checkout:
 
 ```sh
-recursive-servitor workflow definition publish --id delivery --expected 0 \
+servitor workflow definition publish --id delivery --expected 0 \
   --file docs/delivery-workflow.json
-recursive-servitor workflow instance start --id delivery-42 --definition delivery --revision 1
-recursive-servitor workflow transition list --id delivery-42
-recursive-servitor workflow transition apply --id delivery-42 --expected 0 \
+servitor workflow instance start --id delivery-42 --definition delivery --revision 1
+servitor workflow transition list --id delivery-42
+servitor workflow transition apply --id delivery-42 --expected 0 \
   --operation-id publish-spec --name publish_spec --ref "spec=$spec_ref"
 ```
 
@@ -254,10 +252,10 @@ Register a handoff for an active visit before submitting work. The response
 contains a stable `submission_key` and the saved submission inputs.
 
 ```sh
-recursive-servitor workflow handoff register --id delivery-42 --sequence "$sequence" \
+servitor workflow handoff register --id delivery-42 --sequence "$sequence" \
   --name implement --ref "$work_ref" --provider worker-high
-recursive-servitor queue submit --key "$submission_key" --ref "$work_ref" --provider worker-high
-recursive-servitor workflow handoff attach --key "$submission_key" --queue-id "$queue_id"
+servitor queue submit --key "$submission_key" --ref "$work_ref" --provider worker-high
+servitor workflow handoff attach --key "$submission_key" --queue-id "$queue_id"
 ```
 
 Take `submission_key` from the handoff and `queue_id` from the queue receipt's
@@ -270,7 +268,7 @@ to find active instances and outstanding receipts. Use `queue first --key`
 to look up a receipt, and `workflow handoff show --key` to check the visit
 against the current sequence before starting queued work. Workflow and queue
 commit independently, and callers handle stale items and work already in
-progress. See `recursive-servitor workflow --help` for the full interface.
+progress. See `servitor workflow --help` for the full interface.
 
 ## Servitor
 
@@ -289,23 +287,23 @@ recovers its run. A conflicting request fails. An ambiguous `at` submission
 can be replayed because scheduler entry is fenced by run ID. `run show RUN_ID`
 reports state and the structured result together with its producing provider
 attempt. Structured adapters write `{"outcome":"ok","refs":{}}` to
-`RECURSIVE_SERVITOR_CLI_RESULT_FILE` or emit the object on stdout. The Codex
+`SERVITOR_RESULT_FILE` or emit the object on stdout. The Codex
 adapter captures its final message. `--guard PATH` optionally runs an executable
 with the run ID immediately before each provider attempt.
 
 ### Provider session handles
 
-`schedule` prints the RSCLI run ID when the run is queued. A scheduled Codex
+`schedule` prints the ServitorCLI run ID when the run is queued. A scheduled Codex
 adapter uses `codex exec --json` and records the `thread_id` as soon as Codex
 emits `thread.started`. The handle is available while the provider runs and
 remains in the run history afterward.
 
 ```sh
-recursive-servitor run sessions "$run_id"
-recursive-servitor monitor "$run_id"
+servitor run sessions "$run_id"
+servitor monitor "$run_id"
 ```
 
-The first command takes the full RSCLI run ID and emits one JSON object per
+The first command takes the full ServitorCLI run ID and emits one JSON object per
 provider attempt in launch order. Each attempt has its own ID, timestamps,
 exit status, and a nullable `session_handle`. Retries and fallbacks keep
 their own records. A run created before attempt tracking can return no rows.
@@ -314,7 +312,7 @@ The monitor shows recorded session handles in the run timeline.
 To continue a previous attempt, supply the whole task context for the next turn.
 
 ```sh
-recursive-servitor schedule --resume-attempt "$attempt_id" --generation 2 \
+servitor schedule --resume-attempt "$attempt_id" --generation 2 \
   --prompt "Apply the review findings" --file pinned-task.md --file findings.md
 ```
 
@@ -324,8 +322,8 @@ for a fresh run. The source attempt must have exited. The new run records
 `source_attempt_id` and each invocation reports `session_mode` through
 `run sessions`.
 
-A provider can use `RECURSIVE_SERVITOR_CLI_RESUME_PROVIDER` and
-`RECURSIVE_SERVITOR_CLI_RESUME_HANDLE` to decide whether it can reuse the
+A provider can use `SERVITOR_RESUME_PROVIDER` and
+`SERVITOR_RESUME_HANDLE` to decide whether it can reuse the
 session. The bundled Codex adapter resumes a handle from the same provider
 and uses the continuation's checkout. Text-only and other providers can
 start fresh. The Codex adapter starts fresh if Codex confirms the saved

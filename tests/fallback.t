@@ -5,7 +5,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 export PATH="$tmp:$PATH" XDG_STATE_HOME="$tmp/state"
-unset RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK
+unset SERVITOR_GENERATION SERVITOR_COUNTDOWN SERVITOR_CODEX_FALLBACK
 printf '#!/bin/sh\nexec /bin/sh\n' > at
 printf '#!/bin/sh\ncat >/dev/null\necho primary-error >&2\nexit 17\n' > codex
 printf '#!/bin/sh\ncat > received\necho fallback-output\nexit "$TEST_FALLBACK_STATUS"\n' > copilot
@@ -22,11 +22,11 @@ echo '1..5'
 status=0
 "$scheduler" codex task 1 1 2>log || status=$?
 [[ $status = 17 ]]
-grep -q primary-error "$XDG_STATE_HOME"/recursiveservitorcli/failures/run.*
+grep -q primary-error "$XDG_STATE_HOME"/servitor/failures/run.*
 echo 'ok 1 - unconfigured failure is saved'
-export RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK=copilot TEST_FALLBACK_STATUS=0
-export RECURSIVE_SERVITOR_CLI_GENERATION=1 RECURSIVE_SERVITOR_CLI_COUNTDOWN=1
-export RECURSIVE_SERVITOR_CLI_CALLER_PROMPT="$tmp/original"
+export SERVITOR_CODEX_FALLBACK=copilot TEST_FALLBACK_STATUS=0
+export SERVITOR_GENERATION=1 SERVITOR_COUNTDOWN=1
+export SERVITOR_CALLER_PROMPT="$tmp/original"
 echo original-task > original
 "$root/job" --command sh --arg -c --arg 'echo ran >> count; echo job-result; exit 7' | "$scheduler" codex --continue >log
 [[ $(wc -l < count) = 1 ]]
@@ -35,7 +35,7 @@ for expected in original-task job-result 'Exit status: 7' 'codex, exit status: 1
 done
 grep -q fallback-output log
 echo 'ok 2 - fallback receives continuation without rerunning job'
-export TEST_FALLBACK_STATUS=23 RECURSIVE_SERVITOR_CLI_COPILOT_FALLBACK=codex
+export TEST_FALLBACK_STATUS=23 SERVITOR_COPILOT_FALLBACK=codex
 status=0
 "$scheduler" codex task 2>log || status=$?
 [[ $status = 23 ]]

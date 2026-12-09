@@ -5,7 +5,7 @@ use FindBin;
 use File::Temp qw(tempdir);
 use JSON::PP;
 use Test::More;
-my $cli="$FindBin::Bin/../bin/recursive-servitor";
+my $cli="$FindBin::Bin/../bin/servitor";
 my $tmp=tempdir(CLEANUP=>1);
 chdir $tmp or die $!;
 local $ENV{XDG_STATE_HOME}="$tmp/state";
@@ -38,20 +38,20 @@ put('def',encode_json({initial=>'publish',states=>[qw(publish done)],terminal=>[
     {from=>'publish',name=>'finish',to=>'done',requires=>[qw(candidate release)]}]}));
 call(qw(workflow definition publish --id release --expected 0 --file def));
 sub start { call(qw(workflow instance start --id),$_[0],qw(--definition release --revision 1 --ref candidate=abc)) }
-sub step { call(qw(servitor step --policy policy)) }
+sub step { call(qw(step --policy policy)) }
 start('first');
 step(); step();
 ok(!-e 'destination','intent recorded before external write');
-like(call(qw(servitor action list --instance first))->{data}{effect}{digest},qr/^[0-9a-f]{64}$/,'intent pins the release adapter');
+like(call(qw(action list --instance first))->{data}{effect}{digest},qr/^[0-9a-f]{64}$/,'intent pins the release adapter');
 step(); # durable apply intent
-my $action=call(qw(servitor action list --instance first));
+my $action=call(qw(action list --instance first));
 is($action->{state},'effect_applying','safe to restart before apply');
 my ($sqlite)=grep {-x $_} map {"$_/sqlite3"} split /:/,$ENV{PATH};
 mkdir 'cut'; symlink "$FindBin::Bin/servitor-test-sqlite","$tmp/cut/sqlite3" or die $!;
 {
     local $ENV{PATH}="$tmp/cut:$ENV{PATH}";
     local @ENV{qw(SERVITOR_TEST_SQLITE SERVITOR_TEST_CUT SERVITOR_TEST_CUT_MARKER)}=($sqlite,'effect_receipt',"$tmp/killed");
-    system($cli,qw(servitor step --policy policy));
+    system($cli,qw(step --policy policy));
     ok(-e 'killed' && -e 'destination','controller killed after destination success before receipt');
 }
 is(step()->{event},'effect_receipt','fresh controller recovers observed destination');
@@ -63,8 +63,8 @@ start('second'); put('destination','other'); step(); step();
 like(step()->{detail},qr/conflict/,'conflicting remote revision is preserved');
 open my $dest,'<','destination' or die $!;
 is(scalar <$dest>,'other','conflicting remote unchanged');
-my $conflict=call(qw(servitor action list --instance second));
-my @abandon=(qw(servitor effect abandon --id),$conflict->{id},qw(--target release/1 --candidate abc --authority operator --reason preserve-existing-release));
+my $conflict=call(qw(action list --instance second));
+my @abandon=(qw(effect abandon --id),$conflict->{id},qw(--target release/1 --candidate abc --authority operator --reason preserve-existing-release));
 call(@abandon);
 is(step()->{event},'effect_abandoned','retirement releases reservation without publishing');
 is(call(@abandon)->{reason},'preserve-existing-release','operator disposition replays');
@@ -73,7 +73,7 @@ put('unobservable','');
 start('third'); step(); step();
 my $unknown=step();
 like($unknown->{detail},qr/unknown/,'unobservable destination blocks');
-my @confirm=(qw(servitor effect confirm --id),$unknown->{action},qw(--target release/1 --candidate abc --release published/1 --authority operator --reason independently-observed));
+my @confirm=(qw(effect confirm --id),$unknown->{action},qw(--target release/1 --candidate abc --release published/1 --authority operator --reason independently-observed));
 is(call(@confirm)->{authority},'operator','manual resolution attributes the supporting decision');
 is(call(@confirm)->{release},'published/1','lost manual resolution receipt replays');
 chdir '/'; done_testing();

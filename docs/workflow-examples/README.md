@@ -2,14 +2,14 @@
 
 ## 1. Try a review loop from the shell
 
-The [review definition](review.json) has three states. A worker submits a draft, a reviewer can request changes, and approval ends the instance. Run this from an RSCLI checkout with `recursive-servitor` on your PATH. The subshell uses a temporary state directory so you can repeat the example.
+The [review definition](review.json) has three states. A worker submits a draft, a reviewer can request changes, and approval ends the instance. Run this from an ServitorCLI checkout with `servitor` on your PATH. The subshell uses a temporary state directory so you can repeat the example.
 
 ```sh
 (
   set -eu
   export XDG_STATE_HOME="$(mktemp -d)"
   trap 'rm -rf -- "$XDG_STATE_HOME"' EXIT
-  wf() { recursive-servitor workflow "$@"; }
+  wf() { servitor workflow "$@"; }
 
   wf definition publish --id draft-review --expected 0 --file docs/workflow-examples/review.json
   wf instance start --id example --definition draft-review --revision 1

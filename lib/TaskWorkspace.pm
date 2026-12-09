@@ -24,7 +24,7 @@ sub configuration {
         close $git or die "Cannot locate control checkout\n";
         ($root) = $listing =~ /\Aworktree ([^\0]+)\0/ or die "Missing control checkout\n";
     }
-    my $file = "$root/.recursive-servitor/workspace.json";
+    my $file = "$root/.servitor/workspace.json";
     my $cfg = -e $file ? ServitorRunner::read_record($file) : {};
     die "Invalid workspace configuration in $file\n" unless ref($cfg) eq 'HASH';
     my %allowed = map { $_ => 1 } qw(provider options source source_ref revision_ref);

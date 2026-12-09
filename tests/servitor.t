@@ -9,7 +9,7 @@ use POSIX qw(_exit);
 use Test::More;
 use Time::HiRes qw(sleep time);
 
-my $cli = "$FindBin::Bin/../bin/recursive-servitor";
+my $cli = "$FindBin::Bin/../bin/servitor";
 my $definition = "$FindBin::Bin/../docs/delivery-workflow.json";
 my $tmp = tempdir(CLEANUP => 1);
 local $ENV{XDG_STATE_HOME} = "$tmp/state";
@@ -26,7 +26,7 @@ sub cli {
     return map { decode_json($_) } split /\n/, output($cli, @_);
 }
 sub one { my ($row) = cli(@_); return $row; }
-sub servitor { return one('servitor', @_); }
+sub servitor { return one(@_); }
 sub write_file {
     my ($path,$body) = @_;
     open my $fh, '>:raw', $path or die $!;
@@ -111,7 +111,7 @@ for (1..5) { servitor('step','--policy',$policy) }
 is(servitor('action','list','--instance','manual')->{state},'linked','paused controller queues but does not launch');
 is(servitor('resume')->{paused},0,'dispatch resumes');
 
-my $db = "$ENV{XDG_STATE_HOME}/recursiveservitorcli/servitor.sqlite3";
+my $db = "$ENV{XDG_STATE_HOME}/servitor/servitor.sqlite3";
 sub rewind_receipt {
     my ($action) = @_;
     my ($id,$state) = @$action{qw(id state)};
@@ -129,7 +129,7 @@ sub cut_publication_receipt {
     local $ENV{SERVITOR_TEST_SQLITE} = $sqlite;
     local $ENV{SERVITOR_TEST_CUT} = 'publication_receipt';
     local $ENV{SERVITOR_TEST_CUT_MARKER} = "$tmp/git-cut";
-    open my $fh, '-|', $cli, 'servitor','step','--policy',$policy or die $!;
+    open my $fh, '-|', $cli, 'step','--policy',$policy or die $!;
     my @out = <$fh>;
     close $fh;
     die "Publication cut missed: @out\n" unless ($? & 127) == 9 && -f "$tmp/git-cut";
@@ -186,16 +186,16 @@ ok(scalar(@evidence) >= 6 && !grep({ !-f $_->{ref} } @evidence),
 my @landings = grep { $_ eq $c } split /\n/,
     output('git','reflog','show','--format=%H','refs/heads/delivered');
 is(scalar @landings,1,'reconciling a lost publication receipt does not update the branch twice');
-my @events = cli('servitor','event','list');
+my @events = cli('event','list');
 ok(@events && $events[-1]{cursor} > 0,'durable event stream has a cursor');
-is_deeply([cli('servitor','event','list','--after',$events[-1]{cursor})],[],'event cursor excludes consumed events');
+is_deeply([cli('event','list','--after',$events[-1]{cursor})],[],'event cursor excludes consumed events');
 
 one('workflow','instance','start','--id','watch','--definition','delivery','--revision',1);
 my $pid = fork() // die $!;
 if (!$pid) {
     open STDOUT,'>',"$tmp/watch.log" or _exit(1);
     open STDERR,'>&',\*STDOUT or _exit(1);
-    exec $cli,'servitor','run','--interval',1,'--policy',$policy or _exit(1);
+    exec $cli,'run','--interval',1,'--policy',$policy or _exit(1);
 }
 $deadline = time + 35;
 my $state;

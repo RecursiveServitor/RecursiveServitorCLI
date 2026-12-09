@@ -74,8 +74,8 @@ sub run_once {
     return if -f "$dir/started.json" || -f "$dir/result.json";
     my $writer;
     if ($request->{workspace_gate}) {
-        $ENV{RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE} = $dir;
-        $ENV{RECURSIVE_SERVITOR_CLI_CONTROL_PROJECT} = $request->{control_project};
+        $ENV{SERVITOR_WORKSPACE_GATE} = $dir;
+        $ENV{SERVITOR_CONTROL_PROJECT} = $request->{control_project};
         open $writer,'>>',"$dir/writer.lock" or die $!;
         flock($writer,LOCK_EX) or die $!;
         return if -f "$dir/closed.json";

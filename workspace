@@ -7,7 +7,7 @@ use JSON::PP;
 use TaskWorkspace;
 
 my ($op,$override) = @ARGV;
-my $usage = "Usage: recursive-servitor workspace {open|checkpoint|remove} [PROVIDER] < request.json\n";
+my $usage = "Usage: servitor workspace list\n       servitor workspace {open|checkpoint|remove} [PROVIDER] < request.json\n";
 if (defined $op && $op =~ /\A(?:-h|--help)\z/) { print $usage; exit }
 die $usage unless defined $op && @ARGV <= 2 && $op =~ /\A(?:open|checkpoint|remove)\z/;
 my $cfg = TaskWorkspace::configuration($override);

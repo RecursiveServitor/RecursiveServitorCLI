@@ -5,7 +5,7 @@ use FindBin;
 use File::Temp qw(tempdir);
 use JSON::PP;
 use Test::More;
-my $cli = "$FindBin::Bin/../bin/recursive-servitor";
+my $cli = "$FindBin::Bin/../bin/servitor";
 my $tmp = tempdir(CLEANUP=>1);
 chdir $tmp or die $!;
 local $ENV{XDG_STATE_HOME}="$tmp/state";
@@ -25,7 +25,7 @@ sub reach {
         my $s=interview('show',qw(--id demo));
         return $s if $s->{state} eq $state;
         die $s->{blocker} if $s->{blocker};
-        call(qw(servitor step));
+        call(qw(step));
     }
     die "Never reached $state";
 }
@@ -64,8 +64,8 @@ is_deeply(interview(@start),$s,'start retries by instance id');
 my $ask=reach('awaiting_answer');
 is($ask->{questions},'Do pending requests count?','pending question exposed');
 is_deeply($ask->{actions},['answer'],'only answer is available');
-call(qw(servitor step));
-is(scalar(()=call(qw(servitor action list --instance demo))),1,'waiting consumes no executor');
+call(qw(step));
+is(scalar(()=call(qw(action list --instance demo))),1,'waiting consumes no executor');
 put('answer','Include pending');
 my @answer=(qw(answer --id demo --operation-id reply --expected),$ask->{sequence},qw(--answer-file answer));
 my $receipt=interview(@answer);
@@ -97,7 +97,7 @@ my $long = "Unicode \x{e6}\n" x 20000;
 manual_draft('new',$long,['--title','New spec']);
 my $new;
 for (1..30) {
-    call(qw(servitor step));
+    call(qw(step));
     $new=interview(qw(show --id new));
     last if $new->{state} eq 'published';
 }
@@ -107,7 +107,7 @@ is(call(qw(telos spec show --id),$new_id)->{body},$long,'large Unicode draft sur
 manual_draft('stale','Obsolete draft',['--spec-id',$spec->{id},'--expected',1]);
 my $stale;
 for (1..20) {
-    call(qw(servitor step));
+    call(qw(step));
     $stale=interview(qw(show --id stale));
     last if $stale->{blocker};
 }

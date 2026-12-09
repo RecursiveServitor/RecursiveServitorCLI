@@ -14,8 +14,8 @@ use File::Temp;
 use IO::Handle;
 use JSON::PP qw(decode_json);
 
-my $attempt = $ENV{RECURSIVE_SERVITOR_CLI_ATTEMPT_ID};
-my $recorder = $ENV{RECURSIVE_SERVITOR_CLI_RECORDER};
+my $attempt = $ENV{SERVITOR_ATTEMPT_ID};
+my $recorder = $ENV{SERVITOR_RECORDER};
 unless (defined($attempt) && length($attempt) && defined($recorder) && length($recorder)) {
     exec 'codex', @ARGV or die "codex: $!\n";
 }
@@ -23,9 +23,9 @@ my ($exec) = grep { $ARGV[$_] eq 'exec' } 0..$#ARGV;
 die "Missing Codex exec subcommand\n" unless defined $exec;
 splice @ARGV, $exec+1, 0, '--json';
 my ($schema, $wire, $contract);
-my $result_file = $ENV{RECURSIVE_SERVITOR_CLI_RESULT_FILE};
+my $result_file = $ENV{SERVITOR_RESULT_FILE};
 if (my $path = $result_file) {
-    if (my $contract_file = $ENV{RECURSIVE_SERVITOR_CLI_RESULT_CONTRACT}) {
+    if (my $contract_file = $ENV{SERVITOR_RESULT_CONTRACT}) {
         $contract = ExecutionResult::read_contract($contract_file);
         $schema = File::Temp->new;
         print {$schema} JSON::PP->new->canonical->utf8->encode(CodexResult::schema($contract)) or die $!;
@@ -36,9 +36,9 @@ if (my $path = $result_file) {
     }
     splice @ARGV, $exec+1, 0, '--output-last-message', $path;
 }
-my $requested = $ENV{RECURSIVE_SERVITOR_CLI_RESUME_HANDLE} // '';
-my $source = $ENV{RECURSIVE_SERVITOR_CLI_RESUME_PROVIDER} // '';
-my $provider = basename($ENV{RECURSIVE_SERVITOR_CLI_WORKER} // '');
+my $requested = $ENV{SERVITOR_RESUME_HANDLE} // '';
+my $source = $ENV{SERVITOR_RESUME_PROVIDER} // '';
+my $provider = basename($ENV{SERVITOR_WORKER} // '');
 my $resume = length($provider) && $source eq $provider
     && $requested =~ /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/;
 my ($errors, $lock);
@@ -48,7 +48,7 @@ if ($resume) {
         and die "Could not record Codex resume intent\n";
     umask 0077;
     my $state = $ENV{XDG_STATE_HOME} || "$ENV{HOME}/.local/state";
-    my $locks = "$state/recursiveservitorcli/session-locks";
+    my $locks = "$state/servitor/session-locks";
     make_path($locks);
     open $lock, '>>', "$locks/" . sha256_hex($requested) or die "Session lock: $!\n";
     flock($lock, LOCK_EX | LOCK_NB) or die "Codex session $requested is already running a continuation\n";

@@ -6,7 +6,7 @@ use Cwd qw(abs_path);
 use Runs;
 
 sub key {
-    return $ENV{RECURSIVE_SERVITOR_CLI_CONTROL_PROJECT} if length($ENV{RECURSIVE_SERVITOR_CLI_CONTROL_PROJECT} // '');
+    return $ENV{SERVITOR_CONTROL_PROJECT} if length($ENV{SERVITOR_CONTROL_PROJECT} // '');
     my $root = Runs::project();
     return "dir:$root" unless -e "$root/.git";
     open my $git, '-|', 'git', '-C', $root, 'rev-parse', '--path-format=absolute',

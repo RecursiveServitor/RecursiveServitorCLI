@@ -2,7 +2,7 @@
 
 [Implementation and live validation](../reviews/architecture-validation-2026-12-09.md)
 
-**Goal.** After a project changes or a run is interrupted, Servitor can identify what was authorized, what actually happened, which evidence still applies, and the next legal step. Deliver this incrementally in RSCLI. Each milestone below ends with an independently useful result.
+**Goal.** After a project changes or a run is interrupted, Servitor can identify what was authorized, what actually happened, which evidence still applies, and the next legal step. Deliver this incrementally in ServitorCLI. Each milestone below ends with an independently useful result.
 
 **Starting point.** Tidepost exercised review and rework. Night Relay exercised publication and acceptance. Harbor of Ash exercised plan-driven dispatch, but its planner chose a single task. Those runs supply regression examples. Sibling integration, ambiguous external effects, and recovery of a partially acknowledged child launch need deliberate fixtures. See the [architecture review](../reviews/architecture-2026-12-09.md).
 
@@ -19,7 +19,7 @@ Produce a short domain contract in the repo. For each consequential fact, name i
 | An obligation was accepted | Telos acceptance with authority, rationale and evidence |
 | An external target changed | Effect receipt identifying target and resulting revision |
 
-Use *Servitor* for the product, *controller* for reconciliation and *RSCLI* for this implementation. Keep Work, visit, controller action, run, attempt and session distinct. Resolve ambiguities with example histories before creating new identities or renaming commands.
+Use *Servitor* for the product, *controller* for reconciliation and *ServitorCLI* for this implementation. Keep Work, visit, controller action, run, attempt and session distinct. Resolve ambiguities with example histories before creating new identities or renaming commands.
 
 **Exit case:** From Tidepost's records, explain how the workflow finished with an integrated candidate, open Work, and no release. From Night Relay's records, identify exactly what connected those three decisions. The contract should handle both projects without a game-specific exception.
 

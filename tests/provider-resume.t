@@ -1,14 +1,14 @@
 #!/bin/bash
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-cli=$root/bin/recursive-servitor
+cli=$root/bin/servitor
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 export XDG_STATE_HOME="$tmp/state" FIXTURE="$tmp"
 export PATH="$tmp:$PATH" ORIGINAL=c138e113-68dc-4da0-8dce-a1a2afa399e9
 export FRESH=8580bc7b-30a6-42c5-a72d-3364713a560a
-unset RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN
+unset SERVITOR_GENERATION SERVITOR_COUNTDOWN
 cat > at <<'SH'
 #!/bin/sh
 exec /bin/sh
@@ -46,7 +46,7 @@ echo 'text adapter done'
 SH
 chmod +x at codex copilot
 printf 'Pinned task and review findings\n' > context
-run_id() { sed -n 's/^recursive-servitor monitor //p' log; }
+run_id() { sed -n 's/^servitor monitor //p' log; }
 check_attempts() {
   local id=$1
   "$cli" run sessions "$id" | perl -MJSON::PP -ne '
@@ -70,7 +70,7 @@ resumed=$(run_id)
 [ "$(cat calls)" = resume ]
 grep -qx 'Pinned task and review findings' resume-input
 EXPECT_MODES=resumed EXPECT_HANDLES=$ORIGINAL EXPECT_SOURCE=$source check_attempts "$resumed"
-echo 'ok 1 - Codex resumes the selected attempt with the full prompt and a new RSCLI run ID'
+echo 'ok 1 - Codex resumes the selected attempt with the full prompt and a new ServitorCLI run ID'
 
 : > calls
 continue_run --provider copilot > output 2>log
@@ -88,10 +88,10 @@ echo 'ok 3 - definitive missing-session response allows one fresh attempt'
 
 : > calls
 status=0
-SCENARIO=ambiguous RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK=copilot continue_run > output 2>log || status=$?
+SCENARIO=ambiguous SERVITOR_CODEX_FALLBACK=copilot continue_run > output 2>log || status=$?
 [ "$status" = 75 ]
 [ "$(cat calls)" = resume ]
-ambiguous=$(sqlite3 "$XDG_STATE_HOME/recursiveservitorcli/runs.sqlite3" \
+ambiguous=$(sqlite3 "$XDG_STATE_HOME/servitor/runs.sqlite3" \
   "SELECT run_id FROM run_continuations ORDER BY rowid DESC LIMIT 1")
 EXPECT_MODES=resume_requested EXPECT_HANDLES=- EXPECT_SOURCE=$source check_attempts "$ambiguous"
 echo 'ok 4 - ambiguous resume failure avoids retries and fallback dispatch'

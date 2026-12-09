@@ -7,14 +7,14 @@ use FindBin;
 use JSON::PP;
 use POSIX qw(_exit);
 
-my $cli = "$FindBin::Bin/../bin/recursive-servitor";
+my $cli = "$FindBin::Bin/../bin/servitor";
 my $tmp = tempdir(CLEANUP => 1);
 local $ENV{XDG_STATE_HOME} = "$tmp/state";
 
 sub call_cli {
     open my $fh, '-|', $cli, @_ or die $!;
     my @out = map { decode_json($_) } <$fh>;
-    close $fh or die "recursive-servitor @_ failed";
+    close $fh or die "servitor @_ failed";
     return @out;
 }
 sub telos { return call_cli('telos', @_); }

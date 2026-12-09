@@ -1,7 +1,7 @@
 #!/bin/bash
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-cli=$root/bin/recursive-servitor
+cli=$root/bin/servitor
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"

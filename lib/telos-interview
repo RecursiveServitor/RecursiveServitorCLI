@@ -9,14 +9,14 @@ use Encode qw(decode FB_CROAK);
 use JSON::PP;
 
 my $help = <<'HELP';
-Usage: recursive-servitor telos interview COMMAND [options]
+Usage: servitor telos interview COMMAND [options]
   start --brief-file PATH (--title TITLE | --spec-id SPEC --expected REV) [--id ID] [--provider NAME]
   show --id ID [--history]
   answer --id ID --expected SEQ --operation-id OP --answer-file PATH
   request-changes --id ID --expected SEQ --operation-id OP --changes-file PATH
   approve --id ID --expected SEQ --operation-id OP --draft-revision SHA
 Files contain UTF-8 Markdown. Use - for stdin. Successful commands emit JSON.
-Run the project controller with "recursive-servitor servitor run" to process automatic stages.
+Run the project controller with "servitor run" to process automatic stages.
 HELP
 my $cmd = shift // '';
 if ($cmd eq '--help' || $cmd eq '-h' || grep { $_ eq '--help' } @ARGV) { print $help; exit }

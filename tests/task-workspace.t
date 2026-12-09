@@ -53,7 +53,7 @@ ok(!eval {invoke('a','checkpoint','one');1},'unavailable remote blocks handoff')
 is(contents("$one/new-file"),"last edit\n",'failed sync preserves local edits');
 git('-C',"$tmp/a",'remote','set-url','origin',"$tmp/remote");
 my $final=invoke('a','checkpoint','one')->{revision};
-my ($ref)=git('-C',"$tmp/a",'ls-remote','--heads','origin','refs/heads/rscli/tasks/*') =~ /\t(\S+)/;
+my ($ref)=git('-C',"$tmp/a",'ls-remote','--heads','origin','refs/heads/servitor/tasks/*') =~ /\t(\S+)/;
 git('--git-dir',"$tmp/remote",'update-ref',$ref,$base,$final);
 ok(!eval {invoke('a','checkpoint','one');1},'divergent remote branch blocks replay');
 is(git('--git-dir',"$tmp/remote",'rev-parse',$ref),$base,'divergent remote branch is preserved');
@@ -72,15 +72,15 @@ is(invoke('a','remove','one')->{state},'removed','cleanup retry retires the owne
 ok(!-d $one && -d $two,'only the completed task checkout is removed');
 is(git('--git-dir',"$tmp/remote",'for-each-ref','--format=%(refname)',$ref),'','remote task ref removed');
 is(invoke('a','remove','one')->{state},'removed','cleanup replays');
-is(git('--git-dir',"$tmp/remote",'for-each-ref','--format=%(objectname)','refs/tags/rscli/candidates'),$rev,
+is(git('--git-dir',"$tmp/remote",'for-each-ref','--format=%(objectname)','refs/tags/servitor/candidates'),$rev,
     'submitted checkpoint survives later revisions and task cleanup on the remote');
-is(git('-C',"$tmp/a",'for-each-ref','--format=%(objectname)','refs/tags/rscli/candidates'),$rev,
+is(git('-C',"$tmp/a",'for-each-ref','--format=%(objectname)','refs/tags/servitor/candidates'),$rev,
     'local candidate is pinned independently of the task');
 ok(!eval {invoke('a','open','one');1},'retired acquisition remains closed');
 {
-    local $ENV{RECURSIVE_SERVITOR_CLI_CONTROL_PROJECT}="dir:$tmp/plain";
+    local $ENV{SERVITOR_CONTROL_PROJECT}="dir:$tmp/plain";
     mkdir "$tmp/plain" or die $!;
-    mkdir "$tmp/plain/.recursive-servitor" or die $!;
+    mkdir "$tmp/plain/.servitor" or die $!;
     ok(!eval { TaskWorkspace::configuration(); 1 },'a non-Git project needs a provider');
     put("$tmp/plain/backend", <<'PROVIDER');
 #!/usr/bin/env perl
@@ -89,7 +89,7 @@ my $request = decode_json(do { local $/; <STDIN> });
 print encode_json({revision=>"$request->{store}/$request->{task}",candidate_key=>$request->{candidate_key}});
 PROVIDER
     chmod 0755,"$tmp/plain/backend" or die $!;
-    put("$tmp/plain/.recursive-servitor/workspace.json",'{"provider":"./backend","options":{"store":"archive"}}');
+    put("$tmp/plain/.servitor/workspace.json",'{"provider":"./backend","options":{"store":"archive"}}');
     my $request = "$tmp/plain/request";
     put($request,'{"task":"task-1","candidate_key":"visit-1"}');
     open my $output,'-|','sh','-c','exec "$1" checkpoint < "$2"','sh',"$FindBin::Bin/../workspace",$request or die $!;

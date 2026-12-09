@@ -4,7 +4,7 @@ use warnings;
 use JSON::PP;
 use Cwd qw(abs_path);
 use File::Path qw(make_path);
-our $dir = ($ENV{XDG_STATE_HOME} || "$ENV{HOME}/.local/state") . '/recursiveservitorcli';
+our $dir = ($ENV{XDG_STATE_HOME} || "$ENV{HOME}/.local/state") . '/servitor';
 our $db = "$dir/runs.sqlite3";
 sub quote_sql {
     my ($s) = @_;

@@ -5,27 +5,27 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 export PATH="$tmp:$root/bin:$PATH" XDG_STATE_HOME="$tmp/state" TEST_DIR="$tmp"
-unset RECURSIVE_SERVITOR_CLI_RUN_ID RECURSIVE_SERVITOR_CLI_GENERATION RECURSIVE_SERVITOR_CLI_COUNTDOWN RECURSIVE_SERVITOR_CLI_CODEX_FALLBACK
+unset SERVITOR_RUN_ID SERVITOR_GENERATION SERVITOR_COUNTDOWN SERVITOR_CODEX_FALLBACK
 printf '#!/bin/sh\nexec /bin/sh\n' > at
 cat > codex <<'SH'
 #!/bin/sh
 set -eu
-case "$RECURSIVE_SERVITOR_CLI_GENERATION:$RECURSIVE_SERVITOR_CLI_COUNTDOWN" in
+case "$SERVITOR_GENERATION:$SERVITOR_COUNTDOWN" in
   0:3)
     cat > root-input
-    recursive-servitor schedule --reuse --role 'new role.md' > role-only
-    recursive-servitor schedule --reuse --file 'new file' --file second > files-only
-    recursive-servitor schedule --reuse --provider copilot > provider-only
-    recursive-servitor schedule --reuse --provider copilot --role 'new role.md' --file 'new file' --prompt handoff > combined
-    recursive-servitor job --command printf --arg job-evidence | recursive-servitor schedule --provider codex --continue > job-then-reuse
+    servitor schedule --reuse --role 'new role.md' > role-only
+    servitor schedule --reuse --file 'new file' --file second > files-only
+    servitor schedule --reuse --provider copilot > provider-only
+    servitor schedule --reuse --provider copilot --role 'new role.md' --file 'new file' --prompt handoff > combined
+    servitor job --command printf --arg job-evidence | servitor schedule --provider codex --continue > job-then-reuse
     ;;
   1:2)
-    cat > "child-$RECURSIVE_SERVITOR_CLI_RUN_ID"
-    cat "child-$RECURSIVE_SERVITOR_CLI_RUN_ID"
-    if grep -Fxq job-evidence "child-$RECURSIVE_SERVITOR_CLI_RUN_ID"; then
-      recursive-servitor schedule --reuse --role 'new role.md' --file second --prompt post-job > after-job
-    elif grep -Fxq new-file "child-$RECURSIVE_SERVITOR_CLI_RUN_ID"; then
-      recursive-servitor schedule --reuse --file 'new file' --file second > repeated
+    cat > "child-$SERVITOR_RUN_ID"
+    cat "child-$SERVITOR_RUN_ID"
+    if grep -Fxq job-evidence "child-$SERVITOR_RUN_ID"; then
+      servitor schedule --reuse --role 'new role.md' --file second --prompt post-job > after-job
+    elif grep -Fxq new-file "child-$SERVITOR_RUN_ID"; then
+      servitor schedule --reuse --file 'new file' --file second > repeated
     fi
     ;;
   *) cat ;;
@@ -43,7 +43,7 @@ printf 'old-file\n' > 'old file'
 printf 'new-file\n' > 'new file'
 printf 'second-file\n' > second
 echo '1..6'
-recursive-servitor schedule --provider codex --role 'old role.md' --file 'old file' --prompt initial-task --generation 0 --countdown 3
+servitor schedule --provider codex --role 'old role.md' --file 'old file' --prompt initial-task --generation 0 --countdown 3
 has() { grep -Fxq "$2" "$1"; }
 lacks() { if grep -Fxq "$2" "$1"; then return 1; fi; }
 has role-only initial-task
@@ -77,20 +77,20 @@ for value in new-role second-file job-evidence 'Exit status: 0' post-job initial
 lacks after-job original-role
 lacks after-job old-file
 echo 'ok 5 - repeated replacement does not accumulate files and job evidence survives'
-export RECURSIVE_SERVITOR_CLI_GENERATION=1 RECURSIVE_SERVITOR_CLI_COUNTDOWN=2
-export RECURSIVE_SERVITOR_CLI_CALLER_PROMPT="$tmp/legacy-prompt" RECURSIVE_SERVITOR_CLI_WORKER="$root/providers/codex"
+export SERVITOR_GENERATION=1 SERVITOR_COUNTDOWN=2
+export SERVITOR_CALLER_PROMPT="$tmp/legacy-prompt" SERVITOR_WORKER="$root/providers/codex"
 printf 'legacy literal\n' > legacy-prompt
 for args in role file; do
-  if recursive-servitor schedule --reuse "--$args" 'new role.md' > legacy-output 2> legacy-error; then exit 1; fi
+  if servitor schedule --reuse "--$args" 'new role.md' > legacy-output 2> legacy-error; then exit 1; fi
   grep -Fq 'legacy input snapshot' legacy-error
 done
-export RECURSIVE_SERVITOR_CLI_CALLER_MANIFEST="$tmp/legacy-manifest"
+export SERVITOR_CALLER_MANIFEST="$tmp/legacy-manifest"
 printf 'literal %s\n' "$(printf 'legacy literal\n' | base64 -w0)" > legacy-manifest
 for args in role file; do
-  if recursive-servitor schedule --reuse "--$args" 'new role.md' > legacy-output 2> legacy-error; then exit 1; fi
+  if servitor schedule --reuse "--$args" 'new role.md' > legacy-output 2> legacy-error; then exit 1; fi
   grep -Fq 'legacy input manifest' legacy-error
 done
-recursive-servitor schedule --reuse --provider copilot --countdown 0 > legacy-output
+servitor schedule --reuse --provider copilot --countdown 0 > legacy-output
 has legacy-output legacy-literal || has legacy-output 'legacy literal'
 has legacy-output provider-copilot
 echo 'ok 6 - legacy input can be inherited but cannot be ambiguously replaced'

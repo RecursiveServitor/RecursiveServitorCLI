@@ -9,7 +9,7 @@ use POSIX qw(_exit);
 use Test::More;
 use Time::HiRes qw(sleep time);
 
-my $cli = "$FindBin::Bin/../bin/recursive-servitor";
+my $cli = "$FindBin::Bin/../bin/servitor";
 my $root = tempdir(CLEANUP => 1);
 my $sqlite = (grep { -x $_ } map { "$_/sqlite3" } split /:/, $ENV{PATH})[0] // die "sqlite3 missing\n";
 mkdir "$root/bin" or die $!;
@@ -48,7 +48,7 @@ sub call {
     die "@_ failed: " . join("\n",lines("$ENV{SERVITOR_FIXTURE}/cli.log")) . "\n" if $status;
     return $rows;
 }
-sub step { return call('servitor','step','--policy',"$ENV{SERVITOR_FIXTURE}/policy")->[0]; }
+sub step { return call('step','--policy',"$ENV{SERVITOR_FIXTURE}/policy")->[0]; }
 sub info { return call('workflow','instance','show','--id','task')->[0]; }
 sub spin {
     my ($limit,$until) = @_;
@@ -115,7 +115,7 @@ sub fault_step {
     local $ENV{SERVITOR_TEST_CUT_READY} = $ready;
     local $ENV{SERVITOR_TEST_CUT_MARKER} = "$ENV{SERVITOR_FIXTURE}/cut";
     unlink $ENV{SERVITOR_TEST_CUT_MARKER};
-    my ($status,$rows) = invoke('servitor','step','--policy',"$ENV{SERVITOR_FIXTURE}/policy");
+    my ($status,$rows) = invoke('step','--policy',"$ENV{SERVITOR_FIXTURE}/policy");
     if ($status) {
         die "Unexpected step failure for $event (status $status)\n" unless ($status & 127) == 9
             && ((lines($ENV{SERVITOR_TEST_CUT_MARKER}))[0] // '') eq $event;
@@ -141,7 +141,7 @@ subtest 'controller killed while detached executor is active' => sub {
         my $queued = call('queue','list')->[0];
         ok($queued, 'queue item committed before its controller receipt');
         ok(run_to_cut('launch_dispatched',"$dir/entered-0"),'SIGKILL before the launch receipt');
-        my $action = call('servitor','action','list')->[0];
+        my $action = call('action','list')->[0];
         is($action->{state},'launch_requested','launch receipt did not commit');
         is(step()->{event},'launch_receipt','fresh controller sees the existing process');
         unlink "$dir/hold-0" or die $!;
@@ -162,9 +162,9 @@ subtest 'runner disappears before a durable result' => sub {
         ok(spin(30,sub { -f "$dir/entered-0" }),'executor reached the start gate');
         my ($runner) = lines("$dir/entered-0");
         ok($runner && kill('KILL',-$runner),'killed detached runner and executor process group');
-        ok(spin(30,sub { call('servitor','status')->[0]{actions}[0]{blocker} }),
+        ok(spin(30,sub { call('status')->[0]{actions}[0]{blocker} }),
             'next step records the missing result as a blocker');
-        like(call('servitor','status')->[0]{actions}[0]{blocker},qr/without a durable result/,
+        like(call('status')->[0]{actions}[0]{blocker},qr/without a durable result/,
             'lost run is visible as ambiguous');
         is(info()->{sequence},0,'workflow stays on the unresolved visit');
         is(scalar(lines("$dir/entries")),1,'controller does not replay a possibly executed launch');
@@ -176,16 +176,16 @@ subtest 'completed result from a superseded visit stays historical' => sub {
         my ($dir) = @_;
         put("$dir/hold-0",'');
         ok(spin(30,sub { -f "$dir/entered-0" }),'first visit launched');
-        my $old = call('servitor','action','list')->[0]{id};
+        my $old = call('action','list')->[0]{id};
         call('workflow','transition','apply','--id','task','--expected',0,
             '--operation-id','operator','--name','again','--ref','result=visit:0');
-        ok(spin(30,sub { call('servitor','action','show',$old)->[0]{state} eq 'superseded' }),
+        ok(spin(30,sub { call('action','show',$old)->[0]{state} eq 'superseded' }),
             'operator transition supersedes the earlier running visit');
         unlink "$dir/hold-0" or die $!;
         ok(spin(85,sub { info()->{state} eq 'done' }),'later visit makes progress');
         my @first = grep { $_->{expected} == 0 } @{history()};
         is_deeply([map { $_->{operation_id} } @first],['operator'],'late result never gains a second transition');
-        is(call('servitor','action','show',$old)->[0]{data}{result}{refs}{result},'visit:0',
+        is(call('action','show',$old)->[0]{data}{result}{refs}{result},'visit:0',
             'late output is still inspectable');
     });
 };
@@ -234,7 +234,7 @@ sub property {
             };
             for my $operation (@trace) {
                 if ($operation eq 'pause' || $operation eq 'resume') {
-                    call('servitor',$operation);
+                    call($operation);
                 } elsif ($operation eq 'stale') {
                     my $seq = info()->{sequence};
                     if ($seq) {
@@ -256,7 +256,7 @@ sub property {
                 }
                 $check->($operation eq 'cut:submission_receipt') unless $operation eq 'pause' || $operation eq 'resume';
             }
-            call('servitor','resume');
+            call('resume');
             die "delivery failed to converge\n" unless info()->{state} eq 'done'
                 || spin(85,sub { ($_[0]{event} // '') eq 'transition_receipt' && info()->{state} eq 'done' });
             $check->(1);

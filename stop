@@ -6,7 +6,7 @@ use lib "$FindBin::Bin/lib";
 use Runs;
 use POSIX qw(SIGSTOP SIGKILL SIGCONT);
 use Errno qw(ESRCH);
-my $usage = "Usage: recursive-servitor stop --run-id ID\nStop this run and its descendants. Use a full ID or a unique prefix.\n";
+my $usage = "Usage: servitor stop --run-id ID\nStop this run and its descendants. Use a full ID or a unique prefix.\n";
 if (@ARGV == 1 && $ARGV[0] =~ /^(?:-h|--help)$/) { print $usage; exit }
 shift @ARGV if @ARGV == 2 && $ARGV[0] eq '--run-id';
 die $usage unless @ARGV == 1 && $ARGV[0] =~ /\A[0-9a-f-]+\z/;
@@ -81,7 +81,7 @@ sub terminate_tree {
 sub owned_job {
     my ($id,$at) = @_;
     open my $script, '-|', 'at', '-c', $at or return;
-    my $owned = grep { /^RECURSIVE_SERVITOR_CLI_RUN_ID=\Q$id\E;\s*export RECURSIVE_SERVITOR_CLI_RUN_ID\s*$/ } <$script>;
+    my $owned = grep { /^SERVITOR_RUN_ID=\Q$id\E;\s*export SERVITOR_RUN_ID\s*$/ } <$script>;
     return unless close($script);
     return $owned ? 1 : 0;
 }
@@ -105,7 +105,7 @@ sub clean_directory {
     my @st = lstat($dir);
     return if !@st && $!{ENOENT};
     unless (@st && -d _ && $st[4] == $< && "$st[0]:$st[1]" eq $r->{stamp}
-            && $dir =~ m{/recursiveservitorcli\.[[:alnum:]]+\z}) {
+            && $dir =~ m{/servitor\.[[:alnum:]]+\z}) {
         problem("Cannot verify run directory for $r->{id}\n"); return;
     }
     for my $name (qw(prompt footer job input output manifest evidence)) {

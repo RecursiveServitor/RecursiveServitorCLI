@@ -7,7 +7,7 @@ use FindBin;
 use JSON::PP;
 use POSIX qw(_exit);
 
-my $cli = "$FindBin::Bin/../bin/recursive-servitor";
+my $cli = "$FindBin::Bin/../bin/servitor";
 my $tmp = tempdir(CLEANUP => 1);
 local $ENV{XDG_STATE_HOME} = "$tmp/state";
 sub rows {
