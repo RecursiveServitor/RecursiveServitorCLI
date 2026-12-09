@@ -246,6 +246,8 @@ ID and inputs to recover the original receipt. To pass review findings to
 another executor, read the rejection transition's `refs.findings` and resolve
 the pinned work reference through Telos.
 
+Try the [workflow examples](docs/workflow-examples/README.md) for a runnable review loop and a brief-to-release project.
+
 ### Recover queue submissions
 
 Register a handoff for an active visit before submitting work. The response

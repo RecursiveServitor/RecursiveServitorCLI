@@ -1,0 +1,10 @@
+{
+  "initial": "drafting",
+  "states": ["drafting", "reviewing", "done"],
+  "terminal": ["done"],
+  "transitions": [
+    {"from": "drafting", "name": "submit", "to": "reviewing", "requires": ["draft"]},
+    {"from": "reviewing", "name": "request_changes", "to": "drafting", "requires": ["findings"]},
+    {"from": "reviewing", "name": "approve", "to": "done", "requires": ["verdict"]}
+  ]
+}

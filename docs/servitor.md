@@ -110,6 +110,8 @@ The [delivery workflow](delivery-workflow.json) defines the branches.
 failed test, review rejection, pinned work handoff, Git publication, lost
 receipt replay and foreground reconciliation.
 
+See the [workflow examples](workflow-examples/README.md) for a project that used scheduled providers, a test command and a release command in the same workflow.
+
 ## Task workspaces
 
 Each Telos task gets one workspace. A Git project defaults to a linked,
