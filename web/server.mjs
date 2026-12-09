@@ -197,6 +197,16 @@ async function api(req, url) {
         )
       )[0];
     }
+    if (parts.length === 3 && op === "archive")
+      return one(
+        "telos",
+        "interview",
+        "archive",
+        "--id",
+        id,
+        "--expected",
+        number(b.expected, 0),
+      );
     const field = {
       answer: "answer",
       "request-changes": "changes",

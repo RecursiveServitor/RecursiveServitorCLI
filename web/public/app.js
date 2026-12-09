@@ -205,6 +205,7 @@ function draw() {
   index = new Map(graph.nodes.map((n) => [n.key, n]));
   shown = new Set(
     graph.nodes
+      .filter((n) => expanded || !n.archived)
       .filter(
         (n) =>
           expanded ||
@@ -256,7 +257,7 @@ function draw() {
   for (const b of existing.values()) b.remove();
   drawEdges();
   camera();
-  $("tools").hidden = !shown.size;
+  $("tools").hidden = !graph.nodes.length;
   $("new").hidden = !shown.size;
   composer.hidden = !!shown.size && !composing;
   $("dismiss").hidden = !shown.size;
@@ -345,7 +346,11 @@ function renderInterview(n, s) {
     return;
   }
   detail.append(
-    el("div", readable(s.state) + " · visit " + s.sequence, "meta"),
+    el(
+      "div",
+      readable(s.archived ? "archived" : s.state) + " · visit " + s.sequence,
+      "meta",
+    ),
   );
   if (s.blocker) detail.append(el("p", s.blocker));
   if (s.state === "awaiting_answer") detail.append(markdown(s.questions));
@@ -370,7 +375,18 @@ function renderInterview(n, s) {
         "primary",
       ),
     );
-  if (s.actions.length) {
+  if (s.actions.includes("archive")) {
+    detail.append(
+      btn("Archive failed interview", () =>
+        submit({
+          url: "interviews/" + enc(s.id) + "/archive",
+          body: { expected: s.sequence },
+          archive: true,
+          id: s.id,
+        }),
+      ),
+    );
+  } else if (s.actions.length) {
     const area = el("textarea");
     area.setAttribute(
       "aria-label",
@@ -584,6 +600,13 @@ async function submit(item) {
   save(sessionStorage, "pending", item);
   try {
     await request(item.url, item.body);
+    if (item.archive) {
+      save(sessionStorage, "pending", null);
+      closePanel();
+      notice("Interview archived. Open Activity to inspect it.");
+      await refresh();
+      return;
+    }
     if (item.placement) positions["brief:" + item.id] = item.placement;
     save(sessionStorage, "pending", null);
     save(sessionStorage, item.draftKey, null);

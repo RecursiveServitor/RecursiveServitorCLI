@@ -34,6 +34,7 @@ Usage: servitor COMMAND [options]
   action list [--instance ID] [--state STATE]
   action show ID
   action history ID
+  action archive --instance ID --expected SEQ
   event list [--after CURSOR]
 Read commands accept --json. Writes and inspection both emit JSON lines.
 HELP
@@ -49,6 +50,7 @@ my %options = (
     'effect confirm' => [qw(id=s target=s candidate=s release=s authority=s reason=s)],
     step => [qw(policy=s)], run => [qw(policy=s interval=i)], pause => [], resume => [],
     status => [qw(json)], 'workspace list' => [qw(json)], 'action list' => [qw(instance=s state=s json)],
+    'action archive' => [qw(instance=s expected=s)],
     'action show' => [qw(json)], 'action history' => [qw(json)], 'event list' => [qw(after=s json)],
 );
 my %opt;
@@ -763,6 +765,25 @@ sub advance {
     die "Unknown control state $state\n";
 }
 
+sub archive_interview {
+    my ($id,$seq) = @opt{qw(instance expected)};
+    die "Expected an interview ID and visit sequence\n"
+        unless defined $id && length $id && defined $seq && $seq =~ /\A[0-9]{1,18}\z/;
+    my ($action) = @{actions('instance=' . sql_text($id) . " AND sequence=" . (0+$seq))};
+    if ($action && $action->{data}{archive}) {
+        return {action=>$action->{id},state=>'archived',event=>'interview_archived'};
+    }
+    my ($instance) = @{component('workflow','instance','show','--id',$id)} if $action;
+    unless ($instance && TelosInterview::can_archive($instance,$action)) {
+        print STDERR "Only the current failed assessment can be archived\n";
+        exit 49;
+    }
+    my $reason = $action->{blocker} // 'Executor failed';
+    $action->{data}{archive} = {reason=>$reason};
+    record($action,'recorded','interview_archived',$reason);
+    return {action=>$action->{id},state=>'archived',event=>'interview_archived'};
+}
+
 sub advance_one {
     my ($action,$lock) = @_;
     my $result = eval {
@@ -850,10 +871,11 @@ if ($command eq 'status') {
 } else {
     StateDB::init($db,"$FindBin::Bin/lib/servitor.sql",3);
     make_path($directory);
-    if ($command eq 'pause' || $command eq 'resume' || $command =~ /^effect /) {
+    if ($command eq 'pause' || $command eq 'resume' || $command =~ /^effect / || $command eq 'action archive') {
         open my $lock, '>>', "$directory/controller.lock" or die "Controller lock: $!\n";
         flock($lock,LOCK_EX | LOCK_NB) or do { print STDERR "Controller step in progress\n"; exit 75 };
         if ($command =~ /^effect /) { line(resolve_effect()); exit }
+        if ($command eq 'action archive') { line(archive_interview()); exit }
         my $pause = $command eq 'pause' ? 1 : 0;
         save("INSERT INTO control VALUES($project,$pause)
               ON CONFLICT(project) DO UPDATE SET paused=excluded.paused;");

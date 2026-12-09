@@ -13,7 +13,7 @@ use JSON::PP;
 my $help = <<'HELP';
 Usage: servitor telos COMMAND [options]
   graph [--node KEY]     Read the project canvas or one subject.
-  interview {start|show|answer|request-changes|approve} [options] (see interview --help)
+  interview {start|show|answer|request-changes|approve|archive} [options] (see interview --help)
   spec receipt --operation-id ID
   spec publish [--title TITLE | --id SPEC --expected REV] --body-file PATH [--operation-id ID]
   spec list

@@ -12,6 +12,7 @@ my $help = <<'HELP';
 Usage: servitor telos interview COMMAND [options]
   start --brief-file PATH (--title TITLE | --spec-id SPEC --expected REV) [--id ID] [--provider NAME]
   show --id ID [--history]
+  archive --id ID --expected SEQ
   answer --id ID --expected SEQ --operation-id OP --answer-file PATH
   request-changes --id ID --expected SEQ --operation-id OP --changes-file PATH
   approve --id ID --expected SEQ --operation-id OP --draft-revision SHA
@@ -23,6 +24,7 @@ if ($cmd eq '--help' || $cmd eq '-h' || grep { $_ eq '--help' } @ARGV) { print $
 my %options = (
     start=>[qw(brief-file=s title=s spec-id=s expected=s id=s provider=s)],
     show=>[qw(id=s history)],
+    archive=>[qw(id=s expected=s)],
     answer=>[qw(id=s expected=s operation-id=s answer-file=s)],
     'request-changes'=>[qw(id=s expected=s operation-id=s changes-file=s)],
     approve=>[qw(id=s expected=s operation-id=s draft-revision=s)],
@@ -66,6 +68,10 @@ sub start {
 }
 sub visit {
     my $id = need('id');
+    if ($cmd eq 'archive') {
+        my ($receipt) = TelosInterview::rows('servitor','action','archive','--instance',$id,'--expected',need('expected'));
+        return $receipt;
+    }
     my ($i,$history) = TelosInterview::snapshot($id);
     my $last = $history->[-1];
     if ($cmd eq 'show') {
@@ -85,7 +91,13 @@ sub visit {
             $i->{spec_ref} = $last->{refs}{release};
         } elsif ($i->{state} eq 'publishing' || $i->{state} eq 'assessing') {
             my ($action) = grep { $_->{sequence} == $i->{sequence} } TelosInterview::rows('servitor','action','list','--instance',$id);
-            $i->{blocker} = $action->{blocker} if $action && defined $action->{blocker};
+            if ($action && $action->{data}{archive}) {
+                $i->{archived} = JSON::PP::true;
+                $i->{blocker} = $action->{data}{archive}{reason};
+            } elsif ($action) {
+                $i->{blocker} = $action->{blocker} if defined $action->{blocker};
+                $i->{actions} = ['archive'] if TelosInterview::can_archive($i,$action);
+            }
         }
         $i->{history} = $history if $o{history};
         return $i;

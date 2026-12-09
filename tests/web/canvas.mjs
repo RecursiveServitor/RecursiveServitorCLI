@@ -218,9 +218,45 @@ try {
   await page.reload();
   await task.waitFor();
   assert.equal(await left(), moved);
+  const failed = "fixture-failed-interview";
+  const reject = join(dir, "at");
+  writeFileSync(reject, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  env.PATH = dir + ":" + process.env.PATH;
+  writeFileSync(join(dir, "failed-brief"), "Keep this brief in the archive.");
+  call("telos", "interview", "start", "--id", failed, "--title", "Failed interview",
+    "--brief-file", "failed-brief");
+  for (let i = 0; i < 30; i++) {
+    call("step");
+    const snapshot = call("telos", "interview", "show", "--id", failed);
+    if (snapshot.actions.includes("archive")) break;
+    if (i === 29) assert.fail("Failed assessment never became archivable");
+    if (snapshot.blocker) await new Promise((resolve) => setTimeout(resolve, 5500));
+  }
+  const staleArchive = spawnSync(
+    cli,
+    ["telos", "interview", "archive", "--id", failed, "--expected", "1"],
+    { cwd: dir, env: { ...env, SERVITOR_API_ERRORS: "1" } },
+  );
+  assert.equal(staleArchive.status, 49);
+  await page.goto(url + "#interview:" + failed);
+  await page.reload();
+  await page.getByRole("button", { name: "Archive failed interview" }).click();
+  const failedNode = page.locator(`[data-key="interview:${failed}"]`);
+  await failedNode.waitFor({ state: "hidden" });
+  await page.reload();
+  await page.getByRole("button", { name: "Activity" }).click();
+  await page.getByRole("button", { name: "Fit", exact: true }).click();
+  await failedNode.click();
+  await page.getByText("archived · visit 0", { exact: true }).waitFor();
+  const archived = call("telos", "interview", "show", "--id", failed, "--history");
+  assert.equal(archived.archived, true);
+  const replay = call("telos", "interview", "archive", "--id", failed, "--expected", "0");
+  assert.equal(replay.state, "archived");
+  assert.equal(call("status").actions.some((a) => a.instance === failed), false);
+  assert.equal(archived.brief, "Keep this brief in the archive.");
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: new brief, replay, stale tab, proposal and base diffs, mobile approval, pinned publication and derived work evidence",
+    "PASS: new brief, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence and failed interview archival",
   );
 } finally {
   await browser?.close();

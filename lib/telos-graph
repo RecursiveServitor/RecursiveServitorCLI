@@ -79,13 +79,27 @@ for my $r (rows('workflow',"SELECT a.instance,a.ref id,b.ref rev FROM instance_r
 for my $r (rows('workflow',"SELECT parent,child FROM child_requests WHERE project=$project")) {
     edge($instances{$r->{parent}},$instances{$r->{child}},'started');
 }
-for my $r (rows('servitor',"SELECT id,instance,state,blocker,json_extract(data,'\$.visit') visit,json_extract(data,'\$.queue_id') queue_id,
-    json_extract(data,'\$.run_id') run_id,json_extract(data,'\$.provider') provider,json_extract(data,'\$.refs.work') work FROM actions WHERE project=$project ORDER BY rowid")) {
+my @actions = rows('servitor',"SELECT id,instance,sequence,state,blocker,json_extract(data,'\$.visit') visit,json_extract(data,'\$.queue_id') queue_id,
+    json_extract(data,'\$.run_id') run_id,json_extract(data,'\$.provider') provider,json_extract(data,'\$.refs.work') work,
+    json_type(data,'\$.archive') AS archive FROM actions WHERE project=$project ORDER BY rowid");
+my %archived = map { $_->{instance} => 1 } grep {
+    my $interview = $nodes{"interview:$_->{instance}"};
+    $_->{archive} && $interview && $_->{sequence} == $interview->{sequence}
+} @actions;
+for my $n (values %nodes) {
+    if ($n->{kind} =~ /\A(?:interview|brief|draft)\z/ && $archived{$n->{id}}) {
+        $n->{archived} = JSON::PP::true;
+        $n->{state} = 'archived' if $n->{kind} eq 'interview';
+    }
+}
+for my $r (@actions) {
     my $key=node("action:$r->{id}",'activity',$r->{visit}//'Controller action',$r->{state},%$r);
+    $nodes{$key}{archived} = JSON::PP::true if $archived{$r->{instance}};
     edge($instances{$r->{instance}},$key,'dispatch');
     edge($r->{work},$key,'dispatch');
     if ($r->{run_id}) {
         node("run:$r->{run_id}",'run',$r->{provider}//'Executor','scheduled',id=>$r->{run_id});
+        $nodes{"run:$r->{run_id}"}{archived} = JSON::PP::true if $archived{$r->{instance}};
         edge($key,"run:$r->{run_id}",'scheduled');
     }
 }

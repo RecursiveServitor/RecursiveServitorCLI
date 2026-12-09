@@ -28,6 +28,14 @@ sub policy {
     };
 }
 
+sub can_archive {
+    my ($instance,$action) = @_;
+    return $instance->{definition} eq $definition && $instance->{state} eq 'assessing'
+        && $action && $action->{sequence} == $instance->{sequence}
+        && $action->{state} eq 'delivered'
+        && ($action->{data}{result}{outcome} // '') eq 'executor_error';
+}
+
 sub rows {
     my ($component,@args) = @_;
     @args = map { utf8::is_utf8($_) ? encode_utf8($_) : $_ } @args;
