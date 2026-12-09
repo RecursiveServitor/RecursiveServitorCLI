@@ -16,4 +16,9 @@ CREATE TABLE IF NOT EXISTS events (
     previous TEXT, state TEXT NOT NULL, event TEXT NOT NULL, detail TEXT, at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_project ON events(project,sequence);
-PRAGMA user_version=1;
+CREATE TABLE IF NOT EXISTS task_workspaces (
+    project TEXT NOT NULL, task TEXT NOT NULL, config TEXT NOT NULL,
+    owner TEXT, revision TEXT, state TEXT NOT NULL DEFAULT 'open', blocker TEXT, retry_at INTEGER,
+    PRIMARY KEY(project,task)
+);
+PRAGMA user_version=2;

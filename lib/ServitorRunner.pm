@@ -61,6 +61,9 @@ sub dispatch_is_current {
     my $visit = component_row('workflow','instance','show','--id',$request->{instance});
     my $claim = component_row('queue','first','--id',$request->{queue_id},
         '--claim-token',$request->{launch_id});
+    if ($request->{task}) {
+        return 0 unless component_row('telos','work','show','--id',$request->{task})->{state} eq 'open';
+    }
     return $visit->{sequence} == $request->{sequence} && $claim;
 }
 
@@ -69,6 +72,14 @@ sub run_once {
     open my $lock, '>>', "$dir/launch.lock" or die "Launch lock: $!\n";
     return unless flock($lock, LOCK_EX | LOCK_NB);
     return if -f "$dir/started.json" || -f "$dir/result.json";
+    my $writer;
+    if ($request->{workspace_gate}) {
+        $ENV{RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE} = $dir;
+        $ENV{RECURSIVE_SERVITOR_CLI_CONTROL_PROJECT} = $request->{control_project};
+        open $writer,'>>',"$dir/writer.lock" or die $!;
+        flock($writer,LOCK_EX) or die $!;
+        return if -f "$dir/closed.json";
+    }
     chdir $request->{cwd} or die "Executor directory: $!\n";
     unless (dispatch_is_current($request)) {
         publish($dir, 'result.json', {outcome => 'dispatch_superseded', refs => {}});

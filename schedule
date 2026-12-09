@@ -407,6 +407,14 @@ if [ -n "${RECURSIVE_SERVITOR_CLI_AFTER_JOB:-}" ]; then
     exit 1
   fi
 fi
+if [ -n "${RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE:-}" ]; then
+  exec 8>>"$RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE/writer.lock"
+  flock -x 8
+  if [ -e "$RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE/closed.json" ]; then
+    record failed "Task workspace handoff already closed"
+    exit 1
+  fi
+fi
 if ! render > "$RECURSIVE_SERVITOR_CLI_CALLER_PROMPT"; then
   save_recovery input
   printf 'Input resolution failed. Recovery file: %s\n' "$recovery" >&2
@@ -577,9 +585,15 @@ while :; do
 done
 JOB
 } > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/submission"
+if [[ -n ${RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE:-} ]]; then
+  exec 7>>"$RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE/submit.lock"
+  flock -x 7
+  [[ ! -e $RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE/closed.json ]] || fail 'Task workspace handoff already closed.'
+fi
 if (( ! replay_submission )); then
   "$RECURSIVE_SERVITOR_CLI_RECORDER" create "$parent_run" "$provider" "$at_time" "$generation" "$run_name" "$role_path" "$((reuse || continuation))" "$source_attempt" "$digest"
 fi
+if [[ -n ${RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE:-} ]]; then exec 7>&-; fi
 receipt_file=$RECURSIVE_SERVITOR_CLI_RUN_DIR/receipt
 submit_at() {
   if (( json_receipt )); then LC_MESSAGES=C at -- "$at_time" >&2; else LC_MESSAGES=C at -- "$at_time"; fi

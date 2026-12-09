@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+case ${1:-} in
+  open|checkpoint|remove) op=$1 ;;
+  *) echo 'Usage: recursive-servitor workspace {open|checkpoint|remove} [PROVIDER] < request.json' >&2
+     case ${1:-} in -h|--help) exit 0;; *) exit 2;; esac ;;
+esac
+[ "$#" -le 2 ] || exit 2
+provider=${2:-git}
+case $provider in
+  */*) exec "$provider" "$op" ;;
+  *) entry=$(realpath -- "$0"); exec "${entry%/*}/workspace-providers/$provider" "$op" ;;
+esac

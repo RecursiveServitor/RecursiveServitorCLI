@@ -102,6 +102,9 @@ case $action in
     if [[ -n ${9:-} ]]; then
       job_sql+="INSERT INTO launch_keys(run_id,digest) VALUES($id,$(quote "$9"));"
     fi
+    if [[ -n ${RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE:-} ]]; then
+      job_sql+="INSERT INTO workspace_runs VALUES($id,$(quote "$RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE"));"
+    fi
     guard_id=$parent
     provider=$(quote "$2")
     when=$(quote "$3")
@@ -203,6 +206,8 @@ CREATE TABLE IF NOT EXISTS provider_attempts(
 CREATE INDEX IF NOT EXISTS attempts_by_run ON provider_attempts(run_id);
 CREATE TABLE IF NOT EXISTS run_continuations(run_id TEXT PRIMARY KEY, source_attempt_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS provider_resume_modes(attempt_id TEXT PRIMARY KEY, mode TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS workspace_runs(run TEXT PRIMARY KEY,gate TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS workspace_gate ON workspace_runs(gate);
 CREATE TABLE IF NOT EXISTS launch_entries(run_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS launch_keys(run_id TEXT PRIMARY KEY, digest TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_results(run_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, body TEXT NOT NULL);

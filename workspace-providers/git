@@ -1,0 +1,229 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../lib";
+use Cwd qw(abs_path);
+use Digest::SHA qw(sha256_hex);
+use Fcntl qw(:flock);
+use File::Path qw(make_path);
+use File::Temp qw(tempdir);
+use JSON::PP;
+use ProjectScope;
+use Runs;
+use ServitorRunner;
+
+umask 0077;
+my ($op) = @ARGV;
+die "Expected open, checkpoint or remove\n" unless @ARGV == 1 && $op =~ /\A(?:open|checkpoint|remove)\z/;
+my $q = decode_json(do { local $/; <STDIN> });
+my $task = $q->{task};
+die "Missing task\n" unless defined($task) && !ref($task) && length($task);
+my $digest = sha256_hex(JSON::PP->new->utf8->encode($task));
+my $dir = "$Runs::dir/workspaces/" . sha256_hex(ProjectScope::key()) . "/$digest";
+my $tree = "$dir/tree";
+my $pin = "refs/rscli/tasks/$digest";
+my $remote_ref = "refs/heads/rscli/tasks/$digest";
+make_path($dir);
+open my $lock,'>>',"$dir/lock" or die $!;
+flock($lock,LOCK_EX) or die $!;
+my $m = ServitorRunner::read_record("$dir/state");
+sub save { ServitorRunner::publish($dir,'state',$m) }
+sub git {
+    open my $f,'-|','git',@_ or die "git: $!\n";
+    local $/;
+    my $out = <$f> // '';
+    close $f or die "git @_ failed\n";
+    $out =~ s/\n\z//;
+    return $out;
+}
+sub oid {
+    my ($s) = @_;
+    die "Expected a full commit ID\n" unless defined($s) && $s =~ /\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z/;
+    return $s;
+}
+sub remote_tip {
+    my $out = git('ls-remote','--refs','--',$m->{remote},$remote_ref);
+    return '' unless length $out;
+    my ($id,$ref) = split /\t/,$out;
+    die "Unexpected remote ref\n" unless $ref eq $remote_ref;
+    return oid($id);
+}
+sub registered {
+    my $list = git('worktree','list','--porcelain','-z');
+    return index("\0$list\0","\0worktree $tree\0") >= 0;
+}
+sub identity {
+    die "Task checkout missing or replaced\n" unless -d $tree && !-l $tree && -f "$tree/.git" && registered();
+    my @stat = stat("$tree/.git");
+    return join(':',@stat[0,1],git('-C',$tree,'rev-parse','--absolute-git-dir'));
+}
+sub owned {
+    die "Task checkout identity changed\n" unless identity() eq $m->{identity};
+    die "Task checkout is on a named branch\n" unless git('-C',$tree,'rev-parse','--abbrev-ref','HEAD') eq 'HEAD';
+}
+sub open_task {
+    my $base = oid($q->{source});
+    my $remote = $q->{remote} // '';
+    die "Expected a configured Git remote name\n" if length($remote) && $remote !~ /\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z/;
+    my $receipt = defined $q->{revision} ? oid($q->{revision}) : '';
+    if (!$m) {
+        die "Workspace path occupied\n" if -e $tree || -l $tree || registered();
+        $m = {task=>$task,source=>$base,remote=>$remote,state=>'creating',start=>$receipt || $base,
+            synced=>$receipt,revision=>$receipt || $base};
+        save();
+    }
+    die "Workspace is closed\n" if $m->{state} =~ /^(removing|removed)$/;
+    die "Workspace source or remote conflict\n" unless $m->{source} eq $base && $m->{remote} eq $remote;
+    if ($m->{state} eq 'open' && $receipt && $receipt ne $m->{revision}) {
+        owned();
+        die "Cannot switch checkpoint with unpublished local work\n"
+            unless length($remote) && !$m->{pending} && $m->{revision} eq $m->{synced}
+                && snapshot() eq $m->{revision};
+        die "Remote task ref differs from the acknowledged checkpoint\n" unless remote_tip() eq $receipt;
+        git('fetch','--no-tags','--',$remote,$remote_ref);
+        $m->{incoming} = $receipt;
+        $m->{state} = 'updating';
+        save();
+    }
+    if ($m->{state} eq 'updating') {
+        owned();
+        die "Incoming checkpoint conflict\n" unless $receipt eq $m->{incoming};
+        unless (git('-C',$tree,'rev-parse','HEAD') eq $receipt) {
+            # Align the index with the acknowledged snapshot while preserving files.
+            git('-C',$tree,'reset','--mixed',$m->{synced});
+            git('-C',$tree,'checkout','--no-overwrite-ignore','--detach',$receipt);
+        }
+        git('update-ref',$pin,$receipt);
+        $m->{revision} = $m->{synced} = delete $m->{incoming};
+        $m->{state} = 'open';
+        save();
+    }
+    if ($m->{state} eq 'creating') {
+        die "Initial checkpoint conflict\n" unless ($receipt || $base) eq $m->{start};
+        if (length $remote) {
+            git('remote','get-url',$remote);
+            if (length $m->{synced}) {
+                die "Remote task ref differs from the acknowledged checkpoint\n" unless remote_tip() eq $m->{synced};
+                git('fetch','--no-tags','--',$remote,$remote_ref);
+            }
+        }
+        if (!registered()) {
+            die "Workspace path occupied\n" if -e $tree || -l $tree;
+            git('worktree','add','--detach','--',$tree,$m->{start});
+        }
+        die "Partial checkout source conflict\n" unless git('-C',$tree,'rev-parse','HEAD') eq $m->{start};
+        $m->{identity} = identity();
+        $m->{state} = 'open';
+        save();
+    }
+    owned();
+    return {cwd=>$tree,revision=>$m->{revision}};
+}
+sub working_tree {
+    my $index_tree = git('-C',$tree,'write-tree');
+    my $tmp = tempdir(DIR=>$dir,CLEANUP=>1);
+    local $ENV{GIT_INDEX_FILE} = "$tmp/index";
+    git('-C',$tree,'read-tree',$index_tree);
+    git('-C',$tree,'add','-A','--','.');
+    return git('-C',$tree,'write-tree');
+}
+sub snapshot {
+    my $head = git('-C',$tree,'rev-parse','HEAD');
+    my $contents = working_tree();
+    return $head if $contents eq git('rev-parse',"$head^{tree}");
+    return $m->{revision} if ($m->{snapshot_head} // '') eq $head
+        && $contents eq git('rev-parse',"$m->{revision}^{tree}");
+    return git('-c','user.name=Servitor','-c','user.email=servitor@localhost',
+        'commit-tree',$contents,'-p',$head,'-m','Task workspace checkpoint');
+}
+sub checkpoint {
+    die "Workspace is not open\n" unless $m && $m->{state} eq 'open';
+    owned();
+    unless ($m->{pending}) {
+        $m->{pending} = snapshot();
+        $m->{snapshot_head} = git('-C',$tree,'rev-parse','HEAD');
+        save();
+    }
+    my $rev = $m->{pending};
+    git('update-ref',$pin,$rev);
+    if (length $m->{remote}) {
+        my $tip = remote_tip();
+        if ($tip ne $rev) {
+            die "Remote task branch diverged\n" unless $tip eq $m->{synced};
+            git('push',"--force-with-lease=$remote_ref:$tip",'--',$m->{remote},"$rev:$remote_ref");
+        }
+        $m->{synced} = $rev;
+    }
+    $m->{revision} = delete $m->{pending};
+    save();
+    return {revision=>$rev};
+}
+sub retained {
+    my ($commit) = @_;
+    my @refs = split /\n/,git('for-each-ref',"--contains=$commit",'--format=%(refname)','refs/heads','refs/tags');
+    return scalar grep { !m{^refs/heads/rscli/tasks/} } @refs;
+}
+sub check_removal {
+    owned();
+    my $head = git('-C',$tree,'rev-parse','HEAD');
+    die "Task commit has no retained branch or tag\n" unless retained($head);
+    my $dirty = git('-C',$tree,'status','--porcelain','--untracked-files=all','--ignored');
+    unless (length $dirty) {
+        die "Checkpoint has no retained branch or tag\n" unless retained($m->{revision});
+        return 0;
+    }
+    die "Task contains ignored local files\n"
+        if length git('-C',$tree,'ls-files','--others','--ignored','--exclude-standard','-z');
+    my $revision = $m->{revision};
+    die "Task has unretained edits\n" unless retained($revision);
+    my $saved = git('rev-parse',"$revision^{tree}");
+    die "Task has edits outside the retained checkpoint\n" unless working_tree() eq $saved;
+    my $index = git('-C',$tree,'write-tree');
+    die "Task has unpublished staged edits\n" unless $index eq $saved || $index eq git('rev-parse',"$head^{tree}");
+    return 1;
+}
+sub remove_task {
+    if (!$m) { $m = {task=>$task,state=>'removed'}; save() }
+    return {state=>'removed'} if $m->{state} eq 'removed';
+    die "Checkpoint pending\n" if $m->{pending};
+    if ($m->{state} ne 'removing') {
+        if ($m->{state} eq 'creating' && !registered() && !-e $tree && !-l $tree) {
+            $m->{state} = 'removed';
+            save();
+            return {state=>'removed'};
+        }
+        if ($m->{state} eq 'creating' && registered()) {
+            die "Partial checkout source conflict\n" unless git('-C',$tree,'rev-parse','HEAD') eq $m->{start};
+            $m->{identity} = identity();
+        }
+        check_removal();
+        $m->{state} = 'removing';
+        save();
+    }
+    if (!-e $tree && !-l $tree && registered()) {
+        my (undef,undef,$admin) = split /:/,$m->{identity},3;
+        open my $f,'<',"$admin/gitdir" or die "Lost task worktree registration\n";
+        chomp(my $link = <$f>);
+        die "Task worktree registration changed\n" unless $link eq "$tree/.git";
+        git('worktree','remove','--',$tree);
+    }
+    if (-e $tree || -l $tree) {
+        my $saved_edits = check_removal();
+        git('worktree','remove',($saved_edits ? '--force' : ()),'--',$tree);
+    }
+    if (length $m->{synced}) {
+        my $tip = remote_tip();
+        if ($tip) {
+            die "Remote task branch diverged\n" unless $tip eq $m->{synced};
+            git('push',"--force-with-lease=$remote_ref:$tip",'--',$m->{remote},":$remote_ref");
+        }
+    }
+    my $ref = git('for-each-ref','--format=%(objectname)',$pin);
+    git('update-ref','-d',$pin,$m->{revision}) if length $ref;
+    $m->{state} = 'removed';
+    save();
+    return {state=>'removed'};
+}
+my $result = $op eq 'open' ? open_task() : $op eq 'checkpoint' ? checkpoint() : remove_task();
+print encode_json($result),"\n";

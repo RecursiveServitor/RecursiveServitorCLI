@@ -9,6 +9,8 @@ use Test::More;
 my $cli = "$FindBin::Bin/../bin/recursive-servitor";
 my $tmp = tempdir(CLEANUP=>1);
 chdir $tmp or die $!;
+system(qw(git init -q)) == 0 or die;
+system(qw(git -c user.name=test -c user.email=test@localhost commit -qm base --allow-empty)) == 0 or die;
 local $ENV{PATH} = "$tmp:$ENV{PATH}";
 local $ENV{XDG_STATE_HOME} = "$tmp/state";
 sub put { open my $f,'>',$_[0] or die $!; print {$f} $_[1]; close $f or die $! }
@@ -30,6 +32,14 @@ my $input = <STDIN>;
 my ($line) = $input =~ /^(\{"contracts".*\})$/m;
 my $r = decode_json($line);
 my $id = '003399ac-7682-46ac-b442-60e94efd549c';
+die "scheduled provider ran outside the task workspace" unless -f '.git' && $r->{task} eq $r->{work}{id};
+if (!$r->{sequence}) {
+    open my $draft,'>','uncommitted-draft' or die $!;
+    print {$draft} "original draft\n";
+    close $draft;
+} else {
+    die "lost on-disk work during handoff" unless -s 'uncommitted-draft';
+}
 my $resume = grep { $_ eq 'resume' } @ARGV;
 die "missing or unexpected resume" if !!$resume != ($r->{sequence} == 2);
 my $result = $r->{visit} eq 'review' ? {outcome=>'reject',refs=>{candidate=>'C',findings=>'review-42'}}

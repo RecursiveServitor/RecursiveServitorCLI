@@ -16,6 +16,7 @@ use ProjectScope;
 use Runs;
 use ServitorRunner;
 use StateDB;
+use TaskWorkspace;
 
 my $help = <<'HELP';
 Usage: recursive-servitor servitor COMMAND [options]
@@ -23,6 +24,7 @@ Usage: recursive-servitor servitor COMMAND [options]
   run [--policy PATH] [--interval SECONDS]
   pause | resume
   status
+  workspace list
   action list [--instance ID] [--state STATE]
   action show ID
   action history ID
@@ -34,10 +36,10 @@ if ($command =~ /\A(?:-h|--help)\z/ || (@ARGV && $ARGV[0] eq '--help')) {
     print $help;
     exit;
 }
-$command .= ' ' . (shift(@ARGV) // '') if $command eq 'action' || $command eq 'event';
+$command .= ' ' . (shift(@ARGV) // '') if $command eq 'action' || $command eq 'event' || $command eq 'workspace';
 my %options = (
     step => [qw(policy=s)], run => [qw(policy=s interval=i)], pause => [], resume => [],
-    status => [qw(json)], 'action list' => [qw(instance=s state=s json)],
+    status => [qw(json)], 'workspace list' => [qw(json)], 'action list' => [qw(instance=s state=s json)],
     'action show' => [qw(json)], 'action history' => [qw(json)], 'event list' => [qw(after=s json)],
 );
 my %opt;
@@ -104,13 +106,14 @@ sub events {
 }
 
 sub record {
-    my ($action, $new, $event, $detail, $delay) = @_;
+    my ($action, $new, $event, $detail, $delay, $extra_sql) = @_;
+    $extra_sql //= '';
     my ($id,$from,$state,$type,$note) = map { sql_text($_) }
         ($action->{id},$action->{state},$new,$event,$detail);
     my $data = payload($action->{data});
     my $retry = $delay ? "unixepoch()+$delay" : 'NULL';
     my $blocker = $delay ? $note : 'NULL';
-    save("UPDATE actions SET state=$state,data=$data,blocker=$blocker,retry_at=$retry
+    save("$extra_sql UPDATE actions SET state=$state,data=$data,blocker=$blocker,retry_at=$retry
           WHERE project=$project AND id=$id;
           INSERT INTO events(project,action,previous,state,event,detail,at)
           VALUES($project,$id,$from,$state,$type,$note,unixepoch());");
@@ -145,6 +148,14 @@ sub policy {
             $hash =~ /([0-9a-f]{64})/ or die "Cannot hash executor\n";
             $stage->{executor_digest} = $1;
         }
+    }
+    $config->{workspace} = {provider=>'git'} if !exists($config->{workspace}) && $scope =~ /^git:/;
+    if (my $w = $config->{workspace}) {
+        die "Invalid workspace policy\n" unless ref($w) eq 'HASH';
+        my $provider = $w->{provider} // 'git';
+        my $path = $provider =~ m{/} ? $provider : "$FindBin::Bin/workspace-providers/$provider";
+        $w->{provider} = abs_path($path) // die "Unknown workspace provider\n";
+        die "Workspace provider is not executable\n" unless -f $w->{provider} && -x _;
     }
     $config->{cwd} = abs_path('.');
     return $config;
@@ -224,9 +235,33 @@ sub prepare {
                 unless $transition && !grep { !$available{$_} } @{$transition->{requires}};
         }
     }
+    my $workspace_sql = '';
+    if ($work && !$data->{publication}) {
+        my $task = $work->{id};
+        my $tid = sql_text($task);
+        my $w = $config->{workspace};
+        my $existing = rows("SELECT config,state FROM task_workspaces WHERE project=$project AND task=$tid")->[0];
+        my $cfg = $existing ? $json->decode($existing->{config}) : undef;
+        $data->{task} = $task if $cfg || $w;
+        if ($cfg && $w) {
+            die "Workspace policy conflict\n" unless $cfg->{provider} eq $w->{provider}
+                && ($cfg->{remote} // '') eq ($w->{remote} // '');
+        } elsif (!$cfg && $w) {
+            my $source = defined $w->{source_ref} ? $refs{$w->{source_ref}} : ($w->{source} // git_value('rev-parse','HEAD'));
+            die "Missing initial workspace source\n" unless defined $source && length $source;
+            my $root = $config->{cwd};
+            if ($scope =~ /^git:/) {
+                my $listing = git_value('worktree','list','--porcelain','-z') // die "Cannot locate control checkout\n";
+                ($root) = $listing =~ /\Aworktree ([^\0]+)\0/ or die "Missing control checkout\n";
+            }
+            $cfg = {provider=>$w->{provider},remote=>$w->{remote},source=>$source,project_dir=>$root};
+            my $resume = defined($w->{revision_ref}) ? $refs{$w->{revision_ref}} // die "Missing workspace checkpoint reference\n" : undef;
+            $workspace_sql = "INSERT INTO task_workspaces(project,task,config,revision) VALUES($project,$tid," . payload($cfg) . "," . sql_text($resume) . ");";
+        }
+    }
     my ($iid,$aid,$seq,$request,$pinned) = (sql_text($instance->{id}),sql_text($id),$instance->{sequence},
         payload($data),payload($config));
-    save("INSERT INTO instance_policy VALUES($project,$iid,$pinned) ON CONFLICT DO NOTHING;
+    save("$workspace_sql INSERT INTO instance_policy VALUES($project,$iid,$pinned) ON CONFLICT DO NOTHING;
           INSERT INTO actions(id,project,instance,sequence,state,data)
           VALUES($aid,$project,$iid,$seq,'prepared',$request) ON CONFLICT(id) DO UPDATE SET
           state='prepared',data=excluded.data,blocker=NULL,retry_at=NULL;
@@ -266,10 +301,74 @@ sub publish_git {
         verification => $publication->{verification}}};
 }
 
+sub task_row {
+    my ($task) = @_;
+    my $tid = sql_text($task);
+    my $row = rows("SELECT * FROM task_workspaces WHERE project=$project AND task=$tid")->[0];
+    $row->{config} = $json->decode($row->{config});
+    return $row;
+}
+
+sub workspace_call {
+    my ($w,$op) = @_;
+    my $cfg = $w->{config};
+    return TaskWorkspace::invoke($cfg,$op,{task=>$w->{task},source=>$cfg->{source},remote=>$cfg->{remote},
+        defined($w->{revision}) ? (revision=>$w->{revision}) : ()});
+}
+
+sub finish_workspace_use {
+    my ($action,$dir,$next) = @_;
+    my $d = $action->{data};
+    my $w = task_row($d->{task});
+    return record($action,$next,'workspace_handoff') unless ($w->{owner} // '') eq $action->{id};
+    return unless TaskWorkspace::drain($dir);
+    my $observed = ServitorRunner::observe($dir) unless $d->{scheduled};
+    die "Local writer outcome is unknown\n" if $observed && $observed->{state} eq 'unknown';
+    # An open receipt can be lost when a visit is cancelled during materialization.
+    unless ($d->{workspace_gate}) {
+        return record($action,$next,'workspace_unused',undef,undef,
+            "UPDATE task_workspaces SET owner=NULL WHERE project=$project AND task=" . sql_text($d->{task}) . ';');
+    }
+    my $receipt = workspace_call($w,'checkpoint');
+    die "Workspace provider omitted revision\n" unless defined($receipt->{revision}) && !ref($receipt->{revision}) && length($receipt->{revision});
+    $d->{workspace_revision} = $receipt->{revision};
+    $d->{result}{refs}{workspace_revision} = $receipt->{revision} if $d->{result};
+    return record($action,$next,'workspace_handoff',undef,undef,
+        "UPDATE task_workspaces SET owner=NULL,revision=" . sql_text($receipt->{revision})
+        . " WHERE project=$project AND task=" . sql_text($d->{task}) . ';');
+}
+
+sub cleanup_workspace {
+    for my $r (@{rows("SELECT task,state FROM task_workspaces WHERE project=$project AND owner IS NULL AND state!='removed'
+        AND (retry_at IS NULL OR retry_at<=unixepoch()) ORDER BY rowid")}) {
+        my $task = $r->{task};
+        my $where = "project=$project AND task=" . sql_text($task);
+        if ($r->{state} eq 'open') {
+            my $work = rscli('telos','work','show','--id',$task)->[0];
+            next if $work->{state} eq 'open';
+            save("UPDATE task_workspaces SET state='removing' WHERE $where;");
+            return {event=>'workspace_remove_requested',task=>$task};
+        }
+        my $ok = eval {
+            my $receipt = workspace_call(task_row($task),'remove');
+            die "Missing removal receipt\n" unless ($receipt->{state} // '') eq 'removed';
+            1;
+        };
+        unless ($ok) {
+            my $error = $@;
+            save("UPDATE task_workspaces SET blocker=" . sql_text($error) . ",retry_at=unixepoch()+5 WHERE $where;");
+            return {event=>'blocked',task=>$task,detail=>$error};
+        }
+        save("UPDATE task_workspaces SET state='removed',blocker=NULL,retry_at=NULL WHERE $where;");
+        return {event=>'workspace_removed',task=>$task};
+    }
+    return;
+}
+
 sub advance {
     my ($action,$instance,$lock) = @_;
     my ($state,$d,$id) = @{$action}{qw(state data id)};
-    my $current = $instance->{sequence} == $action->{sequence};
+    my $current = $instance->{sequence} == $action->{sequence} && $state ne 'discarding';
     my $run_dir = "$directory/launches/$id";
 
     if ($state eq 'transition_requested') {
@@ -295,7 +394,13 @@ sub advance {
     if ($current && $state eq 'preparation_blocked') {
         return prepare($instance,$id) // record($action,$state,'blocked','Awaiting a matching policy',5);
     }
+    if ($d->{task} && $state =~ /^(?:prepared|handoff_registered|queued|linked|claimed|workspace_requested|launch_requested)$/) {
+        $current = 0 unless rscli('telos','work','show','--id',$d->{task})->[0]{state} eq 'open';
+    }
     unless ($current) {
+        if ($d->{task} && (task_row($d->{task})->{owner} // '') eq $id) {
+            return finish_workspace_use($action,$run_dir,'discarding');
+        }
         my $observed = ServitorRunner::observe($run_dir);
         $d->{result} //= $observed->{result} if $observed->{result};
         if ($d->{submission_key}) {
@@ -375,18 +480,36 @@ sub advance {
     }
     if ($state eq 'claimed') {
         rscli('telos','execution','create','--id',$id,'--ref',$d->{queue_ref});
-        return record($action,'launch_requested','telos_execution');
+        return record($action,$d->{task} ? 'workspace_requested' : 'launch_requested','telos_execution');
+    }
+    if ($state eq 'workspace_requested') {
+        return if paused();
+        my $w = task_row($d->{task});
+        die "Task workspace closed\n" unless $w->{state} eq 'open';
+        return if defined($w->{owner}) && $w->{owner} ne $id;
+        unless ($w->{owner}) {
+            save("UPDATE task_workspaces SET owner=" . sql_text($id) . " WHERE project=$project AND task=" . sql_text($d->{task}) . ';');
+            return record($action,$state,'workspace_reserved');
+        }
+        my $receipt = workspace_call($w,'open');
+        die "Workspace provider omitted a usable cwd\n" unless ($receipt->{cwd} // '') =~ m{^/} && -d $receipt->{cwd};
+        $d->{cwd} = $receipt->{cwd};
+        $d->{workspace_gate} = $run_dir;
+        $d->{control_project} = $scope;
+        return record($action,'launch_requested','workspace_opened');
     }
     if ($d->{scheduled} && ($state eq 'launch_requested' || $state eq 'running')) {
         if ($state eq 'launch_requested') {
             return if paused();
             die "Queue claim was lost before launch\n" unless claim_is_current($action);
             make_path($run_dir);
-            my $request = {map { $_ => $d->{$_} } qw(instance sequence visit definition revision refs work cwd launch_id queue_id tags prerequisites outcomes contracts)};
+            my $request = {map { $_ => $d->{$_} } qw(instance sequence visit definition revision refs work cwd launch_id queue_id tags prerequisites outcomes contracts task)};
             ServitorRunner::publish($run_dir,'request.json',$request);
             my @resume = $d->{source_attempt} ? ('--resume-attempt',$d->{source_attempt}) : ();
             my $before = abs_path('.');
             chdir $d->{cwd} or die "Dispatch checkout: $!\n";
+            local $ENV{RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE} = $run_dir if $d->{task};
+            local $ENV{RECURSIVE_SERVITOR_CLI_CONTROL_PROJECT} = $scope if $d->{task};
             my $receipt = eval { rscli('schedule','--json','--launch-key',$id,'--result-json',
                 '--provider',$d->{provider},'--at','now','--guard',"$FindBin::Bin/lib/servitor-launch-guard",@resume,
                 (defined $ENV{RECURSIVE_SERVITOR_CLI_GENERATION} ? () : ('--generation',0)),
@@ -430,9 +553,12 @@ sub advance {
         my (undef,$digest) = capture('sha256sum','--',$d->{executor});
         die "Pinned executor changed on disk\n" unless $digest =~ /([a-f0-9]{64})/ && $1 eq $d->{executor_digest};
         return if $state eq 'running' && ($d->{spawned_at} // 0) > time - 2;
-        ServitorRunner::launch($run_dir,$d->{request} //= { map { $_ => $d->{$_} } qw(instance sequence visit definition revision refs work executor cwd launch_id queue_id) },$lock);
+        ServitorRunner::launch($run_dir,$d->{request} //= { map { $_ => $d->{$_} } (qw(instance sequence visit definition revision refs work executor cwd launch_id queue_id),($d->{task} ? qw(workspace_gate task control_project) : ())) },$lock);
         $d->{spawned_at} = time;
         return record($action,'running','launch_dispatched');
+    }
+    if ($state eq 'result_recorded' && $d->{task} && (task_row($d->{task})->{owner} // '') eq $id) {
+        return finish_workspace_use($action,$run_dir,'result_recorded');
     }
     if ($state eq 'result_recorded') {
         if ($d->{queue_id}) {
@@ -513,12 +639,18 @@ sub step {
         my $result = advance_one($action,$lock);
         return $result if $result;
     }
+    my $cleanup = cleanup_workspace();
+    return $cleanup if $cleanup;
     return {status => (grep { $_->{state} !~ /\A(?:applied|recorded|superseded)\z/ } @$all)
         ? 'waiting' : 'idle'};
 }
 
 if ($command eq 'status') {
     line({paused => paused(), actions => actions("state NOT IN ('applied','superseded','recorded')")});
+} elsif ($command eq 'workspace list') {
+    if (-f $db && @{rows("SELECT 1 FROM sqlite_master WHERE name='task_workspaces'")}) {
+        line($_) for @{rows("SELECT task,state,owner,revision,blocker FROM task_workspaces WHERE project=$project ORDER BY rowid")};
+    }
 } elsif ($command eq 'action list') {
     my @where = ('1');
     push @where,'instance=' . sql_text($opt{instance}) if defined $opt{instance};
@@ -538,7 +670,7 @@ if ($command eq 'status') {
     my $where = $command eq 'action history' ? 'action=' . sql_text($arg) : "sequence>$cursor";
     line($_) for @{events($where)};
 } else {
-    StateDB::init($db,"$FindBin::Bin/lib/servitor.sql");
+    StateDB::init($db,"$FindBin::Bin/lib/servitor.sql",2);
     make_path($directory);
     if ($command eq 'pause' || $command eq 'resume') {
         open my $lock, '>>', "$directory/controller.lock" or die "Controller lock: $!\n";

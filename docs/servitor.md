@@ -109,3 +109,68 @@ The [delivery workflow](delivery-workflow.json) defines the branches.
 `prove tests/servitor.t` exercises a locally isolated delivery, including a
 failed test, review rejection, pinned work handoff, Git publication, lost
 receipt replay and foreground reconciliation.
+
+## Task workspaces
+
+In a Git checkout, Servitor opens one linked, detached worktree per Telos work
+ID. Rework, review and reassignment with that ID reuse the directory, including
+unstaged changes and new files. A separate task gets a separate worktree.
+Stages without a Telos work reference use the policy checkout. Existing pinned
+policies retain their previous configuration. Set `"workspace": false` in a
+new policy to use the policy checkout. Outside Git, supply a workspace provider
+explicitly to manage task directories.
+
+A top-level policy entry can select the initial commit and enable remote sync:
+
+```json
+"workspace": {"provider": "git", "source_ref": "base", "remote": "origin"}
+```
+
+`source_ref` names a Workflow reference containing the full initial commit ID.
+A fixed `source` also works. The Git default resolves HEAD at first assignment.
+Servitor persists that initial choice for the task. Omit `remote` for local
+handoffs. A custom provider may be specified by executable path.
+
+The outgoing run and its tracked scheduled jobs drain before checkpoint.
+Independent runs using the task directory serialize. An executor that queues
+a child for the same workspace must return before that child can run. Join
+ordinary subprocesses before returning. A missing executor receipt keeps
+the workspace available for recovery.
+
+The Git checkpoint snapshots working-tree contents, including new non-ignored
+files, in a private ref while preserving the original checkout and index.
+Git ignore rules apply to new files. Remote handoff transfers file contents;
+staging layout, ignored files, and machine-local configuration stay on the
+originating machine. Pushes use an expected remote ref value. An offline
+remote delays handoff, and divergence is reported for operator resolution.
+The acknowledged revision appears in `servitor workspace list`, in the action,
+and as the `workspace_revision` reference on its Workflow transition.
+
+A receiver with a clone of the same repository and access to the named remote
+can materialize the receipt with the provider command below. Supply the same
+Telos task ID and initial source along with the acknowledged revision.
+A receiving policy may set `revision_ref` to the Workflow reference carrying
+that receipt. The caller coordinates host assignment so one controller owns
+dispatch for the task at a time.
+
+```sh
+recursive-servitor workspace open git < handoff.json
+```
+
+```json
+{"task":"TASK_ID","source":"INITIAL_COMMIT","remote":"origin","revision":"ACKNOWLEDGED_COMMIT"}
+```
+
+Providers implement `open`, `checkpoint`, and `remove`. Each reads one JSON
+request on stdin and emits one JSON receipt on stdout. Open returns `cwd`,
+checkpoint returns `revision`, and removal returns `{"state":"removed"}`.
+Failures exit nonzero and report a reason on stderr.
+
+On Telos acceptance or supersession, Servitor records removal intent, waits
+for outstanding use, then removes the task worktree, private ref, and configured
+remote task branch. Other workflow instances can remain active. Cleanup
+preserves foreign paths, unpublished edits, ignored local files, and commits
+without a retained local branch or tag. `servitor workspace list` shows the
+owner, last checkpoint, and any cleanup blocker. Resolve the blocker and run
+the controller again. If only remote deletion failed, retry continues after
+the completed local cleanup.
