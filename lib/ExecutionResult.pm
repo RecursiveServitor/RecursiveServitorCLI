@@ -12,11 +12,27 @@ sub valid_result {
                 || index($result->{refs}{$_}, "\0") >= 0 } keys %{$result->{refs} // {}});
 }
 
-sub read_result {
+sub read_json {
     my ($path) = @_;
     open my $fh, '<:raw', $path or die "Open result $path: $!\n";
     local $/;
-    my $result = decode_json(<$fh>);
+    return decode_json(<$fh>);
+}
+
+sub read_contract {
+    my $contract = read_json($_[0]);
+    die "Expected outcomes in result contract\n" unless ref($contract) eq 'HASH' && keys %$contract;
+    for my $outcome (keys %$contract) {
+        my $refs = $contract->{$outcome};
+        my %seen;
+        die "Invalid result contract for $outcome\n" unless $outcome =~ /\A[a-zA-Z0-9_-]+\z/
+            && ref($refs) eq 'ARRAY' && !grep { !defined || ref || !/\A[a-zA-Z0-9_][a-zA-Z0-9_-]*\z/ || $seen{$_}++ } @$refs;
+    }
+    return $contract;
+}
+
+sub read_result {
+    my $result = read_json($_[0]);
     die "Invalid structured result\n" unless valid_result($result);
     return $result;
 }

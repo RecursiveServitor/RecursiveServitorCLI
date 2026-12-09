@@ -2,6 +2,8 @@
 use strict;
 use warnings;
 use FindBin;
+use lib "$FindBin::Bin/../lib";
+use CodexResult;
 use File::Temp qw(tempdir);
 use JSON::PP;
 use Test::More;
@@ -55,9 +57,21 @@ my $result = $r->{visit} eq 'review' ? {outcome=>'reject',refs=>{candidate=>$r->
     : $resume ? {outcome=>'done',refs=>{}}
     : {outcome=>'ready',refs=>{}};
 die "missing rework context" if $resume && ($r->{refs}{findings} ne 'review-42' || $r->{work}{instructions} !~ /original task/);
+my ($schema_path) = map { $ARGV[$_+1] } grep { $ARGV[$_] eq '--output-schema' } 0..$#ARGV;
+open my $schema,'<',$schema_path or die "missing output schema";
+my $branches = decode_json(<$schema>)->{properties}{result}{anyOf};
+my %branches = map { %{$_->{properties}} } @$branches;
+die "wrong allowed outcomes" unless join(',',sort keys %branches) eq join(',',sort keys %{$r->{outcomes}});
+for my $outcome (keys %branches) {
+    my $edge = $r->{outcomes}{$outcome};
+    my $required = defined $edge ? $r->{contracts}{$edge} : [];
+    my $refs = $branches{$outcome}{properties}{refs};
+    die "schema disagrees with resolved contract" unless join(',',sort @$required) eq join(',',sort @{$refs->{required}});
+}
+die "worker asked for controller-issued candidate" if $r->{visit} eq 'worker' && @{$branches{ready}{properties}{refs}{required}};
 my ($path) = map { $ARGV[$_+1] } grep { $ARGV[$_] eq '--output-last-message' } 0..$#ARGV;
 open my $out,'>',$path or die $!;
-print {$out} encode_json($result);
+print {$out} encode_json({result=>{$result->{outcome}=>{refs=>$result->{refs},extra_refs=>[{key=>'note',value=>'additional evidence'}]}}});
 close $out or die $!;
 print encode_json({type=>'thread.started',thread_id=>$id}),"\n";
 MOCK
@@ -72,7 +86,7 @@ put('def',encode_json({initial=>'worker',states=>[qw(worker review done)],termin
 one(qw(workflow definition publish --id flow --expected 0 --file def));
 my $dependency = one(qw(queue submit --ref input --provider other));
 put('policy',encode_json({definition=>'flow',states=>{
-    worker=>{provider=>'codex',candidate_transition=>'submit',tags=>['implementation'],prerequisites=>[$dependency->{id}],outcomes=>{ready=>'submit',done=>'finish'}},
+    worker=>{provider=>'codex',candidate_transition=>'submit',tags=>['implementation'],prerequisites=>[$dependency->{id}],outcomes=>{ready=>'submit',done=>'finish',hold=>undef}},
     review=>{provider=>'codex',outcomes=>{reject=>'reject'}}}}));
 sub start { one(qw(workflow instance start --id),$_[0],qw(--definition flow --revision 1 --ref),"work=$_[1]") }
 start('a-broken','invalid-work-reference');
@@ -93,6 +107,7 @@ for (1..65) {
 my @actions = sort { $a->{sequence} <=> $b->{sequence} } rows(qw(servitor action list --instance b-delivery));
 is_deeply([map { $_->{state} } @actions],[('applied') x 3],'provider results drive the review loop');
 my ($original,$review,$rework) = map { $_->{data} } @actions;
+is($review->{result}{refs}{note},'additional evidence','provider extras survive normalization');
 my $candidate = $original->{result}{refs}{candidate};
 is($candidate,$original->{workspace_revision},'submission takes candidate from the checkpoint receipt');
 ok($candidate ne $rework->{workspace_revision},'later edits produce a distinct checkpoint');
@@ -119,4 +134,12 @@ for (1..5) { step() }
 my ($closed) = grep { $_->{id} eq $action->{id} } rows(qw(telos execution list --work-id),$work->{id});
 is($closed->{status},'cancelled','superseded launch closes its Telos execution');
 chdir '/' or die $!;
+for my $case (
+    ['missing required ref', {refs=>{},extra_refs=>[]}],
+    ['extra shadows required ref', {refs=>{candidate=>'a'},extra_refs=>[{key=>'candidate',value=>'b'}]}],
+    ['duplicate extra ref', {refs=>{candidate=>'a'},extra_refs=>[({key=>'reason',value=>'b'}) x 2]}],
+) {
+    my ($label,$fields) = @$case;
+    ok(!eval { CodexResult::decode_result({done=>['candidate']},{result=>{done=>$fields}}) }, $label);
+}
 done_testing();

@@ -254,6 +254,13 @@ sub prepare {
         if ($work && $data->{contracts}{$submission}) {
             $data->{contracts}{$submission} = [grep { $_ ne 'candidate' } @{$data->{contracts}{$submission}}];
         }
+        my %required;
+        for my $outcome (keys %{$data->{outcomes}}) {
+            my $edge = $data->{outcomes}{$outcome};
+            $required{$outcome} = defined($edge)
+                ? ($data->{contracts}{$edge} // die "Unknown transition $edge for $outcome\n") : [];
+        }
+        $data->{result_contract} = \%required;
         if (defined $refs{candidate}) {
             my $prior = actions('instance=' . sql_text($instance->{id}) . " AND state='applied' AND sequence < " . $instance->{sequence});
             for my $old (sort { $b->{sequence} <=> $a->{sequence} } @$prior) {
@@ -625,12 +632,13 @@ sub advance {
             make_path($run_dir);
             my $request = {map { $_ => $d->{$_} } qw(instance sequence visit definition revision refs work cwd launch_id queue_id tags prerequisites outcomes contracts task)};
             ServitorRunner::publish($run_dir,'request.json',$request);
+            my @contract = $d->{result_contract} ? ('--result-contract',$utf8->encode($d->{result_contract})) : ();
             my @resume = $d->{source_attempt} ? ('--resume-attempt',$d->{source_attempt}) : ();
             my $before = abs_path('.');
             chdir $d->{cwd} or die "Dispatch checkout: $!\n";
             local $ENV{RECURSIVE_SERVITOR_CLI_WORKSPACE_GATE} = $run_dir if $d->{task};
             local $ENV{RECURSIVE_SERVITOR_CLI_CONTROL_PROJECT} = $scope if $d->{task};
-            my $receipt = eval { rscli('schedule','--json','--launch-key',$id,'--result-json',
+            my $receipt = eval { rscli('schedule','--json','--launch-key',$id,'--result-json',@contract,
                 '--provider',$d->{provider},'--at','now','--guard',"$FindBin::Bin/lib/servitor-launch-guard",@resume,
                 (defined $ENV{RECURSIVE_SERVITOR_CLI_GENERATION} ? () : ('--generation',0)),
                 '--countdown',0,'--file',"$run_dir/request.json",

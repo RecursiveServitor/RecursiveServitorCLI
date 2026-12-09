@@ -47,6 +47,7 @@ Usage: recursive-servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --
   --json             Print the run receipt as JSON.
   --guard PATH       Run PATH with the run ID before each provider attempt. A failure ends dispatch.
   --result-json      Require a final JSON object with outcome and refs.
+  --result-contract JSON  Map outcomes to required ref names for a structured run.
   --resume-attempt ID  Continue a prior provider attempt with the full supplied context.
                        Defaults to that attempt's provider unless overridden.
   --after-job ID    Run after the identified job publishes its result. Defaults to --at now.
@@ -59,7 +60,7 @@ HELP
       ;;
     --json) json_receipt=1; shift; continue ;;
     --result-json) structured=1; shift; continue ;;
-    --guard|--launch-key|--provider|--prompt|--generation|--countdown|--after-job|--resume-attempt)
+    --result-contract|--guard|--launch-key|--provider|--prompt|--generation|--countdown|--after-job|--resume-attempt)
       [[ $# -ge 2 ]] || fail "Missing value for $1."
       [[ ! -v options[$1] ]] || fail "Duplicate option: $1"
       options[$1]=$2
@@ -282,6 +283,11 @@ if [[ -v options[--guard] ]]; then
   [[ -f $guard && -x $guard ]] || fail 'Expected an executable launch guard.'
   guard=$(realpath -- "$guard")
 fi
+if [[ -v options[--result-contract] ]]; then
+  (( structured )) || fail '--result-contract requires --result-json.'
+  printf '%s' "${options[--result-contract]}" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/result-contract"
+  perl -I"${scheduler%/*}/lib" -MExecutionResult -e 'ExecutionResult::read_contract($ARGV[0])' "$RECURSIVE_SERVITOR_CLI_RUN_DIR/result-contract"
+fi
 digest=
 replay_submission=0
 receipt_json() { printf '{"run_id":"%s"}\n' "$RECURSIVE_SERVITOR_CLI_RUN_ID"; }
@@ -291,7 +297,15 @@ if [[ -v options[--launch-key] ]]; then
   (umask 077; mkdir -p -- "$state_dir/launch-locks")
   exec 9>>"$state_dir/launch-locks/$launch_key"
   flock -x 9
-  digest=$({ printf '%s\0' "$PWD" "$provider" "$fallback" "$source_attempt" "$parent_run" "$generation" "$countdown" "$run_name" "$at_time" "$structured" "$guard" "$job_resource" "$after_job" "$reuse" "$continuation"; cat "$manifest"; if (( continuation )); then cat "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job"; fi; } | sha256sum)
+  digest=$({
+    printf '%s\0' "$PWD" "$provider" "$fallback" "$source_attempt" "$parent_run" "$generation" "$countdown" "$run_name" "$at_time" "$structured" "$guard" "$job_resource" "$after_job" "$reuse" "$continuation"
+    cat "$manifest"
+    if [[ -v options[--result-contract] ]]; then
+      printf '\0contract\0'
+      cat "$RECURSIVE_SERVITOR_CLI_RUN_DIR/result-contract"
+    fi
+    if (( continuation )); then cat "$RECURSIVE_SERVITOR_CLI_RUN_DIR/job"; fi
+  } | sha256sum)
   digest=${digest%% *}
   RECURSIVE_SERVITOR_CLI_RUN_ID=$launch_key
   if [[ -f $state_dir/runs.sqlite3 ]] && [[ $(sqlite3 -readonly -cmd '.timeout 10000' "$state_dir/runs.sqlite3" "SELECT count(*) FROM sqlite_master WHERE name='launch_keys'") == 1 ]]; then
@@ -339,7 +353,7 @@ JOB
   fi
   if (( structured )); then printf ': > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/structured"\n'; fi
   if [[ -n $guard ]]; then printf '%s' "$guard" > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/guard"; fi
-  for input in manifest footer job source-attempt guard; do
+  for input in manifest footer job source-attempt guard result-contract; do
     [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/$input" ] || continue
     printf 'base64 -d > "$RECURSIVE_SERVITOR_CLI_RUN_DIR/%s" <<_PAYLOAD_\n' "$input"
     base64 -- "$RECURSIVE_SERVITOR_CLI_RUN_DIR/$input"
@@ -508,7 +522,10 @@ while :; do
   if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/structured" ]; then
     result_file="$RECURSIVE_SERVITOR_CLI_RUN_DIR/result-$attempt.json"
   fi
+  contract_file=
+  if [ -f "$RECURSIVE_SERVITOR_CLI_RUN_DIR/result-contract" ]; then contract_file="$RECURSIVE_SERVITOR_CLI_RUN_DIR/result-contract"; fi
   invoke_provider() {
+    RECURSIVE_SERVITOR_CLI_RESULT_CONTRACT="$contract_file" \
     RECURSIVE_SERVITOR_CLI_RESULT_FILE="$result_file" \
   RECURSIVE_SERVITOR_CLI_RESUME_PROVIDER="$source_provider" \
     RECURSIVE_SERVITOR_CLI_RESUME_HANDLE="$source_handle" \

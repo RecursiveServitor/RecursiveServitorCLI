@@ -52,6 +52,8 @@ candidate produced by an earlier execution of that stage requests continuation
 of that attempt. Both fresh and resumed sessions receive the full current
 request, including outcome mappings, required references, and review findings.
 
+For a scheduled visit, Servitor passes the scheduler a provider-neutral result contract mapping each outcome to its required executor-supplied refs. Providers receive its file path in `RECURSIVE_SERVITOR_CLI_RESULT_CONTRACT`. The Codex adapter generates an `--output-schema` for the current visit on fresh and resumed turns. Each outcome has its own required refs and permits extra key/value references. The adapter converts this representation back to the standard outcome and refs object. Other providers can continue returning that object directly. A plain `schedule --result-json` with no contract retains its original behavior.
+
 Local adapters read one JSON request from stdin and write one JSON result to stdout.
 Use stderr for logs. The request includes the visit, sequence, launch ID,
 references from Workflow history, and the resolved Telos work revision when

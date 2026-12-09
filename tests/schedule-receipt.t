@@ -31,7 +31,7 @@ chmod +x at copilot
 submit() {
   "$cli" schedule --launch-key "$key" --json --result-json --provider copilot --prompt "$1" --generation 0 --countdown 0
 }
-echo '1..4'
+echo '1..5'
 if submit task > receipt 2>log; then exit 1; fi
 submit task > receipt 2>log
 [ "$(cat receipt)" = "{\"run_id\":\"$key\"}" ]
@@ -46,3 +46,8 @@ grep -q 'different inputs' log
 echo 'ok 3 - conflicting launch-key reuse fails'
 "$cli" run show "$key" | perl -MJSON::PP -ne 'my $r=decode_json($_); die unless $r->{state} eq "finished" && $r->{attempt_id} && $r->{provider} eq "copilot" && $r->{result}{refs}{candidate} eq "C"'
 echo 'ok 4 - text adapter stdout supplies the durable result independently of stderr'
+
+if "$cli" schedule --launch-key "$key" --json --result-json --result-contract '{"ok":["candidate"]}' \
+  --provider copilot --prompt task --generation 0 --countdown 0 >receipt 2>log; then exit 1; fi
+grep -q 'different inputs' log
+echo 'ok 5 - changing the result contract changes the launch identity inputs'

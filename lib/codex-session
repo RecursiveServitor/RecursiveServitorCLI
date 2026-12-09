@@ -1,6 +1,9 @@
 #!/usr/bin/env perl
 use strict;
 use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use CodexResult;
 use Cwd qw(getcwd);
 use Digest::SHA qw(sha256_hex);
 use Encode qw(encode_utf8);
@@ -19,7 +22,18 @@ unless (defined($attempt) && length($attempt) && defined($recorder) && length($r
 my ($exec) = grep { $ARGV[$_] eq 'exec' } 0..$#ARGV;
 die "Missing Codex exec subcommand\n" unless defined $exec;
 splice @ARGV, $exec+1, 0, '--json';
-if (my $path = $ENV{RECURSIVE_SERVITOR_CLI_RESULT_FILE}) {
+my ($schema, $wire, $contract);
+my $result_file = $ENV{RECURSIVE_SERVITOR_CLI_RESULT_FILE};
+if (my $path = $result_file) {
+    if (my $contract_file = $ENV{RECURSIVE_SERVITOR_CLI_RESULT_CONTRACT}) {
+        $contract = ExecutionResult::read_contract($contract_file);
+        $schema = File::Temp->new;
+        print {$schema} JSON::PP->new->canonical->utf8->encode(CodexResult::schema($contract)) or die $!;
+        $schema->flush or die $!;
+        $wire = File::Temp->new;
+        $path = $wire->filename;
+        splice @ARGV, $exec+1, 0, '--output-schema', $schema->filename;
+    }
     splice @ARGV, $exec+1, 0, '--output-last-message', $path;
 }
 my $requested = $ENV{RECURSIVE_SERVITOR_CLI_RESUME_HANDLE} // '';
@@ -101,6 +115,12 @@ if ($resume) {
             and die "Could not record that the Codex session is unavailable\n";
     }
     die "Codex exited without confirming the requested session\n" if $closed && !$resumed;
+}
+if ($closed && $contract) {
+    my $result = CodexResult::decode_result($contract, ExecutionResult::read_json($wire->filename));
+    open my $fh, '>:raw', $result_file or die "Write result: $!\n";
+    print {$fh} JSON::PP::encode_json($result) or die $!;
+    close $fh or die $!;
 }
 exit 0 if $closed;
 exit 127 if $status == -1;
