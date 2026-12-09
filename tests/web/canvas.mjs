@@ -102,7 +102,34 @@ try {
     const json = Object.fromEntries(linkAdded ? entries.reverse() : entries);
     await route.fulfill({ response, json });
   });
-  transition(id, 0, "ask", { questions: "How many days?" });
+  transition(id, 0, "ask", {
+    questions: [
+      "Please decide.",
+      "",
+      "1. **Baseline:** How many days?",
+      "",
+      "2. **Target:** Which platform?",
+      "   - Browser",
+      "   - Desktop",
+      "",
+      "3. **Core match:** Confirm the rules.",
+      "   1. Collect resources.",
+      "   2. Build a base.",
+      "",
+      "Send one answer.",
+    ].join("\n"),
+  });
+  const questions = page.locator("#detail > .doc").first();
+  const top = questions.locator(":scope > ol > li");
+  await top.nth(2).waitFor();
+  assert.equal(await questions.locator(":scope > ol").count(), 1);
+  assert.equal(await top.count(), 3);
+  assert.deepEqual(await top.nth(1).locator("ul > li").allTextContents(), [
+    "Browser",
+    "Desktop",
+  ]);
+  assert.equal(await top.nth(2).locator("ol > li").count(), 2);
+  assert.equal(await questions.locator(":scope > p").last().textContent(), "Send one answer.");
   const answer = page.getByLabel("Answer", { exact: true });
   await answer.fill("Seven days.");
   await answer.evaluate((field) => field.setSelectionRange(2, 5));

@@ -32,45 +32,71 @@ function inline(node, text) {
 export function markdown(text = "") {
   const box = el("div", null, "doc");
   let block = [],
-    list = null,
+    blockParent = box,
     code = false;
+  const lists = [];
   function flush() {
     if (block.length) {
-      box.append(
+      blockParent.append(
         code ? el("pre", block.join("\n")) : inline(el("p"), block.join("\n")),
       );
       block = [];
     }
   }
-  for (const line of String(text).split("\n")) {
+  for (const line of String(text).split(/\r?\n/)) {
     if (line.startsWith("```")) {
       flush();
       code = !code;
-      list = null;
+      lists.length = 0;
+      blockParent = box;
       continue;
     }
     if (code) {
       block.push(line);
       continue;
     }
-    const h = /^(#{1,6}) (.*)/.exec(line),
-      item = /^\s*(?:[-*]|\d+\.) (.*)/.exec(line);
-    if (item) {
+    if (!line.trim()) {
       flush();
-      if (!list) {
-        list = el(/^\s*\d/.test(line) ? "ol" : "ul");
-        box.append(list);
-      }
-      list.append(inline(el("li"), item[1]));
       continue;
     }
-    list = null;
+    const item = /^( *)([-*+]|\d{1,9}[.)])( +)(.*)$/.exec(line);
+    if (item) {
+      flush();
+      const [, spaces, marker, padding, body] = item;
+      const indent = spaces.length;
+      const ordered = /^\d/.test(marker);
+      const delimiter = marker.at(-1);
+      while (lists.length) {
+        const last = lists.at(-1);
+        if (indent === last.indent && delimiter === last.delimiter) break;
+        // Indentation past the parent's marker and padding starts a child.
+        if (indent >= last.contentIndent) break;
+        lists.pop();
+      }
+      let list = lists.at(-1);
+      if (!list || list.indent !== indent) {
+        const node = el(ordered ? "ol" : "ul");
+        if (ordered) node.start = Number.parseInt(marker, 10);
+        (list?.item ?? box).append(node);
+        list = { node, indent, delimiter };
+        lists.push(list);
+      }
+      list.contentIndent = indent + marker.length + padding.length;
+      list.item = inline(el("li"), body);
+      list.node.append(list.item);
+      continue;
+    }
+    while (lists.length && line.search(/\S/) < lists.at(-1).contentIndent)
+      lists.pop();
+    const list = lists.at(-1);
+    const parent = list?.item ?? box;
+    if (parent !== blockParent) flush();
+    blockParent = parent;
+    const h = /^(#{1,6}) (.*)/.exec(line);
     if (h) {
       flush();
       box.append(inline(el("h" + Math.min(3, h[1].length + 1)), h[2]));
-    } else if (!line) {
-      flush();
-    } else block.push(line);
+    } else block.push(list ? line.slice(list.contentIndent) : line);
   }
   flush();
   return box;
