@@ -112,24 +112,25 @@ receipt replay and foreground reconciliation.
 
 ## Task workspaces
 
-In a Git checkout, Servitor opens one linked, detached worktree per Telos work
-ID. Rework, review and reassignment with that ID reuse the directory, including
-unstaged changes and new files. A separate task gets a separate worktree.
-Stages without a Telos work reference use the policy checkout. Existing pinned
-policies retain their previous configuration. Set `"workspace": false` in a
-new policy to use the policy checkout. Outside Git, supply a workspace provider
-explicitly to manage task directories.
+Each Telos task gets one workspace. A Git project defaults to a linked,
+detached worktree. Other projects configure an executable provider. If the
+provider is missing or fails, the action blocks before executor dispatch.
+Visits without a task reference use the policy checkout.
 
-A top-level policy entry can select the initial commit and enable remote sync:
+Configure the provider once in `.recursive-servitor/workspace.json` in the
+project root (the main checkout for linked Git worktrees). For example:
 
 ```json
-"workspace": {"provider": "git", "source_ref": "base", "remote": "origin"}
+{"provider":"git","options":{"remote":"origin"}}
 ```
 
-`source_ref` names a Workflow reference containing the full initial commit ID.
-A fixed `source` also works. The Git default resolves HEAD at first assignment.
-Servitor persists that initial choice for the task. Omit `remote` for local
-handoffs. A custom provider may be specified by executable path.
+Omit `options.remote` for local Git storage. Provider-specific options are
+passed through to the executable. Relative executable paths containing a slash
+resolve from the project root. Optional `source`, `source_ref` and
+`revision_ref` configure initialization. The Git provider defaults to HEAD
+on first open. Each task keeps its original provider settings across visits.
+Move legacy workflow-level workspace settings into this project file before
+starting new instances. Previously acquired tasks keep their stored settings.
 
 The outgoing run and its tracked scheduled jobs drain before checkpoint.
 Independent runs using the task directory serialize. An executor that queues
@@ -149,22 +150,41 @@ and as the `workspace_revision` reference on its Workflow transition.
 A receiver with a clone of the same repository and access to the named remote
 can materialize the receipt with the provider command below. Supply the same
 Telos task ID and initial source along with the acknowledged revision.
-A receiving policy may set `revision_ref` to the Workflow reference carrying
+A receiving project may set `revision_ref` to the Workflow reference carrying
 that receipt. The caller coordinates host assignment so one controller owns
 dispatch for the task at a time.
 
 ```sh
-recursive-servitor workspace open git < handoff.json
+recursive-servitor workspace open < handoff.json
 ```
 
 ```json
-{"task":"TASK_ID","source":"INITIAL_COMMIT","remote":"origin","revision":"ACKNOWLEDGED_COMMIT"}
+{"task":"TASK_ID","source":"INITIAL_COMMIT","revision":"ACKNOWLEDGED_COMMIT"}
 ```
 
 Providers implement `open`, `checkpoint`, and `remove`. Each reads one JSON
 request on stdin and emits one JSON receipt on stdout. Open returns `cwd`,
 checkpoint returns `revision`, and removal returns `{"state":"removed"}`.
 Failures exit nonzero and report a reason on stderr.
+
+### Candidate submission
+
+When the worker returns an outcome mapped to `submit_candidate`, it can return
+`{"outcome":"ok","refs":{}}`. The controller drains the writers and asks the
+provider to checkpoint with an immutable `candidate_key` for this submission.
+The provider must retain that exact revision and acknowledge the key before
+Servitor records the candidate in the queue result, Telos evidence and
+Workflow transition. A worker-supplied candidate must match that receipt.
+For another workflow, the producing stage can set `candidate_transition`
+to its submission edge. Testing and review continue to identify the candidate
+they received. Their ordinary checkpoints leave the submitted revision pinned.
+
+Git reuses HEAD when clean or snapshots working files in a private commit.
+The worker's HEAD and staging layout are preserved. Each submission has an
+immutable `refs/tags/rscli/candidates/` tag locally and, when configured,
+on the remote. These tags survive task cleanup so historical reviews can
+resolve their candidate. The existing Git publication stage fast-forwards
+the exact approved revision.
 
 On Telos acceptance or supersession, Servitor records removal intent, waits
 for outstanding use, then removes the task worktree, private ref, and configured

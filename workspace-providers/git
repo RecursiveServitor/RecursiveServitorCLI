@@ -43,10 +43,12 @@ sub oid {
     return $s;
 }
 sub remote_tip {
-    my $out = git('ls-remote','--refs','--',$m->{remote},$remote_ref);
+    my ($expected) = @_;
+    $expected //= $remote_ref;
+    my $out = git('ls-remote','--refs','--',$m->{remote},$expected);
     return '' unless length $out;
     my ($id,$ref) = split /\t/,$out;
-    die "Unexpected remote ref\n" unless $ref eq $remote_ref;
+    die "Unexpected remote ref\n" unless $ref eq $expected;
     return oid($id);
 }
 sub registered {
@@ -63,7 +65,7 @@ sub owned {
     die "Task checkout is on a named branch\n" unless git('-C',$tree,'rev-parse','--abbrev-ref','HEAD') eq 'HEAD';
 }
 sub open_task {
-    my $base = oid($q->{source});
+    my $base = oid($q->{source} // ($m && $m->{source}) // git('rev-parse','--verify','HEAD'));
     my $remote = $q->{remote} // '';
     die "Expected a configured Git remote name\n" if length($remote) && $remote !~ /\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z/;
     my $receipt = defined $q->{revision} ? oid($q->{revision}) : '';
@@ -137,15 +139,39 @@ sub snapshot {
     return git('-c','user.name=Servitor','-c','user.email=servitor@localhost',
         'commit-tree',$contents,'-p',$head,'-m','Task workspace checkpoint');
 }
+sub candidate_ref {
+    my ($key) = @_;
+    die "Invalid candidate key\n" unless defined($key) && !ref($key) && length($key);
+    my $id = sha256_hex(JSON::PP->new->utf8->encode([$task,$key]));
+    return "refs/tags/rscli/candidates/$id";
+}
+sub retain_candidate {
+    my ($ref,$rev) = @_;
+    my $prior = git('for-each-ref','--format=%(objectname)',$ref);
+    die "Candidate key already pins another revision\n" if length($prior) && $prior ne $rev;
+    git('update-ref',$ref,$rev,'') unless length $prior;
+    if (length $m->{remote}) {
+        my $tip = remote_tip($ref);
+        die "Remote candidate key already pins another revision\n" if $tip && $tip ne $rev;
+        git('push',"--force-with-lease=$ref:",'--',$m->{remote},"$rev:$ref") unless $tip;
+    }
+}
 sub checkpoint {
     die "Workspace is not open\n" unless $m && $m->{state} eq 'open';
     owned();
+    my $candidate = exists($q->{candidate_key}) ? candidate_ref($q->{candidate_key}) : undef;
     unless ($m->{pending}) {
-        $m->{pending} = snapshot();
+        my $revision = snapshot();
+        if (defined $candidate) {
+            my $prior = git('for-each-ref','--format=%(objectname)',$candidate);
+            die "Candidate key already pins another revision\n" if length($prior) && $prior ne $revision;
+        }
+        $m->{pending} = $revision;
         $m->{snapshot_head} = git('-C',$tree,'rev-parse','HEAD');
         save();
     }
     my $rev = $m->{pending};
+    retain_candidate($candidate,$rev) if defined $candidate;
     git('update-ref',$pin,$rev);
     if (length $m->{remote}) {
         my $tip = remote_tip();
@@ -157,7 +183,7 @@ sub checkpoint {
     }
     $m->{revision} = delete $m->{pending};
     save();
-    return {revision=>$rev};
+    return {revision=>$rev,exists($q->{candidate_key}) ? (candidate_key=>$q->{candidate_key}) : ()};
 }
 sub retained {
     my ($commit) = @_;

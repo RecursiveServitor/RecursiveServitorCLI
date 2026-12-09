@@ -6,7 +6,41 @@ use File::Path qw(make_path);
 use Fcntl qw(:flock);
 use JSON::PP;
 use Runs;
+use ProjectScope;
+use Cwd qw(abs_path);
+use File::Basename qw(dirname);
 use ServitorRunner;
+
+# Project configuration is read at first assignment and pinned to the task.
+sub configuration {
+    my ($override) = @_;
+    my $root = Runs::project();
+    my $scope = ProjectScope::key();
+    $root = $1 if $scope =~ /^dir:(.+)\z/s;
+    if ($scope =~ /^git:(.+)\z/s) {
+        open my $git,'-|','git','--git-dir',$1,'worktree','list','--porcelain','-z' or die $!;
+        local $/;
+        my $listing = <$git>;
+        close $git or die "Cannot locate control checkout\n";
+        ($root) = $listing =~ /\Aworktree ([^\0]+)\0/ or die "Missing control checkout\n";
+    }
+    my $file = "$root/.recursive-servitor/workspace.json";
+    my $cfg = -e $file ? ServitorRunner::read_record($file) : {};
+    die "Invalid workspace configuration in $file\n" unless ref($cfg) eq 'HASH';
+    my %allowed = map { $_ => 1 } qw(provider options source source_ref revision_ref);
+    die "Unknown workspace configuration field in $file\n" if grep { !$allowed{$_} } keys %$cfg;
+    die "Choose source or source_ref in $file\n" if defined($cfg->{source}) && defined($cfg->{source_ref});
+    my $name = $override // $cfg->{provider} // ($scope =~ /^git:/ ? 'git' : undef);
+    die "Configure a workspace provider in $file for this project\n" unless defined($name) && length($name) && !ref($name);
+    my $path = $name =~ m{^/} ? $name : $name =~ m{/} ? "$root/$name"
+        : dirname(__FILE__) . "/../workspace-providers/$name";
+    my $provider = abs_path($path);
+    die "Unknown workspace provider $name\n" unless $provider && -f $provider && -x _;
+    my $options = defined($override) && defined($cfg->{provider}) && $cfg->{provider} ne $override ? {} : $cfg->{options} // {};
+    die "Invalid workspace provider options\n" unless ref($options) eq 'HASH';
+    die "Reserved workspace option\n" if grep { exists $options->{$_} } qw(task revision source candidate_key);
+    return {%$cfg,provider=>$provider,options=>$options,project_dir=>$root};
+}
 
 # Provider stdout is one receipt. Keep stderr available as the controller blocker.
 sub invoke {

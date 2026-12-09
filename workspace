@@ -1,13 +1,17 @@
-#!/bin/sh
-set -eu
-case ${1:-} in
-  open|checkpoint|remove) op=$1 ;;
-  *) echo 'Usage: recursive-servitor workspace {open|checkpoint|remove} [PROVIDER] < request.json' >&2
-     case ${1:-} in -h|--help) exit 0;; *) exit 2;; esac ;;
-esac
-[ "$#" -le 2 ] || exit 2
-provider=${2:-git}
-case $provider in
-  */*) exec "$provider" "$op" ;;
-  *) entry=$(realpath -- "$0"); exec "${entry%/*}/workspace-providers/$provider" "$op" ;;
-esac
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/lib";
+use JSON::PP;
+use TaskWorkspace;
+
+my ($op,$override) = @ARGV;
+my $usage = "Usage: recursive-servitor workspace {open|checkpoint|remove} [PROVIDER] < request.json\n";
+if (defined $op && $op =~ /\A(?:-h|--help)\z/) { print $usage; exit }
+die $usage unless defined $op && @ARGV <= 2 && $op =~ /\A(?:open|checkpoint|remove)\z/;
+my $cfg = TaskWorkspace::configuration($override);
+my $request = decode_json(do { local $/; <STDIN> });
+die "Expected workspace request object\n" unless ref($request) eq 'HASH';
+my $receipt = TaskWorkspace::invoke($cfg,$op,{%{$cfg->{options}},source=>$cfg->{source},%$request});
+print encode_json($receipt),"\n";

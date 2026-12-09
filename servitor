@@ -149,14 +149,7 @@ sub policy {
             $stage->{executor_digest} = $1;
         }
     }
-    $config->{workspace} = {provider=>'git'} if !exists($config->{workspace}) && $scope =~ /^git:/;
-    if (my $w = $config->{workspace}) {
-        die "Invalid workspace policy\n" unless ref($w) eq 'HASH';
-        my $provider = $w->{provider} // 'git';
-        my $path = $provider =~ m{/} ? $provider : "$FindBin::Bin/workspace-providers/$provider";
-        $w->{provider} = abs_path($path) // die "Unknown workspace provider\n";
-        die "Workspace provider is not executable\n" unless -f $w->{provider} && -x _;
-    }
+    die "Configure workspaces in .recursive-servitor/workspace.json\n" if exists $config->{workspace};
     $config->{cwd} = abs_path('.');
     return $config;
 }
@@ -213,6 +206,10 @@ sub prepare {
         $data->{scheduled} = 1;
         my $edges = rscli('workflow','transition','list','--id',$instance->{id});
         $data->{contracts} = {map { $_->{name} => $_->{requires} } @$edges};
+        my $submission = $stage->{candidate_transition} // 'submit_candidate';
+        if ($work && $data->{contracts}{$submission}) {
+            $data->{contracts}{$submission} = [grep { $_ ne 'candidate' } @{$data->{contracts}{$submission}}];
+        }
         if (defined $refs{candidate}) {
             my $prior = actions('instance=' . sql_text($instance->{id}) . " AND state='applied' AND sequence < " . $instance->{sequence});
             for my $old (sort { $b->{sequence} <=> $a->{sequence} } @$prior) {
@@ -239,23 +236,14 @@ sub prepare {
     if ($work && !$data->{publication}) {
         my $task = $work->{id};
         my $tid = sql_text($task);
-        my $w = $config->{workspace};
-        my $existing = rows("SELECT config,state FROM task_workspaces WHERE project=$project AND task=$tid")->[0];
-        my $cfg = $existing ? $json->decode($existing->{config}) : undef;
-        $data->{task} = $task if $cfg || $w;
-        if ($cfg && $w) {
-            die "Workspace policy conflict\n" unless $cfg->{provider} eq $w->{provider}
-                && ($cfg->{remote} // '') eq ($w->{remote} // '');
-        } elsif (!$cfg && $w) {
-            my $source = defined $w->{source_ref} ? $refs{$w->{source_ref}} : ($w->{source} // git_value('rev-parse','HEAD'));
-            die "Missing initial workspace source\n" unless defined $source && length $source;
-            my $root = $config->{cwd};
-            if ($scope =~ /^git:/) {
-                my $listing = git_value('worktree','list','--porcelain','-z') // die "Cannot locate control checkout\n";
-                ($root) = $listing =~ /\Aworktree ([^\0]+)\0/ or die "Missing control checkout\n";
-            }
-            $cfg = {provider=>$w->{provider},remote=>$w->{remote},source=>$source,project_dir=>$root};
-            my $resume = defined($w->{revision_ref}) ? $refs{$w->{revision_ref}} // die "Missing workspace checkpoint reference\n" : undef;
+        $data->{task} = $task;
+        $data->{candidate_transition} = $stage->{candidate_transition} // 'submit_candidate';
+        my $existing = rows("SELECT 1 FROM task_workspaces WHERE project=$project AND task=$tid")->[0];
+        unless ($existing) {
+            my $cfg = TaskWorkspace::configuration();
+            my $source = defined $cfg->{source_ref} ? $refs{$cfg->{source_ref}} // die "Missing workspace source reference\n" : $cfg->{source};
+            $cfg->{source} = $source;
+            my $resume = defined($cfg->{revision_ref}) ? $refs{$cfg->{revision_ref}} // die "Missing workspace checkpoint reference\n" : undef;
             $workspace_sql = "INSERT INTO task_workspaces(project,task,config,revision) VALUES($project,$tid," . payload($cfg) . "," . sql_text($resume) . ");";
         }
     }
@@ -310,9 +298,10 @@ sub task_row {
 }
 
 sub workspace_call {
-    my ($w,$op) = @_;
+    my ($w,$op,%args) = @_;
     my $cfg = $w->{config};
-    return TaskWorkspace::invoke($cfg,$op,{task=>$w->{task},source=>$cfg->{source},remote=>$cfg->{remote},
+    return TaskWorkspace::invoke($cfg,$op,{%{$cfg->{options} // {}},
+        (defined $cfg->{remote} ? (remote=>$cfg->{remote}) : ()),task=>$w->{task},source=>$cfg->{source},%args,
         defined($w->{revision}) ? (revision=>$w->{revision}) : ()});
 }
 
@@ -329,10 +318,23 @@ sub finish_workspace_use {
         return record($action,$next,'workspace_unused',undef,undef,
             "UPDATE task_workspaces SET owner=NULL WHERE project=$project AND task=" . sql_text($d->{task}) . ';');
     }
-    my $receipt = workspace_call($w,'checkpoint');
+    my $edge = $d->{result} ? $d->{outcomes}{$d->{result}{outcome}} : undef;
+    my $submit = $next eq 'result_recorded' && defined($edge) && $edge eq ($d->{candidate_transition} // 'submit_candidate');
+    my $receipt = workspace_call($w,'checkpoint',($submit ? (candidate_key=>$action->{id}) : ()));
     die "Workspace provider omitted revision\n" unless defined($receipt->{revision}) && !ref($receipt->{revision}) && length($receipt->{revision});
+    if ($submit) {
+        die "Workspace provider did not retain the submitted revision\n"
+            unless ($receipt->{candidate_key} // '') eq $action->{id};
+        my $reported = $d->{result}{refs}{candidate};
+        die "Reported candidate disagrees with workspace checkpoint\n" if defined($reported) && $reported ne $receipt->{revision};
+        $d->{result}{refs}{candidate} = $receipt->{revision};
+    }
     $d->{workspace_revision} = $receipt->{revision};
     $d->{result}{refs}{workspace_revision} = $receipt->{revision} if $d->{result};
+    if ($d->{result} && $next eq 'result_recorded') {
+        $d->{result_path} = "$dir/handoff.json";
+        ServitorRunner::publish($dir,'handoff.json',$d->{result});
+    }
     return record($action,$next,'workspace_handoff',undef,undef,
         "UPDATE task_workspaces SET owner=NULL,revision=" . sql_text($receipt->{revision})
         . " WHERE project=$project AND task=" . sql_text($d->{task}) . ';');
@@ -562,7 +564,7 @@ sub advance {
     }
     if ($state eq 'result_recorded') {
         if ($d->{queue_id}) {
-            my $result = "$run_dir/result.json";
+            my $result = $d->{result_path} // "$run_dir/result.json";
             my $item = rscli('queue','first','--id',$d->{queue_id})->[0];
             die "Queue item is missing\n" unless $item;
             unless ($item->{state} eq 'completed' && $item->{result} eq $result) {
@@ -580,7 +582,7 @@ sub advance {
     }
     if ($state eq 'execution_resolved') {
         my $evidence = rscli('telos','evidence','add','--id',$id,'--execution-id',$id,
-            '--kind','servitor-result','--ref',"$run_dir/result.json")->[0];
+            '--kind','servitor-result','--ref',($d->{result_path} // "$run_dir/result.json"))->[0];
         $d->{evidence} = $evidence->{id};
         return record($action,'delivered','telos_evidence');
     }
@@ -658,7 +660,7 @@ if ($command eq 'status') {
     line($_) for @{actions(join(' AND ',@where))};
 } elsif ($command eq 'action show') {
     my $action = actions('id=' . sql_text($arg))->[0] or die "Unknown action\n";
-    my $path = "$directory/launches/$action->{id}/result.json";
+    my $path = $action->{data}{result_path} // "$directory/launches/$action->{id}/result.json";
     if (-f $path) {
         $action->{result_path} = $path;
         $action->{data}{result} //= ServitorRunner::read_record($path);

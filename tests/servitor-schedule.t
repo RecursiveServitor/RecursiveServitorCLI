@@ -21,6 +21,10 @@ sub rows {
     return @rows;
 }
 sub one { my ($row) = rows(@_); return $row }
+system('git','init','-q','--bare',"$tmp/upstream.git") == 0 or die;
+system('git','remote','add','upstream',"$tmp/upstream.git") == 0 or die;
+mkdir '.recursive-servitor' or die $!;
+put('.recursive-servitor/workspace.json',encode_json({provider=>'git',options=>{remote=>'upstream'}}));
 put('at', "#!/bin/sh\nexec /bin/sh\n");
 put('codex', <<'MOCK');
 #!/usr/bin/env perl
@@ -42,9 +46,14 @@ if (!$r->{sequence}) {
 }
 my $resume = grep { $_ eq 'resume' } @ARGV;
 die "missing or unexpected resume" if !!$resume != ($r->{sequence} == 2);
-my $result = $r->{visit} eq 'review' ? {outcome=>'reject',refs=>{candidate=>'C',findings=>'review-42'}}
+if ($resume) {
+    open my $draft,'>','uncommitted-draft' or die $!;
+    print {$draft} "revised draft\n";
+    close $draft;
+}
+my $result = $r->{visit} eq 'review' ? {outcome=>'reject',refs=>{candidate=>$r->{refs}{candidate},findings=>'review-42'}}
     : $resume ? {outcome=>'done',refs=>{}}
-    : {outcome=>'ready',refs=>{candidate=>'C'}};
+    : {outcome=>'ready',refs=>{}};
 die "missing rework context" if $resume && ($r->{refs}{findings} ne 'review-42' || $r->{work}{instructions} !~ /original task/);
 my ($path) = map { $ARGV[$_+1] } grep { $ARGV[$_] eq '--output-last-message' } 0..$#ARGV;
 open my $out,'>',$path or die $!;
@@ -63,7 +72,7 @@ put('def',encode_json({initial=>'worker',states=>[qw(worker review done)],termin
 one(qw(workflow definition publish --id flow --expected 0 --file def));
 my $dependency = one(qw(queue submit --ref input --provider other));
 put('policy',encode_json({definition=>'flow',states=>{
-    worker=>{provider=>'codex',tags=>['implementation'],prerequisites=>[$dependency->{id}],outcomes=>{ready=>'submit',done=>'finish'}},
+    worker=>{provider=>'codex',candidate_transition=>'submit',tags=>['implementation'],prerequisites=>[$dependency->{id}],outcomes=>{ready=>'submit',done=>'finish'}},
     review=>{provider=>'codex',outcomes=>{reject=>'reject'}}}}));
 sub start { one(qw(workflow instance start --id),$_[0],qw(--definition flow --revision 1 --ref),"work=$_[1]") }
 start('a-broken','invalid-work-reference');
@@ -84,6 +93,16 @@ for (1..65) {
 my @actions = sort { $a->{sequence} <=> $b->{sequence} } rows(qw(servitor action list --instance b-delivery));
 is_deeply([map { $_->{state} } @actions],[('applied') x 3],'provider results drive the review loop');
 my ($original,$review,$rework) = map { $_->{data} } @actions;
+my $candidate = $original->{result}{refs}{candidate};
+is($candidate,$original->{workspace_revision},'submission takes candidate from the checkpoint receipt');
+ok($candidate ne $rework->{workspace_revision},'later edits produce a distinct checkpoint');
+is(qx(git show $candidate:uncommitted-draft),"original draft\n",'reviewed revision retains the submitted file');
+is(qx(git --git-dir="$tmp/upstream.git" for-each-ref --format='%(objectname)' refs/tags/rscli/candidates),"$candidate\n",
+    'project provider configuration syncs the immutable submission');
+my $queue = one(qw(queue first --id),$original->{queue_id});
+open my $evidence,'<',$queue->{result} or die $!;
+is(decode_json(scalar <$evidence>)->{refs}{candidate},$candidate,'queue result includes controller-issued candidate');
+close $evidence;
 is($rework->{source_attempt},$original->{attempt_id},'rework selects the candidate-producing worker');
 my $attempt = one('run','sessions',$rework->{run_id});
 is($attempt->{session_mode},'resumed','scheduler reports confirmed provider resumption');

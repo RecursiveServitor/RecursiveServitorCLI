@@ -77,7 +77,8 @@ elsif ($visit eq 'implementing') {
     die "lost pinned work" unless $input->{work}{instructions} =~ /Expected behavior/;
     die "lost review findings" if ($refs->{candidate} // '') eq $candidates->[1] && !$refs->{findings};
     my $index = !$refs->{candidate} ? 0 : $refs->{candidate} eq $candidates->[0] ? 1 : 2;
-    $outputs = {candidate=>$candidates->[$index]};
+    system('git','checkout','-q','--detach',$candidates->[$index]) == 0 or die "candidate checkout";
+    $outputs = {};
 }
 elsif ($visit eq 'testing') {
     $outcome = $refs->{candidate} eq $candidates->[0] ? 'failed' : 'ok';

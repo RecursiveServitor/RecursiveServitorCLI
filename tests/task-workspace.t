@@ -34,7 +34,10 @@ my $two=invoke('a','open','two')->{cwd};
 isnt($one,$two,'distinct tasks get distinct directories');
 put("$one/new-file","unfinished\n");
 is(invoke('a','open','one')->{cwd},$one,'reassignment reopens the existing worktree');
-my $rev=invoke('a','checkpoint','one')->{revision};
+my $candidate=invoke('a','checkpoint','one',candidate_key=>'submit-one');
+my $rev=$candidate->{revision};
+is($candidate->{candidate_key},'submit-one','submission acknowledges a durable candidate');
+is_deeply(invoke('a','checkpoint','one',candidate_key=>'submit-one'),$candidate,'submission receipt replays');
 is(invoke('a','checkpoint','one')->{revision},$rev,'checkpoint replay returns the same commit');
 my $receiver=invoke('b','open','one',revision=>$rev)->{cwd};
 is(contents("$receiver/new-file"),"unfinished\n",'an independent clone receives uncommitted new source');
@@ -42,6 +45,8 @@ put("$receiver/new-file","rework\n");
 my $next=invoke('b','checkpoint','one')->{revision};
 invoke('a','open','one',revision=>$next);
 is(contents("$one/new-file"),"rework\n",'a returning host opens the exact acknowledged revision');
+put("$one/new-file","conflicting submission\n");
+ok(!eval {invoke('a','checkpoint','one',candidate_key=>'submit-one');1},'a submission key cannot be reused for a different revision');
 put("$one/new-file","last edit\n");
 git('-C',"$tmp/a",'remote','set-url','origin',"$tmp/offline");
 ok(!eval {invoke('a','checkpoint','one');1},'unavailable remote blocks handoff');
@@ -67,5 +72,30 @@ is(invoke('a','remove','one')->{state},'removed','cleanup retry retires the owne
 ok(!-d $one && -d $two,'only the completed task checkout is removed');
 is(git('--git-dir',"$tmp/remote",'for-each-ref','--format=%(refname)',$ref),'','remote task ref removed');
 is(invoke('a','remove','one')->{state},'removed','cleanup replays');
+is(git('--git-dir',"$tmp/remote",'for-each-ref','--format=%(objectname)','refs/tags/rscli/candidates'),$rev,
+    'submitted checkpoint survives later revisions and task cleanup on the remote');
+is(git('-C',"$tmp/a",'for-each-ref','--format=%(objectname)','refs/tags/rscli/candidates'),$rev,
+    'local candidate is pinned independently of the task');
 ok(!eval {invoke('a','open','one');1},'retired acquisition remains closed');
+{
+    local $ENV{RECURSIVE_SERVITOR_CLI_CONTROL_PROJECT}="dir:$tmp/plain";
+    mkdir "$tmp/plain" or die $!;
+    mkdir "$tmp/plain/.recursive-servitor" or die $!;
+    ok(!eval { TaskWorkspace::configuration(); 1 },'a non-Git project needs a provider');
+    put("$tmp/plain/backend", <<'PROVIDER');
+#!/usr/bin/env perl
+use JSON::PP;
+my $request = decode_json(do { local $/; <STDIN> });
+print encode_json({revision=>"$request->{store}/$request->{task}",candidate_key=>$request->{candidate_key}});
+PROVIDER
+    chmod 0755,"$tmp/plain/backend" or die $!;
+    put("$tmp/plain/.recursive-servitor/workspace.json",'{"provider":"./backend","options":{"store":"archive"}}');
+    my $request = "$tmp/plain/request";
+    put($request,'{"task":"task-1","candidate_key":"visit-1"}');
+    open my $output,'-|','sh','-c','exec "$1" checkpoint < "$2"','sh',"$FindBin::Bin/../workspace",$request or die $!;
+    my $receipt = do { local $/; <$output> };
+    close $output or die "workspace checkpoint failed";
+    is_deeply(JSON::PP::decode_json($receipt),{revision=>'archive/task-1',candidate_key=>'visit-1'},
+        'standalone handoff uses the project provider, opaque options and revision');
+}
 chdir '/'; done_testing();

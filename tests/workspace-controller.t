@@ -58,7 +58,7 @@ put('def',encode_json({initial=>'first',states=>[qw(first second waiting done)],
     {from=>'first',name=>'hand',to=>'second'}, {from=>'second',name=>'wait',to=>'waiting'},
     {from=>'waiting',name=>'end',to=>'done'}]}));
 one(qw(workflow definition publish --id flow --expected 0 --file def));
-put('policy',encode_json({definition=>'flow',workspace=>{provider=>'git'},states=>{
+put('policy',encode_json({definition=>'flow',states=>{
     first=>{executor=>"$tmp/executor",outcomes=>{ok=>'hand'}},
     second=>{executor=>"$tmp/executor",outcomes=>{ok=>'wait'}}}}));
 one(qw(workflow instance start --id instance --definition flow --revision 1 --ref),"work=$work->{ref}");
