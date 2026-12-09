@@ -125,21 +125,41 @@ header button {
   box-shadow: 0 5px 16px #09110c38;
   touch-action: none;
 }
-.node::before,
-.node::after {
-  content: "";
+.port {
+  display: none;
   position: absolute;
-  top: 41px;
   width: 5px;
   height: 5px;
   border-radius: 50%;
   background: #738e78;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
 }
-.node::before {
-  left: -3px;
+.node[data-ports~="left"] .port-left,
+.node[data-ports~="right"] .port-right,
+.node[data-ports~="top"] .port-top,
+.node[data-ports~="bottom"] .port-bottom {
+  display: block;
 }
-.node::after {
-  right: -3px;
+.port-left,
+.port-right {
+  top: 50%;
+}
+.port-top,
+.port-bottom {
+  left: 50%;
+}
+.port-left {
+  left: 0;
+}
+.port-right {
+  left: 100%;
+}
+.port-top {
+  top: 0;
+}
+.port-bottom {
+  top: 100%;
 }
 .node[data-kind="spec"],
 .node[data-kind="draft"] {

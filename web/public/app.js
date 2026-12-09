@@ -184,31 +184,62 @@ function place() {
     todo.delete(k);
   }
 }
+const portSides = ["left", "right", "top", "bottom"];
 function drawEdges() {
   const svg = $("edges"),
     ns = "http://www.w3.org/2000/svg";
+  const bounds = new Map(
+    Array.from($("nodes").children, (button) => {
+      const key = button.dataset.key;
+      const { x, y } = loc(key);
+      const halfWidth = button.offsetWidth / 2,
+        halfHeight = button.offsetHeight / 2;
+      return [
+        key,
+        {
+          button, halfWidth, halfHeight,
+          x: x + halfWidth, y: y + halfHeight,
+          ports: new Set(),
+        },
+      ];
+    }),
+  );
   svg.replaceChildren();
   for (const e of graph.edges) {
-    if (!shown.has(e.from) || !shown.has(e.to)) continue;
-    const a = loc(e.from),
-      b = loc(e.to),
-      dir = b.x >= a.x ? 1 : -1,
-      x = a.x + (dir > 0 ? 208 : 0),
-      y = a.y + 42,
-      u = b.x + (dir > 0 ? 0 : 208),
-      v = b.y + 42;
-    const curve = Math.max(32, Math.abs(u - x) * 0.45) * dir,
-      line = document.createElementNS(ns, "path");
+    const a = bounds.get(e.from),
+      b = bounds.get(e.to);
+    if (!a || !b) continue;
+    const dx = b.x - a.x,
+      dy = b.y - a.y;
+    const horizontal =
+      Math.abs(dx) / (a.halfWidth + b.halfWidth) >=
+      Math.abs(dy) / (a.halfHeight + b.halfHeight);
+    const dir = (horizontal ? dx : dy) >= 0 ? 1 : -1;
+    const [forward, backward] = horizontal ? ["right", "left"] : ["bottom", "top"];
+    a.ports.add(dir > 0 ? forward : backward);
+    b.ports.add(dir > 0 ? backward : forward);
+
+    const x = a.x + (horizontal ? dir * a.halfWidth : 0),
+      y = a.y + (horizontal ? 0 : dir * a.halfHeight),
+      u = b.x - (horizontal ? dir * b.halfWidth : 0),
+      v = b.y - (horizontal ? 0 : dir * b.halfHeight);
+    const curve = dir * Math.max(32, Math.abs(horizontal ? u - x : v - y) * 0.45),
+      cx = horizontal ? curve : 0,
+      cy = horizontal ? 0 : curve;
+    const line = document.createElementNS(ns, "path");
     line.setAttribute(
       "d",
-      `M ${x} ${y} C ${x + curve} ${y}, ${u - curve} ${v}, ${u} ${v}`,
+      `M ${x} ${y} C ${x + cx} ${y + cy}, ${u - cx} ${v - cy}, ${u} ${v}`,
     );
     const title = document.createElementNS(ns, "title");
     title.textContent = e.relation;
     line.append(title);
     svg.append(line);
   }
+  for (const { button, ports } of bounds.values())
+    button.dataset.ports = [...ports].join(" ");
 }
+const nodeResize = new ResizeObserver(drawEdges);
 function runningNodes() {
   const running = new Set(),
     highlighted = new Set(),
@@ -298,10 +329,16 @@ function draw() {
         el("strong"),
         el("small"),
       );
+      for (const side of portSides) {
+        const port = el("span", null, "port port-" + side);
+        port.setAttribute("aria-hidden", "true");
+        b.append(port);
+      }
       b.onclick = () => {
         if (!muteClick) openNode(k);
       };
       container.append(b);
+      nodeResize.observe(b);
     }
     b.style.left = p.x + "px";
     b.style.top = p.y + "px";
@@ -319,9 +356,12 @@ function draw() {
     b.children[2].textContent =
       (n.revision ? "r" + n.revision + " · " : "") + status;
   }
-  for (const b of existing.values()) b.remove();
-  drawEdges();
+  for (const b of existing.values()) {
+    nodeResize.unobserve(b);
+    b.remove();
+  }
   camera();
+  drawEdges();
   $("tools").hidden = !graph.nodes.some((n) => !n.archived);
   $("new").hidden = !shown.size;
   composer.hidden = !!shown.size && !composing;

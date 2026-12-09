@@ -91,6 +91,7 @@ try {
       json.nodes.push(
         { key: "action:fixture", kind: "activity", title: "Assessing", state: "running" },
         { key: "run:fixture", kind: "run", title: "Codex", state: runState },
+        { key: "work:isolated", kind: "work", title: "Isolated task", state: "open" },
       );
       json.edges.push(
         { from: "interview:" + id, to: "action:fixture", relation: "dispatch" },
@@ -116,7 +117,39 @@ try {
   const runNode = page.locator('.node[data-key="run:fixture"]');
   const interviewNode = page.locator('.node[data-kind="interview"]');
   await runNode.getByText("queued", { exact: true }).waitFor();
+  const actionNode = page.locator('.node[data-key="action:fixture"]');
+  const isolated = page.locator('.node[data-key="work:isolated"]');
+  assert.equal(await isolated.locator(".port:visible").count(), 0);
+  assert.equal(await runNode.getAttribute("data-ports"), "left");
   assert.equal(await page.locator(".node[data-running]").count(), 0);
+
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((key) => key.endsWith(":layout"));
+    const layout = JSON.parse(localStorage.getItem(key));
+    const { x, y } = layout.positions["action:fixture"];
+    layout.positions["run:fixture"] = { x, y: y + 230 };
+    localStorage.setItem(key, JSON.stringify(layout));
+  });
+  await page.reload();
+  await actionNode.locator(".port-bottom").waitFor();
+  await runNode.locator(".port-top").waitFor();
+  assert.equal(await runNode.locator(".port:visible").count(), 1);
+  assert.deepEqual(await page.evaluate(() => {
+    const edge = [...document.querySelectorAll("#edges path")]
+      .find((path) => path.textContent === "scheduled");
+    const start = edge.getPointAtLength(0);
+    const end = edge.getPointAtLength(edge.getTotalLength());
+    const source = document.querySelector('[data-key="action:fixture"]');
+    const target = document.querySelector('[data-key="run:fixture"]');
+    return [start.x, start.y, end.x, end.y].map(Math.round).map((part, i) =>
+      part - Math.round([
+        source.offsetLeft + source.offsetWidth / 2,
+        source.offsetTop + source.offsetHeight,
+        target.offsetLeft + target.offsetWidth / 2,
+        target.offsetTop,
+      ][i]),
+    );
+  }), [0, 0, 0, 0]);
   runState = "provider";
   await interviewNode.getByText("Interpreter running", { exact: true }).waitFor();
   assert.equal(await page.locator(".node[data-running]").count(), 1);
@@ -129,6 +162,9 @@ try {
   await outline.waitFor({ state: "hidden" });
   assert.equal(await runNode.getAttribute("data-running"), "");
   await page.emulateMedia({ reducedMotion: "no-preference" });
+  runState = "finished";
+  await runNode.waitFor({ state: "hidden" });
+  await actionNode.locator(".port-bottom").waitFor({ state: "hidden" });
   runState = null;
   transition(id, 0, "ask", {
     questions: [
