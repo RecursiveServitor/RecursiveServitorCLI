@@ -13,7 +13,10 @@ sub key {
         '--git-common-dir' or die "git: $!";
     local $/;
     my $path = <$git>;
-    close $git or die "Cannot resolve Git project\n";
+    unless (close $git) {
+        exit 78 if $ENV{SERVITOR_API_ERRORS};
+        die "Cannot resolve Git project\n";
+    }
     $path =~ s/\n\z//;
     return 'git:' . (abs_path($path) // die "Cannot resolve $path\n");
 }

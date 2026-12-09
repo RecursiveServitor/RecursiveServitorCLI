@@ -17,7 +17,7 @@ For a runnable multi-role workflow with semantic provider aliases, see the [exam
 
 ## Telos project canvas
 
-Run `servitor web` in a project and open the printed loopback URL. The canvas starts with a brief and grows as interviews, spec revisions, work and evidence are recorded. Run `servitor run` separately to process automatic workflow stages. The web command uses Node.js 22+ and checked-in browser assets. There is no package installation or build step. [Canvas guide](docs/telos-interview-web.md)
+Run `servitor web` from your project directory and open the printed loopback URL. A plain directory works for the canvas and Telos interviews. If the directory belongs to a Git checkout, Servitor uses that checkout to identify the project. The canvas starts with a brief and grows as interviews, spec revisions, work and evidence are recorded. Run `servitor run` separately to process automatic workflow stages. The web command uses Node.js 22+ and checked-in browser assets. There is no package installation or build step. [Canvas guide](docs/telos-interview-web.md)
 
 ## Providers
 

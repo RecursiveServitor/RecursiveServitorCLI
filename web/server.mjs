@@ -70,6 +70,11 @@ function call(args, input = "") {
             "The decision conflicts with the recorded visit.",
           ],
           75: [503, "busy", "Project storage is busy. Retry this request."],
+          78: [
+            503,
+            "project_unavailable",
+            "Cannot open the Git project from this directory. Run git status to diagnose the checkout, or start Servitor from a different project directory.",
+          ],
         };
         if (known[code]) reject(new ApiError(...known[code]));
         else {
@@ -258,7 +263,14 @@ server.on("error", (e) => {
   console.error(e.message);
   process.exitCode = 1;
 });
-const [{ project: projectId }] = await call(["telos", "graph"]);
+let projectId;
+try {
+  const [graph] = await call(["telos", "graph"]);
+  projectId = graph.project;
+} catch (error) {
+  console.error("servitor web: " + error.message);
+  process.exit(1);
+}
 server.listen(Number(args[1] ?? 4317), "127.0.0.1", () =>
   console.log("http://127.0.0.1:" + server.address().port),
 );

@@ -1,7 +1,7 @@
 // Optional browser acceptance test. Set PLAYWRIGHT_MODULE to an installed Playwright module.
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,6 +42,21 @@ function transition(id, seq, name, refs) {
 }
 let browser, server;
 try {
+  const broken = join(dir, "broken-project");
+  mkdirSync(join(broken, ".git"), { recursive: true });
+  const failure = spawnSync(cli, ["web"], {
+    cwd: broken,
+    env,
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  assert.equal(failure.status, 1);
+  assert.equal(failure.stdout, "");
+  assert.match(
+    failure.stderr,
+    /^servitor web: Cannot open the Git project .*git status.*\n$/,
+  );
+
   server = spawn(cli, ["web", "--port", "0"], {
     cwd: dir,
     env,
