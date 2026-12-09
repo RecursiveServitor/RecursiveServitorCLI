@@ -339,6 +339,37 @@ textarea::placeholder {
 .formbar {
   justify-content: flex-end;
 }
+#composer-send {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 50%;
+}
+#composer-send span {
+  font-size: 23px;
+  line-height: 1;
+}
+.spec-attachment {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  max-width: 100%;
+  padding: 3px 8px;
+  background: #2c2d23;
+  border-color: #595944;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.spec-attachment:hover {
+  background: #3a3b2b;
+}
+.attachment-revision {
+  flex: none;
+  color: var(--muted);
+  font-family: var(--mono);
+}
 .primary {
   background: #c2dea9;
   color: #152515;
@@ -347,9 +378,6 @@ textarea::placeholder {
 }
 .primary:hover {
   background: #d4edbd;
-}
-.primary span {
-  margin-left: 8px;
 }
 .quiet {
   background: transparent;

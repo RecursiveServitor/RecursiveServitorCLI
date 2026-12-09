@@ -431,16 +431,25 @@ function setComposer(target, focus = false) {
   const labels = {
     answer: ["Answer", "Your answer…", "Submit answer"],
     "request-changes": ["Requested changes", "What should change?", "Send requested changes"],
-    revise: ["Revision brief", "What do you want to change?", "Start interview"],
+    revise: ["Revision brief", "What do you want to change?", "Submit revision brief"],
   };
   const [label, placeholder, send] = labels[action] ??
-    ["What do you want to build?", "Describe your intent…", "Start interview"];
+    ["What do you want to build?", "Describe your intent…", "Submit brief"];
   $("composer-label").textContent = label;
-  $("composer-send").textContent = send;
-  $("composer-target").textContent = target
-    ? target.title + (action === "revise" ? " · r" + target.revision : "")
-    : "";
-  $("composer-target").hidden = !target;
+  const submitButton = $("composer-send");
+  submitButton.setAttribute("aria-label", send);
+  submitButton.title = send;
+  const attachment = $("composer-target");
+  attachment.textContent = target?.title ?? "";
+  attachment.hidden = !target;
+  if (action === "revise") {
+    const revision = "r" + target.revision;
+    const spec = btn(null, () => openNode(target.key), "spec-attachment");
+    spec.setAttribute("aria-label", "Open specification " + target.title + " · " + revision);
+    spec.setAttribute("aria-controls", "panel");
+    spec.append(el("span", target.title), el("span", revision, "attachment-revision"));
+    attachment.replaceChildren(spec);
+  }
   const question = $("composer-question");
   question.replaceChildren();
   question.hidden = action !== "answer";

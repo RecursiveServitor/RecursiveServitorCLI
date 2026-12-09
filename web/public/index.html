@@ -23,7 +23,7 @@
         aria-label="Resize textbox" aria-orientation="horizontal"
         aria-controls="brief"></div>
       <label id="composer-label" for="brief">What do you want to build?</label>
-      <p id="composer-target" hidden></p>
+      <div id="composer-target" hidden></div>
       <div id="composer-question" hidden></div>
       <p id="composer-stale" role="status" hidden>This visit has ended. Choose an action to continue.</p>
       <textarea
@@ -35,7 +35,8 @@
       ></textarea>
       <div class="formbar">
         <button id="new" type="button" class="quiet" hidden>New brief</button>
-        <button id="composer-send" class="primary" type="submit">Start interview</button>
+        <button id="composer-send" class="primary" type="submit"
+          aria-label="Submit brief" title="Submit brief"><span aria-hidden="true">↑</span></button>
       </div>
     </form>
     <nav id="tools" aria-label="Canvas controls" hidden>

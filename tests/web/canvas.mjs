@@ -85,7 +85,9 @@ try {
   assert.ok(Math.abs(centered.y + centered.height / 2 - (canvas.y + canvas.height / 2)) < 2);
   await composer.locator("textarea").evaluate((field) => { field.dataset.original = "yes"; });
   await page.getByLabel("What do you want to build?").fill("Loan renewals");
-  await page.getByRole("button", { name: "Start interview" }).click();
+  const submitBrief = composer.getByRole("button", { name: "Submit brief", exact: true });
+  assert.equal(await submitBrief.textContent(), "↑");
+  await submitBrief.click();
   await page.waitForFunction(() => location.hash.startsWith("#interview"));
   await page.waitForFunction(() => {
     const composer = document.querySelector("#composer[data-docked]");
@@ -292,17 +294,17 @@ try {
   await second.goto(page.url());
   await second.getByRole("button", { name: "Approve this draft" }).waitFor();
   await second.getByRole("button", { name: "Request changes", exact: true }).click();
-  await second.getByLabel("Requested changes").fill("My unsent feedback");
+  await second.getByRole("textbox", { name: "Requested changes" }).fill("My unsent feedback");
   await page.getByRole("button", { name: "Request changes", exact: true }).click();
   await page
-    .getByLabel("Requested changes")
+    .getByRole("textbox", { name: "Requested changes" })
     .fill("Count from the original due date.");
   await composer.getByRole("button", { name: "Send requested changes" }).click();
   await second.getByRole("button", { name: "Approve this draft" }).click();
   await composer.getByText("This visit has ended.", { exact: false }).waitFor();
-  assert.equal(await composer.getByLabel("Requested changes").inputValue(), "");
+  assert.equal(await composer.getByRole("textbox", { name: "Requested changes" }).inputValue(), "");
   await second.getByText(/conflicts with the recorded visit/).waitFor();
-  assert.equal(await second.getByLabel("Requested changes").inputValue(), "My unsent feedback");
+  assert.equal(await second.getByRole("textbox", { name: "Requested changes" }).inputValue(), "My unsent feedback");
   transition(id, 4, "propose", {
     draft: first + "\nCount from original due date.",
   });
@@ -323,9 +325,16 @@ try {
   await page
     .getByRole("button", { name: "Open published specification" })
     .click();
+  const pinnedSpec = new URL(page.url()).hash;
   await page.getByRole("button", { name: "Revise specification" }).click();
-  await page.locator("#brief").fill("Clarify holiday extensions.");
-  await page.getByRole("button", { name: "Start interview" }).click();
+  const revisionBrief = composer.getByRole("textbox", { name: "Revision brief" });
+  await revisionBrief.fill("Clarify holiday extensions.");
+  await page.getByRole("button", { name: "Close detail" }).click();
+  await composer.getByRole("button", { name: /^Open specification .* · r1$/ }).press("Enter");
+  assert.equal(new URL(page.url()).hash, pinnedSpec);
+  await page.locator("#panel").getByText("Revision 1", { exact: true }).waitFor();
+  assert.equal(await revisionBrief.inputValue(), "Clarify holiday extensions.");
+  await composer.getByRole("button", { name: "Submit revision brief" }).click();
   await page.waitForFunction(
     (old) =>
       location.hash.startsWith("#interview") &&
