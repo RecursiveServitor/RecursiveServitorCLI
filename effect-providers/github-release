@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Publish a candidate to main and a lightweight tag on the configured GitHub repository.
+set -euo pipefail
+request=$(cat)
+target=$(jq -er .target <<<"$request")
+candidate=$(jq -er .candidate <<<"$request")
+[[ $candidate =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+[[ $target =~ ^([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)@([a-zA-Z0-9_.-]+)$ ]]
+repo=${BASH_REMATCH[1]}
+tag=${BASH_REMATCH[2]}
+url=https://github.com/$repo.git
+tagref=refs/tags/$tag
+git check-ref-format "$tagref"
+receipt() {
+  jq -n --arg state "$1" --arg target "$target" --arg candidate "$candidate" --arg release "${2:-}" \
+    '{state:$state,target:$target,candidate:$candidate,release:$release}'
+}
+observe() {
+  local advertised oid head response release ancestry
+  advertised=$(git ls-remote --refs "$url" "$tagref" refs/heads/main) || { receipt unknown; return; }
+  oid=$(awk -v ref="$tagref" '$2==ref {print $1}' <<<"$advertised")
+  head=$(awk '$2=="refs/heads/main" {print $1}' <<<"$advertised")
+  if [[ -n $oid && $oid != "$candidate" ]]; then receipt conflict; return; fi
+  response=$(gh api graphql -F owner="${repo%/*}" -F name="${repo#*/}" -F tag="$tag" \
+    -f query='query($owner:String!,$name:String!,$tag:String!){repository(owner:$owner,name:$name){id release(tagName:$tag){url isDraft}}}') || { receipt unknown; return; }
+  if ! jq -e '.data.repository.id' >/dev/null <<<"$response"; then receipt unknown; return; fi
+  release=$(jq -r '.data.repository.release.url // empty' <<<"$response")
+  if [[ -z $release ]]; then
+    if [[ -n $head && $head != "$candidate" ]]; then
+      if git merge-base --is-ancestor "$head" "$candidate"; then :
+      else
+        ancestry=$?
+        if [[ $ancestry == 1 ]]; then receipt conflict; else receipt unknown; fi
+        return
+      fi
+    fi
+    receipt absent
+  elif [[ $oid != "$candidate" ]] || jq -e '.data.repository.release.isDraft' >/dev/null <<<"$response"; then receipt conflict
+  else receipt present "$release"
+  fi
+}
+case "$1" in
+  observe) observe ;;
+  apply)
+    # A non-forced atomic push protects both the tag and main against divergence.
+    git push --atomic "$url" "$candidate:refs/heads/main" "$candidate:$tagref" >&2
+    gh release create "$tag" --repo "$repo" --verify-tag --title "$tag" --notes "Published revision $candidate." >&2 || true
+    observe ;;
+  *) exit 2 ;;
+esac

@@ -172,5 +172,40 @@ for (@race) { waitpid($_,0); push @race_status,$? >> 8 }
 is(scalar(grep { $_ == 0 } @race_status),1,'one of two competing transitions advances the visit');
 is(scalar(rows('workflow','transition','history','--id','race')),1,'losing branch leaves no transition history');
 
+my @parent = qw(instance start --id parent --definition delivery --revision 1);
+wf(@parent);
+my @child = qw(child start --id parent --expected 0 --definition delivery --revision 1 --until cancelled);
+wf(@child,'--child','first','--ref','work=a');
+wf(@child,'--child','first','--ref','work=a');
+ok(rejected('workflow',@child,'--child','first','--ref','work=b'),'child retry cannot rebind inputs');
+wf(@child,'--child','second','--require','candidate=revision');
+ok(rejected('workflow',@child,'--child','second','--require','candidate=different'),'replay preserves result condition');
+my @join = qw(child join --id parent --expected 0 --child first --child second --operation-id joined --name publish_spec --ref spec=example);
+ok(rejected('workflow',@join),'incomplete children cannot advance parent');
+ok(rejected('workflow',qw(child start --id parent --expected 0 --child first --definition delivery --revision 2 --until done)),
+    'existing child cannot be rebound to a different definition');
+for my $child (qw(first second)) {
+    wf(qw(transition apply --id),$child,qw(--expected 0 --operation-id finish --name cancel --ref reason=example --ref candidate=revision));
+}
+ok(rejected('workflow',qw(child join --id parent --expected 0 --child first --operation-id partial --name publish_spec --ref spec=example)),
+    'partial join cannot silently omit a registered sibling');
+my $joined = wf(@join);
+my $outcomes = decode_json($joined->{refs}{children});
+is_deeply([sort keys %$outcomes],[qw(first second)],'join receipt preserves all requested children');
+is($outcomes->{second}{refs}{candidate},'revision','join preserves terminal subject');
+is_deeply(wf(@join),$joined,'lost join receipt replays exactly');
+is(wf(qw(child list --id parent --expected 0))->{join_operation},'joined','child request names the consuming parent operation');
+ok(rejected('workflow',qw(transition apply --id parent --expected 0 --operation-id answer --name cancel --ref reason=late)),
+    'answer for a closed round is rejected');
+wf(qw(child start --id parent --expected 1 --child unfinished --definition delivery --revision 1 --until cancelled --require reason=accepted));
+wf(qw(transition apply --id unfinished --expected 0 --operation-id failure --name cancel --ref reason=failed));
+is(wf(qw(child list --id parent --expected 1))->{disposition},'failed','terminal state with wrong result is inspectable as failed');
+wf(qw(child start --id parent --expected 1 --child independent --definition delivery --revision 1 --until done));
+wf(qw(transition apply --id parent --expected 1 --operation-id supersede --name cancel --ref reason=operator));
+my @closed=rows(qw(workflow child list --id parent --expected 1));
+is_deeply([map {$_->{disposition}} @closed],[('closed_visit') x 2],'supersession detaches failed and still-running children');
+ok(rejected('workflow',qw(child start --id parent --expected 1 --child late --definition delivery --revision 1 --until done)),
+    'a closed visit cannot register additional children');
+
 chdir '/' or die $!;
 done_testing();

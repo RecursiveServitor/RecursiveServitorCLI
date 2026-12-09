@@ -18,7 +18,7 @@ Usage: recursive-servitor telos COMMAND [options]
   work create --spec-id SPEC --spec-revision REV --instructions-file PATH --criteria-file PATH
   work revise --id WORK --expected REV --instructions-file PATH --criteria-file PATH
   work supersede --id WORK --expected REV
-  work accept --id WORK --expected REV --rationale-file PATH --evidence ID [--evidence ID ...]
+  work accept --id WORK --expected REV --rationale-file PATH [--authority REF] --evidence ID [--evidence ID ...]
   work list [--spec-id SPEC [--spec-revision REV]] [--state STATE]
   work show --id WORK [--revision REV]
   work acceptance --id WORK
@@ -41,7 +41,7 @@ my %options = (
     'work create' => [qw(spec-id=s spec-revision=s instructions-file=s criteria-file=s)],
     'work revise' => [qw(id=s expected=s instructions-file=s criteria-file=s)],
     'work supersede' => [qw(id=s expected=s)],
-    'work accept' => [qw(id=s expected=s rationale-file=s evidence=s@)],
+    'work accept' => [qw(id=s expected=s rationale-file=s authority=s evidence=s@)],
     'work list' => [qw(spec-id=s spec-revision=s state=s)],
     'work show' => [qw(id=s revision=s)],
     'work acceptance' => [qw(id=s)],
@@ -179,6 +179,7 @@ sub create_work {
 sub acceptance_row {
     my ($id) = @_;
     return "SELECT a.work_id,a.work_revision,a.decided_at,a.rationale,
+        (SELECT authority FROM acceptance_authorities WHERE work_id=a.work_id) AS authority,
         (SELECT json_group_array(evidence_id)
          FROM (SELECT evidence_id FROM acceptance_evidence WHERE work_id=a.work_id ORDER BY evidence_id)) AS evidence_ids
         FROM acceptances a JOIN work_items w ON w.id=a.work_id JOIN specs s ON s.id=w.spec_id
@@ -207,7 +208,8 @@ sub change_work {
         $sql .= StateDB::guard('evidence_revision_conflict', "(SELECT count(*) FROM evidence v
             JOIN executions e ON e.seq=v.execution WHERE e.project=$project AND e.work_id=$id
             AND e.work_revision=$expected AND v.id IN ($ids))=" . scalar(@evidence));
-        return $sql . "INSERT INTO acceptances VALUES($id,$expected,unixepoch(),$rationale);
+        my $attribution = defined $opt{authority} ? "INSERT INTO acceptance_authorities VALUES($id," . qsql(required('authority')) . ");" : '';
+        return $sql . "INSERT INTO acceptances VALUES($id,$expected,unixepoch(),$rationale);$attribution
             INSERT INTO acceptance_evidence SELECT $id,id FROM evidence WHERE id IN ($ids);
             UPDATE work_items SET state='accepted' WHERE id=$id;" . acceptance_row($id);
     }
@@ -320,7 +322,7 @@ my %reads = (
 );
 my $write = $writes{$command};
 my $sql = ($write // $reads{$command})->();
-StateDB::init($db, "$FindBin::Bin/lib/telos.sql");
+StateDB::init($db, "$FindBin::Bin/lib/telos.sql",2);
 my $rows = $write ? StateDB::transaction($db, $sql) : StateDB::query($db, $sql, 1);
 die "No matching Telos record\n" if !@$rows && $command =~ /(?:show|resolve|acceptance)\z/;
 my $json = JSON::PP->new->utf8->canonical;

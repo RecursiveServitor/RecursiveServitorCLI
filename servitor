@@ -17,6 +17,7 @@ use Runs;
 use ServitorRunner;
 use StateDB;
 use TaskWorkspace;
+use ProviderCommand;
 
 my $help = <<'HELP';
 Usage: recursive-servitor servitor COMMAND [options]
@@ -25,6 +26,9 @@ Usage: recursive-servitor servitor COMMAND [options]
   pause | resume
   status
   workspace list
+  decision list [--subject REV] [--work REF]
+  effect abandon --id ACTION --target TARGET --candidate REV --authority REF --reason TEXT
+  effect confirm --id ACTION --target TARGET --candidate REV --release REF --authority REF --reason TEXT
   action list [--instance ID] [--state STATE]
   action show ID
   action history ID
@@ -36,8 +40,11 @@ if ($command =~ /\A(?:-h|--help)\z/ || (@ARGV && $ARGV[0] eq '--help')) {
     print $help;
     exit;
 }
-$command .= ' ' . (shift(@ARGV) // '') if $command eq 'action' || $command eq 'event' || $command eq 'workspace';
+$command .= ' ' . (shift(@ARGV) // '') if $command eq 'action' || $command eq 'event' || $command eq 'workspace' || $command eq 'effect' || $command eq 'decision';
 my %options = (
+    'decision list' => [qw(subject=s work=s json)],
+    'effect abandon' => [qw(id=s target=s candidate=s authority=s reason=s)],
+    'effect confirm' => [qw(id=s target=s candidate=s release=s authority=s reason=s)],
     step => [qw(policy=s)], run => [qw(policy=s interval=i)], pause => [], resume => [],
     status => [qw(json)], 'workspace list' => [qw(json)], 'action list' => [qw(instance=s state=s json)],
     'action show' => [qw(json)], 'action history' => [qw(json)], 'event list' => [qw(after=s json)],
@@ -113,6 +120,15 @@ sub record {
     my $data = payload($action->{data});
     my $retry = $delay ? "unixepoch()+$delay" : 'NULL';
     my $blocker = $delay ? $note : 'NULL';
+    if (($event eq 'transition_intent' || $event eq 'result_retained') && (my $d = $action->{data}{decision})) {
+        my $values = join(',',map {defined $_ ? sql_text($_) : 'NULL'} (
+            $d->{subject},$d->{outcome},$d->{work},$d->{spec} ? @{$d->{spec}}{qw(id revision)} : (undef,undef),
+            $d->{observed_spec_revision},$d->{policy},$d->{authority},$d->{attempt},$d->{evidence},$d->{applicability}));
+        $extra_sql .= "INSERT INTO decisions VALUES($id,$project,$values);";
+        for my $op (@{$d->{basis} // []}) {
+            $extra_sql .= "INSERT INTO decision_basis VALUES($id," . sql_text($op) . ");";
+        }
+    }
     save("$extra_sql UPDATE actions SET state=$state,data=$data,blocker=$blocker,retry_at=$retry
           WHERE project=$project AND id=$id;
           INSERT INTO events(project,action,previous,state,event,detail,at)
@@ -132,14 +148,26 @@ sub policy {
         && defined $config->{definition};
     return unless $config->{definition} eq $instance->{definition};
     for my $stage (values %{$config->{states}}) {
-        die "Each stage requires outcomes and a provider, executor, or publish_ref\n"
+        die "Each stage requires outcomes and a provider, executor, publish_ref, or effect\n"
             unless ref($stage) eq 'HASH' && ref($stage->{outcomes}) eq 'HASH'
-                && !(defined($stage->{executor}) && defined($stage->{publish_ref}))
-                && (defined($stage->{executor}) || defined($stage->{publish_ref}) || defined($stage->{provider}));
+                && (grep { defined $stage->{$_} } qw(executor publish_ref effect)) <= 1
+                && (defined($stage->{provider}) || defined($stage->{executor}) || defined($stage->{publish_ref}) || defined($stage->{effect}));
         for my $field (qw(tags prerequisites)) {
             next unless exists $stage->{$field};
             die "Invalid $field list\n" unless ref($stage->{$field}) eq 'ARRAY'
                 && !grep { !defined || ref || !length } @{$stage->{$field}};
+        }
+        if (defined $stage->{effect}) {
+            my $effect = $stage->{effect};
+            die "Effect requires executable adapter and target\n" unless ref($effect) eq 'HASH'
+                && defined $effect->{target} && !ref($effect->{target}) && length $effect->{target}
+                && defined $effect->{adapter} && !ref($effect->{adapter});
+            $effect->{adapter} = abs_path($effect->{adapter}) // die "Missing effect adapter\n";
+            die "Effect adapter must be executable\n" unless -f $effect->{adapter} && -x _;
+            my ($ok,$hash) = capture('sha256sum','--',$effect->{adapter});
+            my ($digest) = $hash =~ /^([a-f0-9]{64})/;
+            die "Cannot pin effect adapter\n" unless $ok && defined $digest;
+            $effect->{digest}=$digest;
         }
         if (defined $stage->{executor}) {
             $stage->{executor} = abs_path($stage->{executor}) // die "Cannot resolve executor\n";
@@ -163,7 +191,7 @@ sub git_value {
 }
 
 sub build_publication {
-    my ($stage, $history, $refs) = @_;
+    my ($stage, $history, $refs, $work) = @_;
     my $ref = $stage->{publish_ref};
     die "Publication requires a branch ref\n" unless $ref =~ m{\Arefs/heads/} && defined git_value('check-ref-format',$ref);
     my $candidate = $refs->{candidate} // '';
@@ -178,8 +206,24 @@ sub build_publication {
     die "Publication requires test and review evidence for this candidate\n"
         unless $review && $review->{source} eq 'reviewing' && $review->{destination} eq 'integrating' && $review->{refs}{candidate} eq $candidate
             && $review->{refs}{verdict} && $test && $test->{refs}{candidate} eq $candidate && $test->{refs}{report};
+    my @basis;
+    for my $edge ($test,$review) {
+        my $action = actions('id=' . sql_text($edge->{operation_id}) . ' AND instance=' . sql_text($edge->{instance}))->[0];
+        my $binding = $action ? $action->{data}{decision} : undef;
+        if ($binding) {
+            die "Evidence belongs to a different subject or work revision\n"
+                unless $binding->{subject} eq $candidate && ($binding->{work} // '') eq ($refs->{work} // '');
+        } elsif ($work) {
+            # Older controller actions already captured pinned work, result and evidence.
+            my $old = $action ? $action->{data} : {};
+            die "Work-bound admission requires recorded evidence for this revision; repeat test and review\n"
+                unless ($old->{work}{ref} // '') eq $work->{ref} && ($old->{result}{refs}{candidate} // '') eq $candidate
+                    && defined $old->{evidence};
+        }
+        push @basis, $edge->{operation_id};
+    }
     my $expected = git_value('rev-parse','--verify',$ref) // die "Cannot read integration target $ref\n";
-    return {ref => $ref, expected => $expected, candidate => $candidate, verification => $test->{refs}{report}};
+    return {ref => $ref, expected => $expected, candidate => $candidate, verification => $test->{refs}{report}, basis=>\@basis};
 }
 
 sub prepare {
@@ -202,7 +246,7 @@ sub prepare {
     };
     $data->{tags} = $stage->{tags} // [];
     $data->{prerequisites} = $stage->{prerequisites} // [];
-    if (!defined($stage->{executor}) && !defined($stage->{publish_ref})) {
+    if (!defined($stage->{executor}) && !defined($stage->{publish_ref}) && !defined($stage->{effect})) {
         $data->{scheduled} = 1;
         my $edges = rscli('workflow','transition','list','--id',$instance->{id});
         $data->{contracts} = {map { $_->{name} => $_->{requires} } @$edges};
@@ -222,9 +266,17 @@ sub prepare {
             }
         }
     }
+    if ($stage->{effect}) {
+        die "Effect requires candidate and published outcome\n" unless length($refs{candidate} // '') && exists $stage->{outcomes}{published};
+        my $incoming = @$history ? $history->[-1]{refs} : $instance->{refs};
+        die "Effect requires a candidate on the incoming transition\n" unless ($incoming->{candidate} // '') eq $refs{candidate};
+        $data->{effect} = {%{$stage->{effect}},operation_id=>$id,candidate=>$refs{candidate},precondition=>'absent_or_same',
+            basis=>@$history ? [$history->[-1]{operation_id}] : [],policy=>$data->{policy_digest}};
+
+    }
     if (defined $stage->{publish_ref}) {
         die "Publication requires a mapping for integrated\n" unless exists $stage->{outcomes}{integrated};
-        $data->{publication} = build_publication($stage,$history,\%refs);
+        $data->{publication} = build_publication($stage,$history,\%refs,$work);
         if (defined(my $edge = $stage->{outcomes}{integrated})) {
             my ($transition) = grep { $_->{name} eq $edge } @{rscli('workflow','transition','list','--id',$instance->{id})};
             my %available = map { $_ => 1 } qw(candidate integrated_commit verification);
@@ -233,7 +285,7 @@ sub prepare {
         }
     }
     my $workspace_sql = '';
-    if ($work && !$data->{publication}) {
+    if ($work && !$data->{publication} && !$data->{effect}) {
         my $task = $work->{id};
         my $tid = sql_text($task);
         $data->{task} = $task;
@@ -265,7 +317,7 @@ sub claim_is_current {
 
 sub reserve_publication {
     my ($action) = @_;
-    my $edge = $action->{data}{outcomes}{integrated};
+    my $edge = $action->{data}{outcomes}{$action->{data}{effect} ? 'published' : 'integrated'};
     rscli('workflow','transition','reserve','--id',$action->{instance},'--expected',$action->{sequence},
         '--operation-id',$action->{id},defined($edge) ? ('--name',$edge) : ());
 }
@@ -286,7 +338,50 @@ sub publish_git {
         die "Unable to update integration target\n" unless $updated;
     }
     return {outcome => 'integrated', refs => {candidate => $candidate, integrated_commit => $candidate,
+        target_revision => $landed ? $head : $candidate,
         verification => $publication->{verification}}};
+}
+
+sub record_effect {
+    my ($action,$receipt,$event) = @_;
+    my $d = $action->{data};
+    $d->{effect_receipt} = $receipt;
+    $d->{result} = {outcome=>'published',refs=>{candidate=>$receipt->{candidate},release=>$receipt->{release}}};
+    return record($action,'result_recorded',$event);
+}
+
+sub resolve_effect {
+    my $confirm = $command eq 'effect confirm';
+    for my $field (qw(id target candidate authority reason), $confirm ? ('release') : ()) {
+        die "Missing --$field\n" unless length($opt{$field} // '');
+    }
+    my $action = actions('id=' . sql_text($opt{id}))->[0] or die "Unknown action\n";
+    my $d = $action->{data};
+    my $intent = $d->{effect} or die "Action has no external effect\n";
+    die "Target or candidate differs from the intent\n" unless $intent->{target} eq $opt{target} && $intent->{candidate} eq $opt{candidate};
+    unless ($confirm) {
+        my $disposition = {map { $_=>$opt{$_} } qw(target candidate authority reason)};
+        if ($d->{abandonment}) {
+            die "Conflicting disposition\n" unless $json->encode($disposition) eq $json->encode($d->{abandonment});
+            return $disposition;
+        }
+        die "Only a blocked effect can be abandoned\n" unless $action->{blocker}
+            && $action->{state} =~ /\Aeffect_(requested|applying)\z/ && $d->{reserved};
+        $d->{abandonment} = $disposition;
+        record($action,'release_abandoned_effect','abandon_intent');
+        return $disposition;
+    }
+    my $receipt = {state=>'present',map { $_=>$opt{$_} } qw(target candidate release authority reason)};
+    if ($d->{effect_receipt}) {
+        die "Conflicting receipt\n" unless $json->encode($receipt) eq $json->encode($d->{effect_receipt});
+        return $receipt;
+    }
+    die "Only an unresolved observation can be confirmed\n" unless
+        $action->{state} =~ /\Aeffect_(requested|applying)\z/ && $d->{reserved}
+        && ($d->{observation} // '') eq 'unknown';
+    reserve_publication($action);
+    record_effect($action,$receipt,'effect_confirmed');
+    return $receipt;
 }
 
 sub task_row {
@@ -373,6 +468,12 @@ sub advance {
     my $current = $instance->{sequence} == $action->{sequence} && $state ne 'discarding';
     my $run_dir = "$directory/launches/$id";
 
+    if ($state eq 'release_abandoned_effect') {
+        rscli('workflow','transition','release','--id',$action->{instance},'--expected',$action->{sequence},
+            '--operation-id',$id) if $current;
+        delete $d->{reserved};
+        return record($action,'recorded','effect_abandoned');
+    }
     if ($state eq 'transition_requested') {
         # Replay first: the same request can already have advanced the visit.
         my $history = rscli('workflow','transition','history','--id',$action->{instance});
@@ -428,17 +529,34 @@ sub advance {
     }
 
     if ($state eq 'prepared') {
-        if ($d->{publication}) {
+        if ($d->{publication} || $d->{effect}) {
             return if paused();
             reserve_publication($action);
             $d->{reserved} = 1;
-            return record($action,'publish_requested','publish_intent');
+            return record($action,$d->{effect} ? 'effect_requested' : 'publish_requested','publish_intent');
         }
         my $handoff = rscli('workflow','handoff','register','--id',$action->{instance},'--sequence',$action->{sequence},
             '--name','execute','--ref',$d->{queue_ref},'--provider',$d->{provider},
             (map { ('--tag',$_) } @{$d->{tags} // []}), (map { ('--after',$_) } @{$d->{prerequisites} // []}))->[0];
         $d->{submission_key} = $handoff->{submission_key};
         return record($action,'handoff_registered','handoff_receipt');
+    }
+    if ($state eq 'effect_requested' || $state eq 'effect_applying') {
+        return if paused();
+        my $intent = $d->{effect};
+        my ($ok,$hash) = capture('sha256sum','--',$intent->{adapter});
+        die "Effect adapter changed\n" unless $ok && defined($intent->{digest}) && index($hash,$intent->{digest})==0;
+        my $cfg = {provider=>$intent->{adapter},project_dir=>$d->{cwd}};
+        my $receipt = ProviderCommand::invoke($cfg,'observe',$intent,'Effect');
+        if (($receipt->{state} // '') eq 'absent') {
+            return record($action,'effect_applying','effect_apply_intent') if $state eq 'effect_requested';
+            $receipt = ProviderCommand::invoke($cfg,'apply',$intent,'Effect');
+        }
+        $d->{observation} = $receipt->{state} // 'unknown';
+        die "Effect unresolved: " . ($receipt->{state} // 'unknown') . " " . ($receipt->{detail} // '') . "\n"
+            unless ($receipt->{state} // '') eq 'present' && ($receipt->{target} // '') eq $intent->{target}
+                && ($receipt->{candidate} // '') eq $intent->{candidate} && length($receipt->{release} // '');
+        return record_effect($action,$receipt,'effect_receipt');
     }
     if ($state eq 'publish_requested') {
         return if paused();
@@ -559,6 +677,13 @@ sub advance {
         $d->{spawned_at} = time;
         return record($action,'running','launch_dispatched');
     }
+    if ($state eq 'result_recorded') {
+        my $refs = $d->{result}{refs};
+        if (defined $d->{refs}{candidate} && defined $refs->{candidate}
+            && (exists $refs->{report} || exists $refs->{verdict} || exists $refs->{findings})) {
+            die "Executor returned evidence for another candidate\n" unless $d->{refs}{candidate} eq $refs->{candidate};
+        }
+    }
     if ($state eq 'result_recorded' && $d->{task} && (task_row($d->{task})->{owner} // '') eq $id) {
         return finish_workspace_use($action,$run_dir,'result_recorded');
     }
@@ -587,6 +712,21 @@ sub advance {
         return record($action,'delivered','telos_evidence');
     }
     if ($state eq 'delivered') {
+        if (defined(my $subject = $d->{result}{refs}{candidate})) {
+            my $w = $d->{work};
+            my $spec_head = $w ? rscli('telos','spec','show','--id',$w->{spec_id})->[0]{current_revision} : undef;
+            my $authority = $d->{actual_provider} // $d->{executor} // $d->{provider};
+            $authority = $d->{effect_receipt}{authority} // $d->{effect}{adapter} if $d->{effect};
+            $authority = 'policy:' . $d->{policy_digest} if $d->{publication};
+            $d->{decision} = {subject=>$subject,work=>$w ? $w->{ref} : undef,
+                spec=>$w ? {id=>$w->{spec_id},revision=>$w->{spec_revision}} : undef,
+                observed_spec_revision=>$spec_head, applicability=>$w
+                    ? "Evidence applies to the submitted subject under the pinned Work and spec revisions only."
+                    : "Evidence applies to the submitted subject under the pinned workflow policy.",
+                outcome=>$d->{result}{outcome},policy=>$d->{policy_digest},
+                authority=>$authority,attempt=>$d->{attempt_id},
+                evidence=>$d->{evidence},basis=>$d->{publication} ? $d->{publication}{basis} : $d->{effect} ? $d->{effect}{basis} : undef};
+        }
         my $outcome = $d->{result}{outcome};
         die "No policy for outcome $outcome\n" unless exists $d->{outcomes}{$outcome};
         $d->{edge} = $d->{outcomes}{$outcome};
@@ -649,6 +789,18 @@ sub step {
 
 if ($command eq 'status') {
     line({paused => paused(), actions => actions("state NOT IN ('applied','superseded','recorded')")});
+} elsif ($command eq 'decision list') {
+    if (-f $db && @{rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'")}) {
+        my @filters = ("d.project=$project");
+        push @filters, 'd.subject=' . sql_text($opt{subject}) if defined $opt{subject};
+        push @filters, 'd.work_ref=' . sql_text($opt{work}) if defined $opt{work};
+        my $where = join(' AND ',@filters);
+        for my $row (@{rows("SELECT d.*,a.instance,a.sequence,a.state AS action_state, (SELECT json_group_array(operation) FROM decision_basis
+                WHERE action=d.action) AS basis FROM decisions d JOIN actions a ON a.id=d.action WHERE $where ORDER BY d.rowid")}) {
+            $row->{basis} = $json->decode($row->{basis});
+            line($row);
+        }
+    }
 } elsif ($command eq 'workspace list') {
     if (-f $db && @{rows("SELECT 1 FROM sqlite_master WHERE name='task_workspaces'")}) {
         line($_) for @{rows("SELECT task,state,owner,revision,blocker FROM task_workspaces WHERE project=$project ORDER BY rowid")};
@@ -672,11 +824,12 @@ if ($command eq 'status') {
     my $where = $command eq 'action history' ? 'action=' . sql_text($arg) : "sequence>$cursor";
     line($_) for @{events($where)};
 } else {
-    StateDB::init($db,"$FindBin::Bin/lib/servitor.sql",2);
+    StateDB::init($db,"$FindBin::Bin/lib/servitor.sql",3);
     make_path($directory);
-    if ($command eq 'pause' || $command eq 'resume') {
+    if ($command eq 'pause' || $command eq 'resume' || $command =~ /^effect /) {
         open my $lock, '>>', "$directory/controller.lock" or die "Controller lock: $!\n";
         flock($lock,LOCK_EX | LOCK_NB) or do { print STDERR "Controller step in progress\n"; exit 75 };
+        if ($command =~ /^effect /) { line(resolve_effect()); exit }
         my $pause = $command eq 'pause' ? 1 : 0;
         save("INSERT INTO control VALUES($project,$pause)
               ON CONFLICT(project) DO UPDATE SET paused=excluded.paused;");

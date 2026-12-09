@@ -23,6 +23,9 @@ Usage: recursive-servitor workflow COMMAND [options]
   transition release --id INSTANCE --expected SEQ --operation-id ID
   transition history --id INSTANCE
   transition apply --id INSTANCE --expected SEQ --operation-id ID --name NAME [--ref NAME=VALUE ...]
+  child start --id PARENT --expected SEQ --child CHILD --definition DEF --revision REV --until STATE [--require NAME=VALUE ...] [--ref NAME=VALUE ...]
+  child list --id PARENT [--expected SEQ]
+  child join --id PARENT --expected SEQ --child CHILD [--child CHILD ...] --operation-id OP --name EDGE [--ref NAME=VALUE ...]
   handoff register --id INSTANCE --sequence SEQ --name NAME --ref REF --provider NAME
       [--tag TAG ...] [--after ITEM_ID ...]
   handoff list [--id INSTANCE] [--sequence SEQ] [--unlinked]
@@ -45,6 +48,9 @@ my %options = (
     'transition reserve' => [qw(id=s expected=s operation-id=s name=s)],
     'transition release' => [qw(id=s expected=s operation-id=s)],
     'transition apply' => [qw(id=s expected=s operation-id=s name=s ref=s@)],
+    'child start' => [qw(id=s expected=s child=s definition=s revision=s until=s require=s@ ref=s@)],
+    'child join' => [qw(id=s expected=s child=s@ operation-id=s name=s ref=s@)],
+    'child list' => [qw(id=s expected=s)],
     'handoff register' => [qw(id=s sequence=s name=s ref=s provider=s tag=s@ after=s@)],
     'handoff list' => [qw(id=s sequence=s unlinked)],
     'handoff show' => [qw(key=s)],
@@ -167,14 +173,17 @@ sub publish_definition {
 }
 
 sub request_refs {
-    my $sql = 'CREATE TEMP TABLE request_refs(name TEXT PRIMARY KEY, ref TEXT NOT NULL);';
+    my ($option,$table) = @_;
+    $option //= 'ref';
+    $table //= 'request_refs';
+    my $sql = "CREATE TEMP TABLE $table(name TEXT PRIMARY KEY, ref TEXT NOT NULL);";
     my %seen;
-    for my $pair (@{$opt{ref} // []}) {
+    for my $pair (@{$opt{$option} // []}) {
         my ($key, $ref) = split /=/, utf8($pair), 2;
         name($key);
         die "Missing value for reference $key\n" unless defined $ref && length $ref;
         die "Duplicate reference $key\n" if $seen{$key}++;
-        $sql .= "INSERT INTO request_refs VALUES(" . qsql($key) . "," . qsql($ref) . ");";
+        $sql .= "INSERT INTO $table VALUES(" . qsql($key) . "," . qsql($ref) . ");";
     }
     return $sql;
 }
@@ -199,6 +208,7 @@ sub instance_rows {
 }
 
 sub start_instance {
+    my ($child_mode) = @_;
     my ($id, $def, $rev) = (value('id'), value('definition'), number('revision', 1));
     my $instance = "project=$project AND id=$id";
     my $refs = "SELECT name,ref FROM instance_refs WHERE project=$project AND instance=$id";
@@ -211,7 +221,7 @@ sub start_instance {
            INSERT INTO instance_refs SELECT n.project,$id,r.name,r.ref FROM new_instance n CROSS JOIN request_refs r;"
         . StateDB::guard('instance_start_conflict', "EXISTS (SELECT 1 FROM instances WHERE $instance
             AND definition=$def AND revision=$rev) AND " . same_refs($refs))
-        . instance_rows("i.id=$id", 1);
+        . ($child_mode ? "" : instance_rows("i.id=$id", 1));
 }
 
 sub transition_rows {
@@ -251,11 +261,12 @@ sub visit_reservation {
 }
 
 sub apply_transition {
+    my ($join_inputs) = @_;
     my ($id, $op, $edge, $expected) = (value('id'), value('operation-id'), value('name'), number('expected', 0));
     my $instance = "project=$project AND id=$id";
     my $lookup = "SELECT sequence FROM transitions WHERE project=$project AND instance=$id AND operation_id=$op";
     my $stored = "SELECT name,ref FROM transition_refs WHERE project=$project AND instance=$id AND sequence=($lookup)";
-    return request_refs()
+    return request_refs() . ($join_inputs // '')
         . StateDB::guard('transition_replay_conflict', "NOT EXISTS ($lookup) OR
             (EXISTS (SELECT 1 FROM transitions WHERE project=$project AND instance=$id AND operation_id=$op
                AND sequence=$expected+1 AND name=$edge) AND " . same_refs($stored) . ")")
@@ -277,6 +288,70 @@ sub apply_transition {
            UPDATE instances SET state=(SELECT destination FROM new_transition),sequence=sequence+1
                WHERE $instance AND EXISTS (SELECT 1 FROM new_transition);"
         . transition_rows("t.instance=$id AND t.operation_id=$op");
+}
+
+sub children_query {
+    my ($parent,$visit) = @_;
+    my $filter = defined $visit ? " AND c.visit=$visit" : '';
+    my $conditions = "SELECT name,ref FROM child_conditions WHERE project=c.project AND child=c.child";
+    my $results = "SELECT name,ref FROM transition_refs WHERE project=c.project AND instance=c.child AND sequence=i.sequence";
+    my $met = "i.state=c.until_state AND NOT EXISTS ($conditions EXCEPT $results)";
+    return "SELECT c.parent,c.visit,c.child,c.until_state,i.state,i.sequence,s.terminal,($met) AS satisfied,
+        (SELECT json_group_object(name,ref) FROM ($conditions)) AS conditions,
+        j.operation_id AS join_operation,
+        CASE WHEN j.operation_id IS NOT NULL THEN 'joined' WHEN p.sequence<>c.visit THEN 'closed_visit' WHEN $met THEN 'satisfied'
+             WHEN s.terminal THEN 'failed' ELSE 'waiting' END AS disposition,
+        (SELECT json_group_object(name,ref) FROM transition_refs WHERE project=c.project
+            AND instance=c.child AND sequence=i.sequence) AS refs
+        FROM child_requests c LEFT JOIN child_joins j ON j.project=c.project AND j.parent=c.parent AND j.visit=c.visit
+        JOIN instances i ON i.project=c.project AND i.id=c.child
+        JOIN instances p ON p.project=c.project AND p.id=c.parent
+        JOIN states s ON s.project=i.project AND s.definition=i.definition AND s.revision=i.revision AND s.name=i.state
+        WHERE c.project=$project AND c.parent=$parent $filter";
+}
+
+sub start_child {
+    my ($parent,$visit,$child,$until,$def,$rev) =
+        (value('id'),number('expected',0),value('child'),value('until'),value('definition'),number('revision',1));
+    my $existing = "EXISTS (SELECT 1 FROM child_requests WHERE project=$project AND parent=$parent
+        AND visit=$visit AND child=$child AND until_state=$until)";
+    my $sql = StateDB::guard('child_request_conflict', "$existing OR
+        (NOT EXISTS (SELECT 1 FROM instances WHERE project=$project AND id=$child)
+        AND EXISTS (SELECT 1 FROM instances p JOIN states s ON s.project=p.project
+            AND s.definition=p.definition AND s.revision=p.revision AND s.name=p.state
+            WHERE p.project=$project AND p.id=$parent AND p.sequence=$visit AND s.terminal=0)
+        AND EXISTS (SELECT 1 FROM states WHERE project=$project AND definition=$def
+            AND revision=$rev AND name=$until AND terminal=1))");
+    my $stored = "SELECT name,ref FROM child_conditions WHERE project=$project AND child=$child";
+    my $requested = 'SELECT name,ref FROM requested_conditions';
+    $sql .= request_refs('require','requested_conditions')
+        . StateDB::guard('child_condition_conflict',"NOT $existing OR
+            (NOT EXISTS ($stored EXCEPT $requested) AND NOT EXISTS ($requested EXCEPT $stored))");
+    local $opt{id} = $opt{child};
+    return $sql . start_instance(1)
+        . "INSERT INTO child_requests SELECT $project,$parent,$visit,$child,$until WHERE NOT $existing;
+            INSERT OR IGNORE INTO child_conditions SELECT $project,$child,name,ref FROM requested_conditions;"
+        . children_query($parent,$visit) . " AND c.child=$child;";
+}
+
+sub join_children {
+    my ($parent,$visit) = (value('id'),number('expected',0));
+    my @children = @{$opt{child} // []};
+    die "Supply at least one --child\n" unless @children;
+    my $sql = 'CREATE TEMP TABLE joining(id TEXT PRIMARY KEY);';
+    $sql .= "INSERT INTO joining VALUES(" . qsql(utf8($_)) . ");" for @children;
+    my $query = children_query($parent,$visit);
+    $sql .= StateDB::guard('children_unsatisfied', "NOT EXISTS (SELECT id FROM joining EXCEPT
+        SELECT child FROM ($query) WHERE satisfied) AND NOT EXISTS
+        (SELECT child FROM ($query) EXCEPT SELECT id FROM joining)");
+    # Final transitions and terminal instance states are immutable, including on replay.
+    $sql .= "INSERT INTO request_refs SELECT 'children',json_group_object(child,
+        json_object('state',state,'sequence',sequence,'refs',json(refs))) FROM ($query ORDER BY child);";
+    my $op = value('operation-id');
+    $sql .= StateDB::guard('join_operation_conflict', "NOT EXISTS (SELECT 1 FROM transitions WHERE
+        project=$project AND instance=$parent AND operation_id=$op) OR EXISTS (SELECT 1 FROM child_joins WHERE
+        project=$project AND parent=$parent AND visit=$visit AND operation_id=$op)");
+    return apply_transition($sql) . "INSERT INTO child_joins VALUES($project,$parent,$visit,$op) ON CONFLICT DO NOTHING;";
 }
 
 sub handoff_rows {
@@ -359,12 +434,14 @@ sub attach_handoff {
 my %writes = (
     'definition publish' => \&publish_definition,
     'instance start' => \&start_instance,
+    'child start' => \&start_child, 'child join' => \&join_children,
     'transition reserve' => \&visit_reservation, 'transition release' => \&visit_reservation,
     'transition apply' => \&apply_transition,
     'handoff register' => \&register_handoff,
     'handoff attach' => \&attach_handoff,
 );
 my %reads = (
+    'child list' => sub { children_query(value('id'),defined $opt{expected} ? number('expected',0) : undef) . ' ORDER BY c.visit,c.child;' },
     'definition list' => sub { definition_rows(latest_definition()) },
     'definition show' => sub { definition_rows('d.id=' . value('id') . ' AND ' .
         (defined $opt{revision} ? 'd.revision=' . number('revision', 1) : latest_definition())) },
@@ -375,13 +452,13 @@ my %reads = (
     'handoff list' => \&list_handoffs,
     'handoff show' => sub { handoff_rows('h.submission_key=' . value('key')) },
 );
-StateDB::init($db, "$FindBin::Bin/lib/workflow.sql",2);
+StateDB::init($db, "$FindBin::Bin/lib/workflow.sql",5);
 my $write = $writes{$command};
 my $sql = ($write // $reads{$command})->();
 my $rows = $write ? StateDB::transaction($db, $sql) : StateDB::query($db, $sql, 1);
 die "No matching Workflow record\n" if !@$rows && $command =~ / show\z/;
 for my $row (@$rows) {
-    for my $field (qw(states terminal transitions refs requires tags prerequisites)) {
+    for my $field (qw(states terminal transitions refs requires tags prerequisites conditions)) {
         next unless exists $row->{$field};
         next if $field eq 'terminal' && $command !~ /\Adefinition /;
         $row->{$field} = $json->decode($row->{$field});

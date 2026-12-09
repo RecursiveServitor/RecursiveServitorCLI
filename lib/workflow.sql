@@ -68,4 +68,23 @@ CREATE TABLE IF NOT EXISTS visit_reservations (
     PRIMARY KEY(project,instance,sequence),
     FOREIGN KEY(project,instance) REFERENCES instances(project,id)
 );
-PRAGMA user_version=2;
+CREATE TABLE IF NOT EXISTS child_requests (
+    project TEXT NOT NULL, parent TEXT NOT NULL, visit INTEGER NOT NULL,
+    child TEXT NOT NULL, until_state TEXT NOT NULL,
+    PRIMARY KEY(project,child),
+    FOREIGN KEY(project,parent) REFERENCES instances(project,id),
+    FOREIGN KEY(project,child) REFERENCES instances(project,id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS children_by_visit ON child_requests(project,parent,visit);
+CREATE TABLE IF NOT EXISTS child_conditions (
+    project TEXT NOT NULL, child TEXT NOT NULL, name TEXT NOT NULL, ref TEXT NOT NULL,
+    PRIMARY KEY(project,child,name),
+    FOREIGN KEY(project,child) REFERENCES child_requests(project,child)
+);
+CREATE TABLE IF NOT EXISTS child_joins (
+    project TEXT NOT NULL, parent TEXT NOT NULL, visit INTEGER NOT NULL,
+    operation_id TEXT NOT NULL,
+    PRIMARY KEY(project,parent,visit),
+    FOREIGN KEY(project,parent,operation_id) REFERENCES transitions(project,instance,operation_id)
+);
+PRAGMA user_version=5;

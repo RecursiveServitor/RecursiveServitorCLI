@@ -90,4 +90,8 @@ CREATE VIEW IF NOT EXISTS telos_work AS
     FROM work_items w JOIN specs s ON s.id=w.spec_id
     JOIN work_revisions r ON r.work_id=w.id;
 
-PRAGMA user_version=1;
+CREATE TABLE IF NOT EXISTS acceptance_authorities (
+    work_id TEXT PRIMARY KEY NOT NULL REFERENCES acceptances(work_id),
+    authority TEXT NOT NULL
+);
+PRAGMA user_version=2;

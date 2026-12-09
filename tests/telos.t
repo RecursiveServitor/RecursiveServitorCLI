@@ -100,7 +100,8 @@ ok(rejected(@accept,'--expected',1,'--evidence',$old->{id}), 'stale revision can
 ok(rejected(@accept,'--expected',2,'--evidence',$old->{id},'--evidence',$new->{id}), 'mixed revision evidence rejected');
 is(one('work','show','--id',$wid)->{state}, 'open', 'failed acceptance leaves item open');
 one('execution','create','--id','unobserved','--ref',$w2->{ref});
-my $accepted = one(@accept,'--expected',2,'--evidence',$new->{id});
+my $accepted = one(@accept,'--expected',2,'--evidence',$new->{id},'--authority','policy:release-1');
+is($accepted->{authority},'policy:release-1','acceptance preserves declared authority');
 is_deeply($accepted->{evidence_ids}, [$new->{id}], 'failed execution can supply evidence despite another pending execution');
 is_deeply(one('work','acceptance','--id',$wid), $accepted, 'acceptance retains rationale and evidence');
 is(one('work','list','--state','accepted','--spec-id',$sid,'--spec-revision',1)->{id},$wid,'work filters combine');

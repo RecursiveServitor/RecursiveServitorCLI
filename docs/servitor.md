@@ -196,3 +196,47 @@ without a retained local branch or tag. `servitor workspace list` shows the
 owner, last checkpoint, and any cleanup blocker. Resolve the blocker and run
 the controller again. If only remote deletion failed, retry continues after
 the completed local cleanup.
+
+## Decision evidence and applicability
+
+`servitor decision list [--subject REV] [--work REF]` returns controller decisions about a candidate. The subject, applicable Work and spec revisions, latest spec revision observed at decision time, policy digest, executor identity, evidence ID and basis operations travel together. Findings and verdicts are in the action's durable result. For integration the basis identifies the specific test and review transitions. Historical actions without a decision row retain their original records. An optional `telos work accept --authority REF` records the caller's stated authority alongside the rationale. Authentication and grants belong to the host.
+
+The built-in branch publisher admits the tested, reviewed candidate under the pinned Work revision. A spec revision published later does not change that scope. To admit a replacement or combined revision under revised Work, take the workflow's retest path with the new candidate and Work reference, test it and review it. The receipt includes the actual observed target revision when a replay finds the candidate already contained in the branch.
+
+## External publication
+
+A local stage can declare an inspectable effect. The adapter path is resolved from the policy checkout and its digest is pinned. For GitHub publication, copy the [bundled adapter](../effect-providers/github-release) into the project or supply its installed path. Configure a `published` outcome and carry the approved candidate on the incoming transition.
+
+```json
+{
+  "effect": {"adapter": "./.recursive-servitor/publish", "target": "OWNER/REPOSITORY@v0.1.0"},
+  "outcomes": {"published": "publish_release"}
+}
+```
+
+The controller reserves the visit and records the operation ID, target, candidate, policy and precondition before applying the effect. Each invocation receives the same intent on stdin. The adapter implements two operations:
+
+- `observe` reports `{"state":"absent"}` only if a conditional attempt is safe. `present` must include the exact target, candidate and a nonempty release reference. `conflict` identifies an incompatible destination. `unknown` means the outcome cannot be established.
+- `apply` conditionally creates the requested result and returns a receipt in the same format. After interruption the controller observes again before attempting another write. The adapter must protect against races at the destination.
+
+The GitHub adapter publishes a lightweight tag and fast-forwards main in one non-forced push, creates the release, then observes the tag and release. It needs Git credentials for the named repository and an authenticated GitHub CLI. A tag at a different revision or a draft occupying the release is a conflict. An inaccessible destination leaves the action blocked. The ability to inspect a release by tag assumes that the repository controls who may move that tag.
+
+If observation is unknown and an operator has independently established success, `servitor effect confirm --id ACTION --target TARGET --candidate REV --release REF --authority REF --reason TEXT` records an attributed receipt. The target and revision must match the intent. Inspect the action for the observation, intent and receipt. After fixing destination access the ordinary controller can reconcile without manual confirmation. To retire a blocked intent, use `servitor effect abandon` with the same ID, target, candidate, authority and reason. The controller releases the reservation and leaves the visit available for a project-specific recovery transition. The disposition makes no claim that the external operation succeeded or failed.
+
+## Child workflows and joins
+
+For a project-specific planning loop, register each child at the parent visit that requested it. The caller supplies a stable child ID, pinned definition, expected terminal state, optional required terminal result refs (`--require NAME=VALUE`), and initial refs. Registration and instance creation share one Workflow transaction. Retrying the identical request recovers the child. A child ID cannot be rebound to a different parent, visit, definition, inputs or condition.
+
+```sh
+recursive-servitor workflow child start --id campaign --expected 1 --child engine \
+  --definition delivery --revision 1 --until done --ref "work=$work"
+recursive-servitor workflow child list --id campaign --expected 1
+recursive-servitor workflow child join --id campaign --expected 1 --child engine \
+  --operation-id assemble-1 --name assembled --ref "integrated=$revision"
+```
+
+List every registered child in the join (repeat `--child`). The caller decides when the plan is complete. A join checks exact membership and terminal conditions and advances the parent atomically. Its transition includes a `children` reference containing the terminal state, sequence and final transition refs of each child. Replaying a join returns the same receipt. A joined child names the consuming parent operation in `child list`. An unexpected terminal outcome is visible as failed. Independent requests may still start. If the parent leaves the visit by another edge, its child requests remain inspectable as closed; the caller can decide whether to reuse or cancel outstanding work.
+
+Leave waiting visits unbound in the controller policy. No executor is allocated to wait for a child or an operator. An external operator response uses `workflow transition apply` with the original instance, expected sequence, stable operation ID and answer reference. A late answer cannot advance a newer round.
+
+See the [ownership contract](ownership.md) for the distinction between workflow completion, Work acceptance and release publication.

@@ -21,4 +21,16 @@ CREATE TABLE IF NOT EXISTS task_workspaces (
     owner TEXT, revision TEXT, state TEXT NOT NULL DEFAULT 'open', blocker TEXT, retry_at INTEGER,
     PRIMARY KEY(project,task)
 );
-PRAGMA user_version=2;
+CREATE TABLE IF NOT EXISTS decisions (
+    action TEXT PRIMARY KEY REFERENCES actions(id),
+    project TEXT NOT NULL, subject TEXT NOT NULL, outcome TEXT NOT NULL,
+    work_ref TEXT, spec_id TEXT, spec_revision INTEGER, observed_spec_revision INTEGER,
+    policy_digest TEXT NOT NULL, authority TEXT NOT NULL, attempt TEXT, evidence TEXT,
+    applicability TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS decisions_subject ON decisions(project,subject);
+CREATE TABLE IF NOT EXISTS decision_basis (
+    action TEXT NOT NULL REFERENCES decisions(action), operation TEXT NOT NULL,
+    PRIMARY KEY(action,operation)
+);
+PRAGMA user_version=3;
