@@ -412,10 +412,13 @@ function connections(n) {
 function isReply(target) {
   return target?.action === "answer" || target?.action === "request-changes";
 }
+function briefKey(target) {
+  return target?.briefKey ?? target?.key ?? "";
+}
 function draftKey(target) {
   return isReply(target)
     ? "reply:" + target.id + ":" + target.sequence
-    : "brief:" + (target?.key ?? "");
+    : "brief:" + briefKey(target);
 }
 function updateComposer() {
   const target = composeTarget;
@@ -453,7 +456,8 @@ function setComposer(target, focus = false, text) {
     spec.append(el("span", target.title), el("span", revision, "attachment-revision"));
     const detach = btn("×", () => {
       // Keep editing the same draft while switching its submission to a new brief.
-      setComposer({ action: "new", key: target.key }, true, $("brief").value);
+      const key = briefKey(target);
+      setComposer(key ? { action: "new", key } : null, true, $("brief").value);
     }, "attachment-remove");
     detach.setAttribute("aria-label", "Detach specification");
     detach.title = "Detach specification";
@@ -472,7 +476,13 @@ function setComposer(target, focus = false, text) {
   if (focus) field.focus({ preventScroll: true });
 }
 function reviseSpec(spec) {
-  setComposer({ ...spec, action: "revise" }, true);
+  const target = { ...spec, action: "revise" };
+  const text = $("brief").value;
+  if (!isReply(composeTarget) && text) {
+    // The attachment changes where the brief goes. Its draft keeps its storage key.
+    target.briefKey = briefKey(composeTarget);
+    setComposer(target, true, text);
+  } else setComposer(target, true);
 }
 new ResizeObserver(() => {
   document.body.style.setProperty("--composer-height", composer.offsetHeight + "px");

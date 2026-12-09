@@ -328,12 +328,13 @@ try {
   const pinnedSpec = new URL(page.url()).hash;
   await page.getByRole("button", { name: "Revise specification" }).click();
   const revisionBrief = composer.getByRole("textbox", { name: "Revision brief" });
-  await revisionBrief.fill("Clarify holiday extensions.");
+  await revisionBrief.fill("Previously saved revision draft.");
   await page.getByRole("button", { name: "Close detail" }).click();
   await composer.getByRole("button", { name: "New brief" }).click();
-  await composer.getByRole("textbox", { name: "What do you want to build?" }).fill("Unrelated brief");
+  await composer.getByRole("textbox", { name: "What do you want to build?" }).fill("Clarify holiday extensions.");
   await page.getByRole("button", { name: "Fit", exact: true }).click();
-  const spec = page.locator('.node[data-kind="spec"]').first();
+  const specKey = decodeURIComponent(pinnedSpec.slice(1));
+  const spec = page.locator(`.node[data-key=${JSON.stringify(specKey)}]`);
   const originalSpec = await spec.boundingBox();
   const dropTarget = await composer.locator("#brief").boundingBox();
   await page.mouse.move(originalSpec.x + originalSpec.width / 2, originalSpec.y + originalSpec.height / 2);
@@ -350,6 +351,8 @@ try {
   assert.equal(new URL(page.url()).hash, pinnedSpec);
   await page.locator("#panel").getByText("Revision 1", { exact: true }).waitFor();
   assert.equal(await revisionBrief.inputValue(), "Clarify holiday extensions.");
+  await page.reload();
+  assert.equal(await revisionBrief.inputValue(), "Clarify holiday extensions.");
   const detach = composer.getByRole("button", { name: "Detach specification" });
   const newBrief = composer.getByRole("textbox", { name: "What do you want to build?" });
   await detach.click();
@@ -359,8 +362,6 @@ try {
   assert.equal(new URL(page.url()).hash, pinnedSpec);
   await page.reload();
   assert.equal(await newBrief.inputValue(), "Clarify holiday extensions.");
-  await composer.getByRole("button", { name: "New brief" }).click();
-  assert.equal(await newBrief.inputValue(), "Unrelated brief");
   await page.getByRole("button", { name: "Revise specification" }).click();
   assert.equal(await revisionBrief.inputValue(), "Clarify holiday extensions.");
   await composer.getByRole("button", { name: "Submit revision brief" }).click();
@@ -371,7 +372,9 @@ try {
     id,
   );
   const edit = decodeURIComponent(new URL(page.url()).hash.slice(1)).slice(10);
-  const base = call("telos", "interview", "show", "--id", edit).base;
+  const revision = call("telos", "interview", "show", "--id", edit);
+  assert.equal(revision.brief, "Clarify holiday extensions.");
+  const base = revision.base;
   assert.equal(base.body, first + "\nCount from original due date.");
   transition(edit, 0, "propose", {
     draft: base.body + "\nNever extend over holidays.",
@@ -514,6 +517,7 @@ try {
   assert.equal(archived.brief, "Keep this brief in the archive.");
   await spec.press("Enter");
   await page.getByRole("button", { name: "Revise specification" }).click();
+  assert.equal(await revisionBrief.inputValue(), "Previously saved revision draft.");
   await revisionBrief.fill("Start an independent follow-up.");
   await detach.click();
   await submitBrief.click();
@@ -522,7 +526,7 @@ try {
   const independent = call("telos", "interview", "show", "--id", detachedId);
   assert.equal(independent.brief, "Start an independent follow-up.");
   assert.equal(independent.base, undefined);
-  assert.equal(await newBrief.inputValue(), "Unrelated brief");
+  assert.equal(await newBrief.inputValue(), "");
   assert.deepEqual(errors, []);
   console.log(
     "PASS: new brief, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence and failed interview archival",
