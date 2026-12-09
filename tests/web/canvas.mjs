@@ -82,10 +82,21 @@ try {
   const id = decodeURIComponent(new URL(page.url()).hash.slice(1)).slice(10);
   const graphUrl = "**/api/graph";
   const detailUrl = "**/api/nodes/" + encodeURIComponent("interview:" + id);
-  let linkAdded = false;
+  let linkAdded = false,
+    runState = "queued";
   await page.route(graphUrl, async (route) => {
     const response = await route.fetch();
     const json = await response.json();
+    if (runState) {
+      json.nodes.push(
+        { key: "action:fixture", kind: "activity", title: "Assessing", state: "running" },
+        { key: "run:fixture", kind: "run", title: "Codex", state: runState },
+      );
+      json.edges.push(
+        { from: "interview:" + id, to: "action:fixture", relation: "dispatch" },
+        { from: "action:fixture", to: "run:fixture", relation: "scheduled" },
+      );
+    }
     if (linkAdded)
       json.edges.push({
         from: "interview:" + id,
@@ -102,6 +113,23 @@ try {
     const json = Object.fromEntries(linkAdded ? entries.reverse() : entries);
     await route.fulfill({ response, json });
   });
+  const runNode = page.locator('.node[data-key="run:fixture"]');
+  const interviewNode = page.locator('.node[data-kind="interview"]');
+  await runNode.getByText("queued", { exact: true }).waitFor();
+  assert.equal(await page.locator(".node[data-running]").count(), 0);
+  runState = "provider";
+  await interviewNode.getByText("Interpreter running", { exact: true }).waitFor();
+  assert.equal(await page.locator(".node[data-running]").count(), 1);
+  const outline = runNode.locator(".running-outline");
+  assert.equal(
+    await outline.locator("rect").evaluate((rect) => getComputedStyle(rect).animationName),
+    "run-outline",
+  );
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await outline.waitFor({ state: "hidden" });
+  assert.equal(await runNode.getAttribute("data-running"), "");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  runState = null;
   transition(id, 0, "ask", {
     questions: [
       "Please decide.",
@@ -122,6 +150,8 @@ try {
   const questions = page.locator("#detail > .doc").first();
   const top = questions.locator(":scope > ol > li");
   await top.nth(2).waitFor();
+  await interviewNode.getByText("Waiting for your answer", { exact: true }).waitFor();
+  assert.equal(await page.locator(".node[data-running]").count(), 0);
   assert.equal(await questions.locator(":scope > ol").count(), 1);
   assert.equal(await top.count(), 3);
   assert.deepEqual(await top.nth(1).locator("ul > li").allTextContents(), [

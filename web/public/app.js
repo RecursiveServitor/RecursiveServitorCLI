@@ -209,6 +209,53 @@ function drawEdges() {
     svg.append(line);
   }
 }
+function runningNodes() {
+  const running = new Set(),
+    highlighted = new Set(),
+    delegated = new Set(),
+    parents = new Map();
+  for (const { from, to, relation } of graph.edges) {
+    if (!["dispatch", "scheduled", "recorded"].includes(relation)) continue;
+    if (!parents.has(to)) parents.set(to, []);
+    parents.get(to).push(from);
+    if (
+      relation === "scheduled" ||
+      (relation === "recorded" && index.get(to)?.state === "running")
+    )
+      delegated.add(from);
+  }
+  for (const node of graph.nodes) {
+    if (node.archived || delegated.has(node.key)) continue;
+    const active =
+      node.kind === "run"
+        ? ["provider", "job", "running"].includes(node.state)
+        : ["activity", "execution"].includes(node.kind) && node.state === "running";
+    if (!active) continue;
+    const pending = [[node.key, true]],
+      visited = new Set();
+    while (pending.length) {
+      const [k, carryHighlight] = pending.shift();
+      if (visited.has(k)) continue;
+      visited.add(k);
+      running.add(k);
+      const visible = shown.has(k);
+      if (carryHighlight && visible) highlighted.add(k);
+      for (const parent of parents.get(k) ?? [])
+        pending.push([parent, carryHighlight && !visible]);
+    }
+  }
+  return { running, highlighted };
+}
+function addRunningOutline(button) {
+  const ns = "http://www.w3.org/2000/svg";
+  const outline = document.createElementNS(ns, "svg");
+  outline.classList.add("running-outline");
+  outline.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "rect");
+  path.setAttribute("pathLength", "100");
+  outline.append(path);
+  button.append(outline);
+}
 function draw() {
   index = new Map(graph.nodes.map((n) => [n.key, n]));
   shown = new Set(
@@ -233,6 +280,7 @@ function draw() {
       )
       .map((n) => n.key),
   );
+  const { running, highlighted } = runningNodes();
   place();
   const container = $("nodes"),
     existing = new Map([...container.children].map((n) => [n.dataset.key, n]));
@@ -259,8 +307,17 @@ function draw() {
     b.style.top = p.y + "px";
     b.setAttribute("aria-current", String(k === selected));
     b.children[1].textContent = n.title || kindName[n.kind];
+    const active = highlighted.has(k);
+    if (active && !b.lastElementChild.classList.contains("running-outline"))
+      addRunningOutline(b);
+    b.toggleAttribute("data-running", active);
+    let status = readable(n.state);
+    if (running.has(k))
+      status = n.kind === "interview" ? "Interpreter running" : "Running";
+    else if (n.kind === "interview" && n.state === "awaiting_answer")
+      status = "Waiting for your answer";
     b.children[2].textContent =
-      (n.revision ? "r" + n.revision + " · " : "") + readable(n.state);
+      (n.revision ? "r" + n.revision + " · " : "") + status;
   }
   for (const b of existing.values()) b.remove();
   drawEdges();

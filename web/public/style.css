@@ -164,6 +164,44 @@ header button {
   font: 11px var(--mono);
   color: var(--muted);
 }
+.node[data-running] {
+  border-color: var(--green);
+}
+.node[data-running] small {
+  color: var(--green);
+}
+.running-outline {
+  display: none;
+  position: absolute;
+  inset: -1px;
+  width: calc(100% + 2px);
+  height: calc(100% + 2px);
+  pointer-events: none;
+}
+.running-outline rect {
+  x: 1px;
+  y: 1px;
+  width: calc(100% - 2px);
+  height: calc(100% - 2px);
+  rx: 11px;
+  fill: none;
+  stroke: #e0ffab;
+  stroke-width: 2px;
+  stroke-dasharray: 11 89;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .node[data-running] .running-outline {
+    display: block;
+  }
+  .running-outline rect {
+    animation: run-outline 3.2s linear infinite;
+  }
+  @keyframes run-outline {
+    to {
+      stroke-dashoffset: -100;
+    }
+  }
+}
 .eyebrow,
 #kind {
   text-transform: uppercase;
