@@ -360,16 +360,36 @@ textarea::placeholder {
 }
 .spec-attachment {
   display: inline-flex;
+  max-width: 100%;
+  background: #2c2d23;
+  border: 1px solid #595944;
+  border-radius: 8px;
+}
+.attachment-open {
+  display: inline-flex;
   align-items: baseline;
   gap: 8px;
-  max-width: 100%;
+  min-width: 0;
   padding: 3px 8px;
-  background: #2c2d23;
-  border-color: #595944;
+  border: 0;
+  border-radius: 7px 0 0 7px;
+  background: transparent;
   text-align: left;
   overflow-wrap: anywhere;
 }
-.spec-attachment:hover {
+.attachment-remove {
+  flex: none;
+  min-width: 26px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid #595944;
+  border-radius: 0 7px 7px 0;
+  background: transparent;
+  font-size: 15px;
+}
+.attachment-open:hover,
+.attachment-remove:hover {
   background: #3a3b2b;
 }
 .attachment-revision {

@@ -350,6 +350,19 @@ try {
   assert.equal(new URL(page.url()).hash, pinnedSpec);
   await page.locator("#panel").getByText("Revision 1", { exact: true }).waitFor();
   assert.equal(await revisionBrief.inputValue(), "Clarify holiday extensions.");
+  const detach = composer.getByRole("button", { name: "Detach specification" });
+  const newBrief = composer.getByRole("textbox", { name: "What do you want to build?" });
+  await detach.click();
+  assert.equal(await detach.count(), 0);
+  assert.equal(await newBrief.inputValue(), "Clarify holiday extensions.");
+  assert.ok(await newBrief.evaluate((field) => document.activeElement === field));
+  assert.equal(new URL(page.url()).hash, pinnedSpec);
+  await page.reload();
+  assert.equal(await newBrief.inputValue(), "Clarify holiday extensions.");
+  await composer.getByRole("button", { name: "New brief" }).click();
+  assert.equal(await newBrief.inputValue(), "Unrelated brief");
+  await page.getByRole("button", { name: "Revise specification" }).click();
+  assert.equal(await revisionBrief.inputValue(), "Clarify holiday extensions.");
   await composer.getByRole("button", { name: "Submit revision brief" }).click();
   await page.waitForFunction(
     (old) =>
@@ -499,6 +512,17 @@ try {
   assert.equal(replay.state, "archived");
   assert.equal(call("status").actions.some((a) => a.instance === failed), false);
   assert.equal(archived.brief, "Keep this brief in the archive.");
+  await spec.press("Enter");
+  await page.getByRole("button", { name: "Revise specification" }).click();
+  await revisionBrief.fill("Start an independent follow-up.");
+  await detach.click();
+  await submitBrief.click();
+  await page.waitForFunction(() => decodeURIComponent(location.hash).startsWith("#interview:"));
+  const detachedId = decodeURIComponent(new URL(page.url()).hash.slice(1)).slice(10);
+  const independent = call("telos", "interview", "show", "--id", detachedId);
+  assert.equal(independent.brief, "Start an independent follow-up.");
+  assert.equal(independent.base, undefined);
+  assert.equal(await newBrief.inputValue(), "Unrelated brief");
   assert.deepEqual(errors, []);
   console.log(
     "PASS: new brief, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence and failed interview archival",

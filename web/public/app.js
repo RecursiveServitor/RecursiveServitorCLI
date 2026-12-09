@@ -409,22 +409,24 @@ function connections(n) {
   }
   return fold("Connections", box);
 }
+function isReply(target) {
+  return target?.action === "answer" || target?.action === "request-changes";
+}
 function draftKey(target) {
-  if (!target) return "brief:";
-  return target.action === "revise"
-    ? "brief:" + target.key
-    : "reply:" + target.id + ":" + target.sequence;
+  return isReply(target)
+    ? "reply:" + target.id + ":" + target.sequence
+    : "brief:" + (target?.key ?? "");
 }
 function updateComposer() {
   const target = composeTarget;
   const node = target && index.get("interview:" + target.id);
   const expected = target?.action === "answer" ? "awaiting_answer" : "awaiting_review";
-  const stale = target && target.action !== "revise" &&
+  const stale = isReply(target) &&
     (node?.state !== expected || node.sequence !== target.sequence || node.archived);
   $("composer-stale").hidden = !stale;
   $("composer-send").disabled = !!stale;
 }
-function setComposer(target, focus = false) {
+function setComposer(target, focus = false, text) {
   composeTarget = target;
   save(sessionStorage, "compose_target", target);
   const action = target?.action;
@@ -441,14 +443,22 @@ function setComposer(target, focus = false) {
   submitButton.title = send;
   const attachment = $("composer-target");
   attachment.textContent = target?.title ?? "";
-  attachment.hidden = !target;
+  attachment.hidden = !target || action === "new";
   if (action === "revise") {
     const revision = "r" + target.revision;
-    const spec = btn(null, () => openNode(target.key), "spec-attachment");
+    const chip = el("div", null, "spec-attachment");
+    const spec = btn(null, () => openNode(target.key), "attachment-open");
     spec.setAttribute("aria-label", "Open specification " + target.title + " · " + revision);
     spec.setAttribute("aria-controls", "panel");
     spec.append(el("span", target.title), el("span", revision, "attachment-revision"));
-    attachment.replaceChildren(spec);
+    const detach = btn("×", () => {
+      // Keep editing the same draft while switching its submission to a new brief.
+      setComposer({ action: "new", key: target.key }, true, $("brief").value);
+    }, "attachment-remove");
+    detach.setAttribute("aria-label", "Detach specification");
+    detach.title = "Detach specification";
+    chip.append(spec, detach);
+    attachment.replaceChildren(chip);
   }
   const question = $("composer-question");
   question.replaceChildren();
@@ -456,7 +466,7 @@ function setComposer(target, focus = false) {
   if (action === "answer") question.append(markdown(target.questions));
   const field = $("brief");
   field.placeholder = placeholder;
-  field.value = read(sessionStorage, draftKey(target), "");
+  field.value = text ?? read(sessionStorage, draftKey(target), "");
   $("new").hidden = !target;
   updateComposer();
   if (focus) field.focus({ preventScroll: true });
@@ -834,7 +844,10 @@ async function submit(item) {
     const submittedText = item.body.brief ?? item.body.answer ?? item.body.changes;
     if (item.draftKey && read(sessionStorage, item.draftKey, "") === submittedText) {
       save(sessionStorage, item.draftKey, null);
-      if (draftKey(composeTarget) === item.draftKey) $("brief").value = "";
+      if (draftKey(composeTarget) === item.draftKey) {
+        if (composeTarget?.action === "new") setComposer(null);
+        else $("brief").value = "";
+      }
     }
     notice("");
     await refresh();
@@ -858,7 +871,7 @@ composer.onsubmit = async (e) => {
   if ($("composer-send").disabled || !brief.trim()) return;
   const target = composeTarget;
   const storageKey = draftKey(target);
-  if (target && target.action !== "revise") {
+  if (isReply(target)) {
     const field = target.action === "answer" ? "answer" : "changes";
     await submit({
       url: "interviews/" + enc(target.id) + "/" + target.action,
@@ -874,7 +887,7 @@ composer.onsubmit = async (e) => {
   }
   const id = crypto.randomUUID(),
     body = { id, brief };
-  if (target) {
+  if (target?.action === "revise") {
     body.spec_id = target.id;
     body.expected_revision = target.revision;
   } else body.title = brief.trim().split("\n")[0].slice(0, 100);
