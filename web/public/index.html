@@ -10,8 +10,7 @@
     <header>
       <span class="mark" aria-hidden="true">⌘</span><strong>Telos</strong
       ><span class="divider"></span
-      ><span class="project-label">Project canvas</span
-      ><button id="new" hidden>＋ New brief</button>
+      ><span class="project-label">Project canvas</span>
     </header>
     <main id="canvas" aria-label="Project graph">
       <div id="world">
@@ -20,18 +19,20 @@
       </div>
     </main>
     <form id="composer" hidden>
-      <label for="brief">What do you want to build?</label
-      ><textarea
+      <label id="composer-label" for="brief">What do you want to build?</label>
+      <p id="composer-target" hidden></p>
+      <div id="composer-question" hidden></div>
+      <p id="composer-stale" role="status" hidden>This visit has ended. Choose an action to continue.</p>
+      <textarea
         id="brief"
+        aria-describedby="composer-target composer-question"
         rows="3"
         placeholder="Describe your intent…"
         required
       ></textarea>
       <div class="formbar">
-        <button id="dismiss" type="button" class="quiet" hidden>Cancel</button
-        ><button class="primary" type="submit">
-          Start interview <span>↗</span>
-        </button>
+        <button id="new" type="button" class="quiet" hidden>New brief</button>
+        <button id="composer-send" class="primary" type="submit">Start interview</button>
       </div>
     </form>
     <nav id="tools" aria-label="Canvas controls" hidden>

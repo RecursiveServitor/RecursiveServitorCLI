@@ -76,9 +76,27 @@ try {
   page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(12000);
   await page.goto(url);
+  const composer = page.locator("#composer");
+  await composer.waitFor();
+  const viewport = page.viewportSize();
+  const centered = await composer.boundingBox();
+  assert.ok(Math.abs(centered.x + centered.width / 2 - viewport.width / 2) < 3);
+  const canvas = await page.locator("#canvas").boundingBox();
+  assert.ok(Math.abs(centered.y + centered.height / 2 - (canvas.y + canvas.height / 2)) < 2);
+  await composer.locator("textarea").evaluate((field) => { field.dataset.original = "yes"; });
   await page.getByLabel("What do you want to build?").fill("Loan renewals");
   await page.getByRole("button", { name: "Start interview" }).click();
   await page.waitForFunction(() => location.hash.startsWith("#interview"));
+  await page.waitForFunction(() => {
+    const composer = document.querySelector("#composer[data-docked]");
+    const bounds = composer?.getBoundingClientRect();
+    return bounds && Math.abs(innerHeight - bounds.bottom - 14) < 2;
+  });
+  assert.equal(await page.locator("textarea").count(), 1);
+  assert.equal(await composer.locator("textarea").getAttribute("data-original"), "yes");
+  const brief = await page.locator('[data-kind="brief"]').first().boundingBox();
+  assert.ok(Math.abs(brief.x + brief.width / 2 - (centered.x + centered.width / 2)) < 2);
+  assert.ok(Math.abs(brief.y + brief.height / 2 - (centered.y + centered.height / 2)) < 2);
   const id = decodeURIComponent(new URL(page.url()).hash.slice(1)).slice(10);
   const graphUrl = "**/api/graph";
   const detailUrl = "**/api/nodes/" + encodeURIComponent("interview:" + id);
@@ -196,7 +214,8 @@ try {
   ]);
   assert.equal(await top.nth(2).locator("ol > li").count(), 2);
   assert.equal(await questions.locator(":scope > p").last().textContent(), "Send one answer.");
-  const answer = page.getByLabel("Answer", { exact: true });
+  await page.getByRole("button", { name: "Answer", exact: true }).click();
+  const answer = composer.getByLabel("Answer", { exact: true });
   await answer.fill("Seven days.");
   await answer.evaluate((field) => field.setSelectionRange(2, 5));
   linkAdded = true;
@@ -212,6 +231,10 @@ try {
     ]),
     [true, 2, 5],
   );
+  await page.locator('[data-kind="brief"]').first().press("Enter");
+  await page.waitForFunction(() => decodeURIComponent(location.hash).startsWith("#brief:"));
+  assert.equal(await answer.inputValue(), "Seven days.");
+  assert.equal(await composer.locator("#composer-target").textContent(), "Loan renewals");
   await page.unroute(graphUrl);
   await page.unroute(detailUrl);
   await page.route(
@@ -228,21 +251,27 @@ try {
     .waitFor();
   await page.reload();
   await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector("#brief").value === "");
+  await composer.getByText("This visit has ended.", { exact: false }).waitFor();
+  await page.locator('[data-kind="interview"]').first().press("Enter");
   const first = "# Renewal\nRetain logging.\nExtend by seven days.";
   transition(id, 2, "propose", { draft: first });
   await page.getByRole("button", { name: "Approve this draft" }).waitFor();
   const second = await ctx.newPage();
   await second.goto(page.url());
   await second.getByRole("button", { name: "Approve this draft" }).waitFor();
+  await second.getByRole("button", { name: "Request changes", exact: true }).click();
   await second.getByLabel("Requested changes").fill("My unsent feedback");
+  await page.getByRole("button", { name: "Request changes", exact: true }).click();
   await page
     .getByLabel("Requested changes")
     .fill("Count from the original due date.");
-  await page
-    .getByRole("button", { name: "Request changes", exact: true })
-    .click();
+  await composer.getByRole("button", { name: "Send requested changes" }).click();
   await second.getByRole("button", { name: "Approve this draft" }).click();
+  await composer.getByText("This visit has ended.", { exact: false }).waitFor();
+  assert.equal(await composer.getByLabel("Requested changes").inputValue(), "");
   await second.getByText(/conflicts with the recorded visit/).waitFor();
+  assert.equal(await second.getByLabel("Requested changes").inputValue(), "My unsent feedback");
   transition(id, 4, "propose", {
     draft: first + "\nCount from original due date.",
   });
@@ -348,6 +377,11 @@ try {
   assert.equal(await page.evaluate(() => getSelection().toString()), "");
   const moved = await left();
   assert.notEqual(moved, original);
+  const taskKey = await task.getAttribute("data-key");
+  await page.waitForFunction(({ taskKey, moved }) => {
+    const key = Object.keys(localStorage).find((key) => key.endsWith(":layout"));
+    return Math.abs(JSON.parse(localStorage.getItem(key)).positions[taskKey]?.x - parseFloat(moved)) < 0.01;
+  }, { taskKey, moved });
   await page.reload();
   await task.waitFor();
   assert.equal(await left(), moved);

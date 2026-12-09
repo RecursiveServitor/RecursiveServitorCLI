@@ -16,8 +16,8 @@ let graph = { nodes: [], edges: [] },
   selectionStamp = "",
   busy = false,
   expanded = false,
-  composing = false,
-  base = null;
+  composeTarget = null,
+  briefAnchor = null;
 let index = new Map(),
   shown = new Set(),
   drag = null,
@@ -147,9 +147,10 @@ function fit() {
   const cw =
       canvas.clientWidth -
       (panel.hidden || innerWidth < 700 ? 0 : panel.offsetWidth),
-    ch =
-      canvas.clientHeight -
-      (panel.hidden || innerWidth >= 700 ? 0 : panel.offsetHeight);
+    overlayTop = !panel.hidden && innerWidth < 700
+      ? panel.getBoundingClientRect().top
+      : composer.getBoundingClientRect().top,
+    ch = overlayTop - canvas.getBoundingClientRect().top;
   const z = Math.max(0.22, Math.min(1.25, (cw - 52) / w, (ch - 60) / h));
   view = { x: (cw - w * z) / 2 - x * z, y: (ch - h * z) / 2 - y * z, z };
   camera();
@@ -340,8 +341,6 @@ function draw() {
       container.append(b);
       nodeResize.observe(b);
     }
-    b.style.left = p.x + "px";
-    b.style.top = p.y + "px";
     b.setAttribute("aria-current", String(k === selected));
     b.children[1].textContent = n.title || kindName[n.kind];
     const active = highlighted.has(k);
@@ -355,6 +354,13 @@ function draw() {
       status = "Waiting for your answer";
     b.children[2].textContent =
       (n.revision ? "r" + n.revision + " · " : "") + status;
+    if (k === briefAnchor?.key) {
+      p.x = briefAnchor.x - b.offsetWidth / 2;
+      p.y = briefAnchor.y - b.offsetHeight / 2;
+      briefAnchor = null;
+    }
+    b.style.left = p.x + "px";
+    b.style.top = p.y + "px";
   }
   for (const b of existing.values()) {
     nodeResize.unobserve(b);
@@ -363,9 +369,9 @@ function draw() {
   camera();
   drawEdges();
   $("tools").hidden = !graph.nodes.some((n) => !n.archived);
-  $("new").hidden = !shown.size;
-  composer.hidden = !!shown.size && !composing;
-  $("dismiss").hidden = !shown.size;
+  composer.toggleAttribute("data-docked", graph.nodes.length > 0);
+  composer.hidden = false;
+  updateComposer();
 }
 function closePanel() {
   selected = "";
@@ -378,7 +384,6 @@ function closePanel() {
 async function openNode(k, center = false) {
   if (!index.has(k)) return;
   selected = k;
-  composing = false;
   history.replaceState(null, "", "#" + enc(k));
   panel.hidden = false;
   detailSig = "";
@@ -403,14 +408,52 @@ function connections(n) {
   }
   return fold("Connections", box);
 }
-function composerOpen(spec = null) {
-  if (!panel.hidden) closePanel();
-  composing = true;
-  base = spec;
-  $("brief").value = read(sessionStorage, "brief:" + (base?.key ?? ""), "");
-  composer.hidden = false;
-  $("brief").focus();
+function draftKey(target) {
+  if (!target) return "brief:";
+  return target.action === "revise"
+    ? "brief:" + target.key
+    : "reply:" + target.id + ":" + target.sequence;
 }
+function updateComposer() {
+  const target = composeTarget;
+  const node = target && index.get("interview:" + target.id);
+  const expected = target?.action === "answer" ? "awaiting_answer" : "awaiting_review";
+  const stale = target && target.action !== "revise" &&
+    (node?.state !== expected || node.sequence !== target.sequence || node.archived);
+  $("composer-stale").hidden = !stale;
+  $("composer-send").disabled = !!stale;
+}
+function setComposer(target, focus = false) {
+  composeTarget = target;
+  save(sessionStorage, "compose_target", target);
+  const action = target?.action;
+  const labels = {
+    answer: ["Answer", "Your answer…", "Submit answer"],
+    "request-changes": ["Requested changes", "What should change?", "Send requested changes"],
+    revise: ["Revision brief", "What do you want to change?", "Start interview"],
+  };
+  const [label, placeholder, send] = labels[action] ??
+    ["What do you want to build?", "Describe your intent…", "Start interview"];
+  $("composer-label").textContent = label;
+  $("composer-send").textContent = send;
+  $("composer-target").textContent = target
+    ? target.title + (action === "revise" ? " · r" + target.revision : "")
+    : "";
+  $("composer-target").hidden = !target;
+  const question = $("composer-question");
+  question.replaceChildren();
+  question.hidden = action !== "answer";
+  if (action === "answer") question.append(markdown(target.questions));
+  const field = $("brief");
+  field.placeholder = placeholder;
+  field.value = read(sessionStorage, draftKey(target), "");
+  $("new").hidden = !target;
+  updateComposer();
+  if (focus) field.focus({ preventScroll: true });
+}
+new ResizeObserver(() => {
+  document.body.style.setProperty("--composer-height", composer.offsetHeight + "px");
+}).observe(composer);
 function documentView(s, proposal, history) {
   const box = el("div"),
     select = el("select");
@@ -492,51 +535,26 @@ function renderInterview(n, s) {
       ),
     );
   } else if (s.actions.length) {
-    const area = el("textarea");
-    area.setAttribute(
-      "aria-label",
-      s.state === "awaiting_answer" ? "Answer" : "Requested changes",
-    );
-    area.placeholder =
-      s.state === "awaiting_answer" ? "Your answer…" : "What should change?";
-    const k = "reply:" + s.id + ":" + s.sequence;
-    area.value = read(sessionStorage, k, "");
-    area.oninput = () => save(sessionStorage, k, area.value);
     const buttons = el("div", null, "buttons");
     for (const action of s.actions) {
-      buttons.append(
-        btn(
-          {
-            answer: "Submit answer",
-            "request-changes": "Request changes",
-            approve: "Approve this draft",
-          }[action],
-          async () => {
-            if (action !== "approve" && !area.value.trim()) {
-              area.focus();
-              return;
-            }
-            const field = {
-              answer: "answer",
-              "request-changes": "changes",
-              approve: "draft_revision",
-            }[action];
-            await submit({
-              url: "interviews/" + enc(s.id) + "/" + action,
-              body: {
-                operation_id: crypto.randomUUID(),
-                expected: s.sequence,
-                [field]: action === "approve" ? s.draft_revision : area.value,
-              },
-              draftKey: k,
-              id: s.id,
-            });
+      if (action === "approve") {
+        buttons.append(btn("Approve this draft", () => submit({
+          url: "interviews/" + enc(s.id) + "/approve",
+          body: {
+            operation_id: crypto.randomUUID(),
+            expected: s.sequence,
+            draft_revision: s.draft_revision,
           },
-          action === "request-changes" ? "" : "primary",
-        ),
-      );
+          id: s.id,
+        }), "primary"));
+      } else {
+        const label = action === "answer" ? "Answer" : "Request changes";
+        buttons.append(btn(label, () => setComposer({
+          action, id: s.id, sequence: s.sequence, title: s.title, questions: s.questions,
+        }, true)));
+      }
     }
-    detail.append(area, buttons);
+    detail.append(buttons);
   }
   detail.append(fold("Brief", markdown(s.brief)));
   if (s.base)
@@ -664,7 +682,7 @@ async function refreshDetail() {
       detail.append(
         el("p", "Revision " + s.revision, "meta"),
         markdown(s.body),
-        btn("Revise specification", () => composerOpen(n)),
+        btn("Revise specification", () => setComposer({ ...n, action: "revise" }, true)),
       );
     } else detail.append(subjectDetail(n, s));
     if (s.id && ["draft", "interview"].includes(n.kind)) {
@@ -703,9 +721,13 @@ async function submit(item) {
     return;
   }
   submitting = true;
+  const projectAtSubmit = project;
+  const selectionAtSubmit = selected;
   save(sessionStorage, "pending", item);
   try {
     await request(item.url, item.body);
+    if (busy) await busy;
+    if (project !== projectAtSubmit) return;
     if (item.archive) {
       save(sessionStorage, "pending", null);
       closePanel();
@@ -713,19 +735,28 @@ async function submit(item) {
       await refresh();
       return;
     }
-    if (item.placement) positions["brief:" + item.id] = item.placement;
+    if (item.placement) {
+      const key = "brief:" + item.id;
+      positions[key] = item.placement;
+      if (item.anchor) briefAnchor = { key, ...item.anchor };
+      remember();
+    }
     save(sessionStorage, "pending", null);
-    save(sessionStorage, item.draftKey, null);
+    const submittedText = item.body.brief ?? item.body.answer ?? item.body.changes;
+    if (item.draftKey && read(sessionStorage, item.draftKey, "") === submittedText) {
+      save(sessionStorage, item.draftKey, null);
+      if (draftKey(composeTarget) === item.draftKey) $("brief").value = "";
+    }
     notice("");
-    composing = false;
-    base = null;
-    $("brief").value = "";
     await refresh();
-    await openNode("interview:" + item.id);
+    if (item.url === "interviews" && project === projectAtSubmit && selected === selectionAtSubmit)
+      await openNode("interview:" + item.id);
   } catch (e) {
+    if (project !== projectAtSubmit) return;
     if ([400, 404, 409, 413].includes(e.status)) {
       save(sessionStorage, "pending", null);
       notice(e.message);
+      if (busy) await busy;
       await refresh();
     } else retryBar();
   } finally {
@@ -735,35 +766,50 @@ async function submit(item) {
 composer.onsubmit = async (e) => {
   e.preventDefault();
   const brief = $("brief").value;
-  if (!brief.trim()) return;
+  if ($("composer-send").disabled || !brief.trim()) return;
+  const target = composeTarget;
+  const storageKey = draftKey(target);
+  if (target && target.action !== "revise") {
+    const field = target.action === "answer" ? "answer" : "changes";
+    await submit({
+      url: "interviews/" + enc(target.id) + "/" + target.action,
+      body: {
+        operation_id: crypto.randomUUID(),
+        expected: target.sequence,
+        [field]: brief,
+      },
+      draftKey: storageKey,
+      id: target.id,
+    });
+    return;
+  }
   const id = crypto.randomUUID(),
     body = { id, brief };
-  if (base) {
-    body.spec_id = base.id;
-    body.expected_revision = base.revision;
+  if (target) {
+    body.spec_id = target.id;
+    body.expected_revision = target.revision;
   } else body.title = brief.trim().split("\n")[0].slice(0, 100);
-  const bounds = composer.getBoundingClientRect();
-  const placement = {
-    x: (bounds.left + bounds.width / 2 - view.x) / view.z - 104,
-    y:
-      (bounds.top + bounds.height / 2 - canvas.offsetTop - view.y) / view.z -
-      42,
-  };
+  let anchor, placement;
+  if (!graph.nodes.length) {
+    const bounds = composer.getBoundingClientRect();
+    anchor = {
+      x: (bounds.left + bounds.width / 2 - view.x) / view.z,
+      y: (bounds.top + bounds.height / 2 - canvas.offsetTop - view.y) / view.z,
+    };
+    placement = { x: anchor.x - 104, y: anchor.y - 42 };
+  }
   await submit({
     url: "interviews",
     body,
     placement,
-    draftKey: "brief:" + (base?.key ?? ""),
+    anchor,
+    draftKey: storageKey,
     id,
   });
 };
 $("brief").oninput = () =>
-  save(sessionStorage, "brief:" + (base?.key ?? ""), $("brief").value);
-$("new").onclick = () => composerOpen();
-$("dismiss").onclick = () => {
-  composing = false;
-  draw();
-};
+  save(sessionStorage, draftKey(composeTarget), $("brief").value);
+$("new").onclick = () => setComposer(null, true);
 $("close").onclick = closePanel;
 $("minus").onclick = () => zoom(0.8);
 $("plus").onclick = () => zoom(1.25);
@@ -875,12 +921,8 @@ canvas.onkeydown = (e) => {
   }
 };
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    if (composing && shown.size) {
-      composing = false;
-      draw();
-    } else if (!panel.hidden) closePanel();
-  }
+  if (e.key === "Escape" && !panel.hidden && !composer.contains(e.target))
+    closePanel();
 });
 async function refresh() {
   if (busy) return busy;
@@ -894,9 +936,8 @@ async function refresh() {
           history.replaceState(null, "", location.pathname);
           selected = "";
           current = null;
+          briefAnchor = null;
           detailToken++;
-          composing = false;
-          base = null;
           panel.hidden = true;
           notice("");
         }
@@ -910,7 +951,8 @@ async function refresh() {
           y: canvas.clientHeight * 0.46 - 42,
           z: 1,
         };
-        $("brief").value = read(sessionStorage, "brief:", "");
+        // Restore the destination independently of the selected graph node.
+        setComposer(read(sessionStorage, "compose_target", null));
       }
       draw();
       remember();
