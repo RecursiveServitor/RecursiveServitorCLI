@@ -12,7 +12,7 @@ const canvas = $("canvas"),
 const canvasTools = $("canvas-tools");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const minimumZoom = 0.02;
-const defaultVisibility = { active: false, activity: false, pending: true, blocked: true, completed: true, cancelled: true };
+const defaultVisibility = { active: false, activity: false, pending: true, blocked: true, completed: true, cancelled: true, history: false };
 let graph = { nodes: [], edges: [] },
   project = "",
   positions = {},
@@ -32,6 +32,7 @@ let graph = { nodes: [], edges: [] },
   composeTarget = null,
   briefAnchor = null;
 let index = new Map(),
+  specHeads = new Map(),
   shown = new Set(),
   canvasEdges = [],
   statuses = new Map(),
@@ -147,8 +148,35 @@ function fold(title, content) {
   d.append(el("summary", title), content);
   return d;
 }
-function loc(n) {
-  return positions[n] ?? { x: 0, y: 0 };
+function specRevisions(n) {
+  return n.id ? graph.nodes.filter((v) => v.kind === "spec" && v.id === n.id)
+    .sort((a, b) => b.revision - a.revision) : [n];
+}
+function olderSpec(n) {
+  const ref = n.base_ref ?? (n.kind === "work" ? n.spec_ref : null) ?? (n.kind === "workflow"
+    ? graph.edges.find((edge) => edge.to === n.key && edge.relation === "spec")?.from : null);
+  const pinned = index.get(ref);
+  return pinned?.kind === "spec" && pinned.state === "superseded" ? pinned : null;
+}
+function proposalDisposition(n) {
+  if (n.state === "published") {
+    const revision = index.get(n.spec_ref)?.revision;
+    return revision ? "Published as r" + revision : "Published";
+  }
+  return ({
+    awaiting_review: "Awaiting review",
+    changes_requested: "Changes requested",
+    superseded: "Superseded",
+    approved: "Approved · awaiting publication",
+    outcome_unknown: "Outcome unknown",
+  })[n.state] ?? readable(n.state);
+}
+function positionKey(key) {
+  const node = index.get(key);
+  return node?.kind === "spec" && node.id && node.state === "published" ? "spec-head:" + node.id : key;
+}
+function loc(key) {
+  return positions[positionKey(key)] ?? { x: 0, y: 0 };
 }
 function displayPosition(key) {
   return layoutMotion?.positions.get(key) ?? loc(key);
@@ -164,7 +192,7 @@ function stopLayoutMotion(keepCurrent = false) {
   if (!layoutMotion) return;
   cancelAnimationFrame(layoutMotion.frame);
   if (keepCurrent) {
-    for (const [key, point] of layoutMotion.positions) positions[key] = point;
+    for (const [key, point] of layoutMotion.positions) positions[positionKey(key)] = point;
     view = layoutMotion.view;
     remember();
   }
@@ -326,7 +354,7 @@ function autoLayout() {
     nodes.sort((a, b) => order.get(a) - order.get(b) || a.localeCompare(b));
     let y = 0;
     for (const key of nodes) {
-      positions[key] = { x: column * 292, y };
+      positions[positionKey(key)] = { x: column * 292, y };
       const height = heights.get(key) ?? 100;
       centers.set(key, y + height / 2);
       y += height + 36;
@@ -334,17 +362,27 @@ function autoLayout() {
   }
 }
 function place() {
-  const todo = new Set([...shown].filter((k) => !Object.hasOwn(positions, k)));
+  for (const key of shown) {
+    const node = index.get(key);
+    const anchor = positionKey(key);
+    if (positions[anchor]) continue;
+    const formerHead = node.kind === "spec" && anchor !== key
+      ? specRevisions(node).find((revision) => positions[revision.key]) : null;
+    const saved = positions[key] ?? positions[formerHead?.key] ??
+      (node.change ? positions["brief:" + node.id] : null);
+    if (saved) positions[anchor] = { ...saved };
+  }
+  const todo = new Set([...shown].filter((k) => !Object.hasOwn(positions, positionKey(k))));
   while (todo.size) {
     const k =
       [...todo].find((k) =>
-        graph.edges.some((e) => e.to === k && positions[e.from]),
+        graph.edges.some((e) => e.to === k && positions[positionKey(e.from)]),
       ) ??
       [...todo].find(
         (k) => !graph.edges.some((e) => e.to === k && todo.has(e.from)),
       ) ??
       todo.values().next().value;
-    const parent = graph.edges.find((e) => e.to === k && positions[e.from]);
+    const parent = graph.edges.find((e) => e.to === k && positions[positionKey(e.from)]);
     let x = parent ? loc(parent.from).x + 264 : 0,
       y = parent ? loc(parent.from).y : 0,
       offset = 0;
@@ -358,7 +396,7 @@ function place() {
         (parent ? loc(parent.from).y : 0) +
         Math.ceil(offset / 2) * (offset % 2 ? 124 : -124);
     }
-    positions[k] = { x, y };
+    positions[positionKey(k)] = { x, y };
     todo.delete(k);
   }
 }
@@ -423,6 +461,15 @@ function visibleCanvasEdges() {
   }
   projectPrerequisites(edges, outgoing);
   projectPublications(edges);
+  for (const edge of graph.edges) {
+    if (!["revises", "derived work", "spec"].includes(edge.relation) ||
+        shown.has(edge.from) || !shown.has(edge.to)) continue;
+    const original = index.get(edge.from);
+    const head = original?.kind === "spec" && specHeads.get(original.id);
+    if (head && head !== edge.to && shown.has(head) &&
+        !edges.some((e) => e.from === head && e.to === edge.to && e.relation === edge.relation))
+      edges.push({ ...edge, from: head, projected: true });
+  }
   return edges.filter(({ from, to, relation }) => {
     if (relation !== "prerequisite" || from === to) return true;
     const children = outgoing.get(from);
@@ -563,6 +610,7 @@ function nodeCategory(node, running, waiting) {
   if (node.blocked_by || ["blocked", "failed", "rejected", "recovery_blocked", "preparation_blocked"].includes(state))
     return "blocked";
   if (running.has(node.key) || state === "recovery_running" || state === "recovery_checkpoint") return "running";
+  if (node.kind === "draft" && node.terminal) return "completed";
   if (["cancelled", "stopped", "superseded"].includes(state)) return "cancelled";
   if (node.terminal || completedStates.has(state)) return "completed";
   if (waiting.has(node.key) || pendingStates.has(state) || state === "recovery_queued") return "pending";
@@ -570,10 +618,11 @@ function nodeCategory(node, running, waiting) {
   return "";
 }
 function nodeVisible(node, running, waiting) {
-  if (node.archived) return false;
+  if (node.archived) return visibility.history && visibility.cancelled;
   if (node.kind === "spec" && node.state === "published") return true;
   const category = nodeCategory(node, running, waiting);
   if (node.key === selected || category === "decision") return true;
+  if (node.historical && !visibility.history) return false;
   if (executionKinds.has(node.kind)) {
     if (running.has(node.key)) return visibility.active;
     if (!visibility.activity) return false;
@@ -621,12 +670,16 @@ function updateProgress(running, waiting) {
   }
 }
 function nodeStatus(n, running) {
+  if (n.archived && n.kind !== "draft") return "Archived";
   let status = readable(n.state);
   if (running.has(n.key))
     status = n.kind === "interview" ? "Interpreter running"
       : n.kind === "workflow" ? "Running · " + readable(n.state) : "Running";
   else if (n.kind === "interview" && n.state === "awaiting_answer")
     status = "Waiting for your answer";
+  else if (n.change && n.state === "awaiting_review") status = "Awaiting review";
+  else if (n.change && n.state === "publishing") status = "Publishing";
+  if (n.kind === "draft") status = proposalDisposition(n);
   const recoveryState = n.recovery_state ?? n.state;
   if (["recovery_queued", "recovery_running", "recovery_checkpoint"].includes(recoveryState)) status = "Investigating";
   else if (recoveryState === "recovery_blocked") status = "Outcome unknown";
@@ -646,8 +699,9 @@ function addRunningOutline(button) {
   button.append(outline);
 }
 function draw(arrange) {
-  const previous = shown;
+  const previous = shown, previousHeads = specHeads;
   index = new Map(graph.nodes.map((n) => [n.key, n]));
+  specHeads = new Map(graph.nodes.filter((n) => n.kind === "spec" && n.state === "published").map((n) => [n.id, n.key]));
   const decisions = graph.nodes.filter((n) => n.decision && !n.archived);
   const waiting = $("decision-activity");
   const activity = executionActivity();
@@ -660,7 +714,10 @@ function draw(arrange) {
     [...shown].sort(),
     canvasEdges.map(({ from, to, relation }) => JSON.stringify([from, to, relation])).sort(),
   ]);
-  if (arrange === "update" && automaticLayout && topology !== renderedTopology && !briefAnchor)
+  const headAdvanced = [...specHeads].some(([id, head]) =>
+    previousHeads.has(id) && previousHeads.get(id) !== head);
+  if (headAdvanced) layoutPending = false;
+  else if (arrange === "update" && automaticLayout && topology !== renderedTopology && !briefAnchor)
     layoutPending = true;
   renderedTopology = topology;
   const reflow = arrange === "always" || (layoutPending && !pointers.size);
@@ -686,7 +743,7 @@ function draw(arrange) {
       b.dataset.key = k;
       b.dataset.kind = n.kind;
       b.append(
-        el("span", kindName[n.kind], "eyebrow"),
+        el("span", n.change ? "Change" : kindName[n.kind], "eyebrow"),
         el("strong"),
         el("small"),
       );
@@ -702,16 +759,17 @@ function draw(arrange) {
       nodeResize.observe(b);
     }
     b.setAttribute("aria-current", String(k === selected));
-    b.children[1].textContent = n.title || kindName[n.kind];
+    b.children[1].textContent = n.brief_title || n.title || kindName[n.kind];
     const active = highlighted.has(k);
     if (active && !b.lastElementChild.classList.contains("running-outline"))
       addRunningOutline(b);
     b.toggleAttribute("data-running", active);
     const status = statuses.get(k);
     b.toggleAttribute("data-decision", !!n.decision);
-    b.children[2].textContent =
-      (n.revision ? "r" + n.revision + " · " : "") + status;
-    if (k === briefAnchor?.key) {
+    const basedOn = olderSpec(n);
+    const revision = n.kind === "spec" && n.revision ? "r" + n.revision + " · " : "";
+    b.children[2].textContent = revision + status + (basedOn ? " · Based on r" + basedOn.revision : "");
+    if (k === briefAnchor?.key || (n.change && "brief:" + n.id === briefAnchor?.key)) {
       p.x = briefAnchor.x - b.offsetWidth / 2;
       p.y = briefAnchor.y - b.offsetHeight / 2;
       briefAnchor = null;
@@ -1084,16 +1142,103 @@ function documentView(s, proposal, history) {
   render();
   return box;
 }
+function proposalHistory(n) {
+  const items = graph.nodes.filter((item) => item.kind === "draft" && item.id === n.id)
+    .sort((a, b) => b.sequence - a.sequence);
+  if (!items.length) return null;
+  const list = el("ol", null, "dependency-list");
+  for (const item of items) {
+    const row = el("li");
+    row.append(btn("Proposal · visit " + item.sequence + " · " + proposalDisposition(item),
+      () => openNode(item.key)));
+    list.append(row);
+  }
+  const drawer = fold("Proposal history · " + items.length, list);
+  drawer.dataset.subjectHistory = "proposals";
+  return drawer;
+}
+function revisionSources(revision) {
+  const links = graph.edges.filter((edge) => edge.to === revision.key);
+  const publication = graph.edges.find((edge) => edge.from === revision.key && edge.relation === "published" &&
+    index.get(edge.to)?.kind === "publication");
+  const source = links.find((edge) => edge.relation === "published") ?? (publication && graph.edges.find(
+    (edge) => edge.to === publication.to && edge.relation === "published" &&
+      ["interview", "workflow"].includes(index.get(edge.from)?.kind)));
+  const change = source && index.get(source.from);
+  const opened = change && graph.edges.find((edge) => edge.to === change.key && edge.relation === "opened");
+  return {
+    brief: opened && index.get(opened.from),
+    change,
+    approved: links.find((edge) => edge.relation === "approved as")?.from,
+  };
+}
+function revisionHistory(n, s) {
+  const revisions = specRevisions(n);
+  const content = el("div", null, "revision-history");
+  const list = el("ol", null, "revision-list");
+  for (const revision of revisions) {
+    const row = el("li");
+    if (revision.key === n.key) row.append(el("strong", "r" + revision.revision + " · Selected revision"));
+    else row.append(btn("Open r" + revision.revision, () => openNode(revision.key, true)));
+    const { brief, change, approved } = revisionSources(revision);
+    if (brief) row.append(btn("Originating brief · " + brief.title, () => openNode(brief.key)));
+    if (change) row.append(btn("Open change", () => openNode(change.key)));
+    if (approved) row.append(btn("Open approved proposal", () => openNode(approved)));
+    list.append(row);
+  }
+  content.append(list);
+  const comparisons = revisions.filter((revision) => revision.key !== n.key);
+  if (comparisons.length) {
+    const select = el("select"),
+      result = el("div");
+    select.setAttribute("aria-label", "Compare specification revisions");
+    select.add(new Option("Compare with another revision", ""));
+    for (const revision of comparisons)
+      select.add(new Option("Compare with r" + revision.revision, revision.key));
+    let comparisonToken = 0;
+    select.onchange = async () => {
+      const token = ++comparisonToken;
+      const base = index.get(select.value);
+      result.replaceChildren();
+      if (!base) return;
+      result.append(el("p", "Loading comparison…", "meta"));
+      try {
+        const previous = await request("specs/" + enc(base.id) + "/revisions/" + base.revision);
+        if (!select.isConnected || token !== comparisonToken) return;
+        result.replaceChildren(el("p", "r" + base.revision + " → r" + n.revision, "meta"),
+          diff(previous.body, s.body));
+      } catch (error) {
+        if (select.isConnected && token === comparisonToken)
+          result.replaceChildren(el("p", error.message));
+      }
+    };
+    content.append(select, result);
+  }
+  const drawer = fold("Revisions · " + revisions.length, content);
+  drawer.dataset.subjectHistory = "revisions";
+  return drawer;
+}
 function renderInterview(n, s) {
   const history = s.history ?? [],
     proposal = history.filter((h) => h.name === "propose").at(-1);
   if (n.kind === "brief") {
     detail.append(markdown(s.brief));
+    if (index.has("interview:" + n.id))
+      detail.append(btn("Open change", () => openNode("interview:" + n.id)));
+    if (s.spec_ref)
+      detail.append(btn("Open published specification", () => openNode(s.spec_ref)));
     return;
   }
-  if (n.kind === "draft" && n.sequence !== s.sequence) {
-    const d = history.find((h) => h.sequence === n.sequence);
+  if (n.kind === "draft" && (n.sequence !== s.sequence || s.state !== "awaiting_review")) {
+    const d = history.find((h) => h.name === "propose" && h.sequence === n.sequence);
+    detail.append(el("p", proposalDisposition(n), "meta"));
     if (d) detail.append(documentView(s, d, history));
+    const feedback = history.find((event) => event.name === "request-changes" && event.expected === n.sequence);
+    if (feedback?.refs.changes) detail.append(fold("Requested changes", markdown(feedback.refs.changes)));
+    if (index.has("interview:" + n.id))
+      detail.append(btn("Open change", () => openNode("interview:" + n.id)));
+    if (n.spec_ref)
+      detail.append(btn("Open published specification", () => openNode(n.spec_ref)));
     return;
   }
   detail.append(
@@ -1165,11 +1310,17 @@ function renderInterview(n, s) {
     }
     detail.append(buttons);
   }
-  detail.append(fold("Brief", markdown(s.brief)));
-  if (s.base)
-    detail.append(
-      fold("Pinned specification · r" + s.base.revision, markdown(s.base.body)),
-    );
+  const brief = markdown(s.brief);
+  if (index.has("brief:" + n.id)) brief.append(btn("Open original brief", () => openNode("brief:" + n.id)));
+  detail.append(fold("Brief", brief));
+  const proposals = proposalHistory(n);
+  if (proposals) detail.append(proposals);
+  if (s.base) {
+    const base = markdown(s.base.body);
+    const ref = "telos:spec:" + s.base.spec_id + ":" + s.base.revision;
+    if (index.has(ref)) base.append(btn("Open pinned revision", () => openNode(ref)));
+    detail.append(fold("Pinned specification · r" + s.base.revision, base));
+  }
   const transcript = el("div");
   for (const h of history) {
     transcript.append(
@@ -1343,7 +1494,9 @@ async function refreshDetail() {
   if (!n) return;
   const token = ++detailToken;
   try {
-    const stamp = signature([n, connectionItems(n)]);
+    const historyState = n.kind === "spec" ? specRevisions(n).map((revision) => [revision, revisionSources(revision)])
+      : n.change ? graph.nodes.filter((item) => item.kind === "draft" && item.id === n.id) : null;
+    const stamp = signature([n, connectionItems(n), historyState]);
     if (
       stamp === selectionStamp &&
       current &&
@@ -1356,7 +1509,7 @@ async function refreshDetail() {
     if (token !== detailToken || selected !== n.key) return;
     const neighbors = connectionItems(n);
     selectionStamp = stamp;
-    const sig = signature(s);
+    const sig = signature([s, n.state, historyState]);
     const linksSig = signature(neighbors);
     const openDrawers = new Map(
       Array.from(detail.querySelectorAll("[data-connection-drawer]"),
@@ -1372,12 +1525,17 @@ async function refreshDetail() {
       }
       return;
     }
+    const expandedHistory = [...detail.querySelectorAll("details[data-subject-history][open]")]
+      .map((drawer) => drawer.dataset.subjectHistory);
+    const comparisonTarget = detail.querySelector('[aria-label="Compare specification revisions"]')?.value;
     detailSig = sig;
     current = s;
-    $("kind").textContent = kindName[n.kind];
+    $("kind").textContent = n.change ? "Change" : kindName[n.kind];
+    const baseRevision = olderSpec(n);
     detail.replaceChildren(
-      el("h1", n.kind === "draft" ? "Proposed specification" : n.title),
+      el("h1", n.kind === "draft" ? "Proposed specification" : (n.brief_title || n.title)),
     );
+    if (baseRevision) detail.append(btn("Based on r" + baseRevision.revision, () => openNode(baseRevision.key)));
     if (s.blocked_by) {
       detail.append(btn("Blocked by " + s.blocked_by.title, () => openNode(s.blocked_by.key)));
     }
@@ -1406,9 +1564,19 @@ async function refreshDetail() {
         actions,
         markdown(s.body),
       );
+      detail.append(revisionHistory(n, s));
       if (s.obligations) detail.append(criteriaView(s.obligations));
       if (s.delivery) detail.append(deliveryView(s.delivery));
     } else detail.append(subjectDetail(n, s));
+    for (const name of expandedHistory) {
+      const drawer = detail.querySelector('details[data-subject-history="' + name + '"]');
+      if (drawer) drawer.open = true;
+    }
+    const comparison = detail.querySelector('[aria-label="Compare specification revisions"]');
+    if (comparison && comparisonTarget && [...comparison.options].some((option) => option.value === comparisonTarget)) {
+      comparison.value = comparisonTarget;
+      comparison.onchange();
+    }
     if (s.id && ["draft", "interview"].includes(n.kind)) {
       const prefix = key("reply:" + s.id + ":");
       for (const savedKey of Object.keys(sessionStorage).filter((k) =>
@@ -1772,7 +1940,7 @@ canvas.onpointercancel = canvas.onpointerup = (e) => {
   drag = null;
   composer.removeAttribute("data-spec-drop");
   if (dropped) {
-    positions[dropped.k] = dropped.origin;
+    positions[positionKey(dropped.k)] = dropped.origin;
     if (dropped.spec) reviseSpec(dropped.spec);
     else dropDecision(dropped.decision);
   }
@@ -1879,6 +2047,7 @@ async function refresh() {
         renderNotices();
         for (const input of canvasMenu.querySelectorAll("input"))
           input.checked = !!visibility[input.value];
+        specHeads = new Map();
         const saved = read(localStorage, "layout", {});
         positions = saved.positions ?? {};
         view = saved.view ?? {

@@ -143,7 +143,8 @@ try {
   assert.ok(Math.abs(resized.y + resized.height - (docked.y + docked.height)) < 2);
   await grip.press("Home");
   assert.ok(Math.abs((await textbox.boundingBox()).height - 46) < 2);
-  const brief = await page.locator('[data-kind="brief"]').first().boundingBox();
+  assert.equal(await page.locator('.node[data-kind="brief"]').count(), 0);
+  const brief = await page.locator('.node[data-kind="interview"]').first().boundingBox();
   assert.ok(Math.abs(brief.x + brief.width / 2 - (centered.x + centered.width / 2)) < 2);
   assert.ok(Math.abs(brief.y + brief.height / 2 - (centered.y + centered.height / 2)) < 2);
   const id = decodeURIComponent(new URL(page.url()).hash.slice(1)).slice(10);
@@ -310,7 +311,8 @@ try {
     ]),
     [true, 2, 5],
   );
-  await page.locator('[data-kind="brief"]').first().press("Enter");
+  await panel.getByText("Brief", { exact: true }).click();
+  await panel.getByRole("button", { name: "Open original brief" }).click();
   await page.waitForFunction(() => decodeURIComponent(location.hash).startsWith("#brief:"));
   assert.equal(await answer.inputValue(), "Seven days.");
   await composer.getByRole("button", { name: "Open interview Loan renewals" }).click();
@@ -428,15 +430,28 @@ try {
     .getByRole("button", { name: "Open published specification" })
     .click();
   const pinnedSpec = new URL(page.url()).hash;
+  const firstRevisions = panel.locator('[data-subject-history="revisions"]');
+  await firstRevisions.locator("summary").click();
+  await firstRevisions.getByRole("button", { name: "Open change", exact: true }).click();
+  const proposalHistory = panel.locator('[data-subject-history="proposals"]');
+  await proposalHistory.locator("summary").click();
+  await proposalHistory.getByRole("button", { name: /Published as r1/ }).waitFor();
+  await proposalHistory.getByRole("button", { name: /Changes requested/ }).click();
+  await panel.getByText("Requested changes", { exact: true }).waitFor();
+  await panel.getByRole("button", { name: "Open change", exact: true }).click();
+  await panel.getByRole("button", { name: "Open published specification", exact: true }).click();
+  assert.equal(new URL(page.url()).hash, pinnedSpec);
   await openCanvas(page);
   const publicationFilter = page.getByLabel("Completed", { exact: true });
+  const historyFilter = page.getByLabel("Show history", { exact: true });
+  assert.equal(await page.locator('.node[data-kind="brief"], .node[data-kind="draft"]').count(), 0);
+  await historyFilter.check();
+  assert.equal(await page.locator('.node[data-kind="brief"]').count(), 1);
+  assert.equal(await page.locator('.node[data-kind="draft"]').count(), 2);
   await publicationFilter.uncheck();
-  assert.equal(await page.locator('.node[data-key=' + JSON.stringify("interview:" + id) + ']').count(), 0);
-  const projectedPublication = page.locator("#edges path[data-projected] title")
-    .filter({ hasText: "published as (via hidden nodes)" });
-  await projectedPublication.waitFor({ state: "attached" });
+  assert.equal(await page.locator('.node[data-kind="interview"], .node[data-kind="brief"], .node[data-kind="draft"]').count(), 0);
   await publicationFilter.check();
-  assert.equal(await projectedPublication.count(), 0);
+  await historyFilter.uncheck();
   await page.locator("#canvas-menu > summary").press("Escape");
   await page.getByRole("button", { name: "Revise specification" }).click();
   const revisionBrief = composer.getByRole("textbox", { name: "Revision brief" });
@@ -529,6 +544,16 @@ try {
   const tip = call("telos", "spec", "show", "--id", base.spec_id);
   assert.equal(tip.revision, 2);
   assert.equal(tip.body, base.body + "\nNever extend over holidays.");
+  assert.equal(await page.locator('.node[data-kind="spec"]').count(), 1);
+  assert.equal(await page.locator('.node[data-kind="draft"], .node[data-kind="brief"]').count(), 0);
+  const revisions = panel.locator("details").filter({ has: page.getByText("Revisions · 2", { exact: true }) });
+  await revisions.locator("summary").click();
+  assert.equal(await revisions.getByRole("button", { name: /Originating brief/ }).count(), 2);
+  await revisions.getByLabel("Compare specification revisions").selectOption({ label: "Compare with r1" });
+  await revisions.getByText("r1 → r2", { exact: true }).waitFor();
+  await revisions.getByRole("button", { name: "Open r1", exact: true }).click();
+  await panel.getByText("Revision 1", { exact: true }).waitFor();
+
   writeFileSync(join(dir, "task"), "Update lending rules");
   writeFileSync(join(dir, "criteria"), "Holiday extension is rejected.");
   const work = call(
@@ -729,6 +754,10 @@ try {
       node.key,
     ), false);
   }
+  await openCanvas(page);
+  await historyFilter.check();
+  await failedNode.getByText("Archived", { exact: true }).waitFor();
+  await historyFilter.uncheck();
   await page.goto(url + "#interview:" + failed);
   await page.reload();
   await page.getByText("archived · visit 0", { exact: true }).waitFor();
@@ -738,7 +767,8 @@ try {
   assert.equal(replay.state, "archived");
   assert.equal(call("status").actions.some((a) => a.instance === failed), false);
   assert.equal(archived.brief, "Keep this brief in the archive.");
-  await spec.press("Enter");
+  await page.goto(url + pinnedSpec);
+  await page.reload();
   await page.getByRole("button", { name: "Revise specification" }).click();
   assert.equal(await revisionBrief.inputValue(), "Previously saved revision draft.");
   await revisionBrief.fill("Start an independent follow-up.");
@@ -1297,6 +1327,48 @@ try {
       return bound.left >= 0 && bound.right <= innerWidth;
     })), true);
   await narrowPage.close();
+
+  const historyPage = await ctx.newPage();
+  const firstSpec = "telos:spec:fixture:1", nextSpec = "telos:spec:fixture:2";
+  let advanced = false;
+  await historyPage.route(graphUrl, (route) => route.fulfill({ json: {
+    project: "revision-history-fixture",
+    nodes: [
+      { key: firstSpec, id: "fixture", kind: "spec", revision: 1, title: "Game",
+        state: advanced ? "superseded" : "published", historical: advanced },
+      ...(advanced ? [{ key: nextSpec, id: "fixture", kind: "spec", revision: 2, title: "Game", state: "published" }] : []),
+      { key: "interview:a", id: "a", kind: "interview", title: "Game", brief_title: "Add a scout",
+        state: advanced ? "published" : "awaiting_review", change: true, historical: advanced, base_ref: firstSpec },
+      { key: "interview:b", id: "b", kind: "interview", title: "Game", brief_title: "Add a healer",
+        state: "awaiting_review", change: true, base_ref: firstSpec },
+    ],
+    edges: [
+      { from: firstSpec, to: "interview:a", relation: "revises" },
+      { from: firstSpec, to: "interview:b", relation: "revises" },
+    ],
+  } }));
+  await historyPage.route("**/api/nodes/*", (route) => route.fulfill({ json: {
+    id: "fixture", revision: 1, body: "First approved revision",
+  } }));
+  await historyPage.goto(intentUrl);
+  const oldCard = historyPage.locator('.node[data-key=' + JSON.stringify(firstSpec) + ']');
+  const currentCard = historyPage.locator('.node[data-key=' + JSON.stringify(nextSpec) + ']');
+  await oldCard.waitFor();
+  await historyPage.getByRole("button", { name: /Change Add a scout/ }).waitFor();
+  await historyPage.getByRole("button", { name: /Change Add a healer/ }).waitFor();
+  const position = (card) => card.evaluate((node) => [node.style.left, node.style.top]);
+  const originalPosition = await position(oldCard);
+  advanced = true;
+  await currentCard.waitFor();
+  assert.deepEqual(await position(currentCard), originalPosition);
+  assert.equal(await oldCard.count(), 0);
+  assert.equal(await historyPage.locator('.node[data-key="interview:a"]').count(), 0);
+  await historyPage.locator('.node[data-key="interview:b"]').getByText(/Based on r1/).waitFor();
+  await historyPage.goto(intentUrl + "#" + encodeURIComponent(firstSpec));
+  await historyPage.reload();
+  await historyPage.locator("#panel").getByText("First approved revision", { exact: true }).waitFor();
+  assert.equal(decodeURIComponent(new URL(historyPage.url()).hash), "#" + firstSpec);
+  await historyPage.close();
 
   console.log(
     "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, workflow decisions, prerequisite status and focus, canvas notifications and node colors, saved automatic layout, animated visibility reflow and progress across ten parallel tracks, and automatic layout on live graph changes",

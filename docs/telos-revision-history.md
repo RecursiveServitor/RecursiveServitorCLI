@@ -1,7 +1,5 @@
 # Telos proposal lifecycle and revision history
 
-Status — proposed
-
 The canvas should show the current published specification, changes that still need attention, and delivery work. An operator should be able to trace any published revision back to its brief and approved proposal from the details panel.
 
 Today the graph emits a brief, an interview, and a card labelled **Proposed** for every recorded proposal. A finished interview can disappear under **Completed**, leaving its brief and proposals behind. The canvas already supports a dotted **Published as** connection across a hidden interview. The lifecycle and history views define when that connection has visible endpoints.

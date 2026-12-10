@@ -22,7 +22,7 @@ $selected=decode_utf8($selected) if defined $selected;
 my $scope=ProjectScope::key();
 my $project=Runs::quote_sql($scope);
 my (%nodes,@edges,%instances,%seen);
-my %operator_decisions;
+my (%operator_decisions,%interviews,%proposal_nodes);
 my $actualization = eval { Actualization::configuration() };
 my %admissions = map { ("telos:spec:$_->{spec_id}:$_->{revision}" => $_) } TelosObligations::admissions();
 sub rows {
@@ -47,17 +47,18 @@ for my $s (rows('telos',"SELECT s.id,s.title,r.revision,s.current_revision FROM 
     my $ref = "telos:spec:$id:$rev";
     my $automatic = $admissions{$ref} || ($actualization && ($actualization->{spec_id} // '') eq $id);
     my $key=node($ref,'spec',$s->{title},$rev==$s->{current_revision}?'published':'superseded',
-        id=>$id,revision=>$rev,($automatic ? (actualization=>JSON::PP::true) : ()));
+        id=>$id,revision=>$rev,historical=>($rev==$s->{current_revision}?JSON::PP::false:JSON::PP::true),($automatic ? (actualization=>JSON::PP::true) : ()));
     edge("telos:spec:$id:".($rev-1),$key,'revised') if $rev>1;
 }
 for my $w (rows('telos',"SELECT id,revision,current_revision,spec_id,spec_revision,state,ref,substr(instructions,1,100) AS title FROM telos_work WHERE project=$project ORDER BY created_at,revision")) {
-    my $key=node($w->{ref},'work',$w->{title},$w->{revision}==$w->{current_revision}?$w->{state}:'superseded',id=>$w->{id},revision=>$w->{revision});
+    my $key=node($w->{ref},'work',$w->{title},$w->{revision}==$w->{current_revision}?$w->{state}:'superseded',id=>$w->{id},revision=>$w->{revision},spec_ref=>"telos:spec:$w->{spec_id}:$w->{spec_revision}");
     edge("telos:spec:$w->{spec_id}:$w->{spec_revision}",$key,'derived work');
     edge("telos:work:$w->{id}:".($w->{revision}-1),$key,'revised') if $w->{revision}>1;
 }
 for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.state,s.terminal,
     (SELECT substr(ref,1,100) FROM instance_refs WHERE project=i.project AND instance=i.id AND name='title') title,
     (SELECT ref FROM instance_refs WHERE project=i.project AND instance=i.id AND name='delivery_role') delivery_role,
+    (SELECT ref FROM instance_refs WHERE project=i.project AND instance=i.id AND name='delivery_target') delivery_target,
     (SELECT substr(ref,1,120) FROM instance_refs WHERE project=i.project AND instance=i.id AND name='brief') brief
     FROM instances i JOIN states s ON (s.project,s.definition,s.revision,s.name)=(i.project,i.definition,i.revision,i.state)
     WHERE i.project=$project ORDER BY i.started_at,i.id")) {
@@ -69,9 +70,17 @@ for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.sta
         terminal=>$r->{terminal} ? JSON::PP::true : JSON::PP::false,
         definition=>$r->{definition},(defined $r->{delivery_role} ? (delivery_role=>$r->{delivery_role}) : ()));
     $instances{$id}=$key;
+    if ($kind eq 'interview') {
+        $interviews{$id}={revision=>$r->{revision},refs=>{delivery_target=>$r->{delivery_target}}};
+        $nodes{$key}{change}=JSON::PP::true;
+        $nodes{$key}{brief_title}=$r->{brief}//$r->{title};
+        $nodes{$key}{historical}=JSON::PP::true if $r->{terminal};
+    }
     if ($kind eq 'interview' || defined $r->{brief}) {
-        node("brief:$id",'brief',$r->{brief}//$r->{title},'submitted',id=>$id,
-            ($kind eq 'workflow' ? (workflow=>1) : ()));
+        my $state = $kind eq 'interview' && $r->{terminal} ? 'completed' : 'submitted';
+        node("brief:$id",'brief',$r->{brief}//$r->{title},$state,id=>$id,
+            ($kind eq 'workflow' ? (workflow=>1) : (historical=>JSON::PP::true,
+                ($r->{terminal} ? (terminal=>JSON::PP::true) : ()))));
         edge("brief:$id",$key,'opened');
     }
 }
@@ -126,19 +135,68 @@ for my $r (rows('workflow',"SELECT r.instance,r.ref FROM transition_refs r
     WHERE r.project=$project AND i.definition=" . Runs::quote_sql($TelosDelivery::definition) . " AND t.name='pin_work' AND r.name='work'")) {
     edge($instances{$r->{instance}},$r->{ref},'implements through');
 }
-for my $r (rows('workflow',"SELECT t.instance,t.sequence,t.name,substr(r.ref,1,100) summary FROM transitions t JOIN transition_refs r USING(project,instance,sequence) WHERE t.project=$project AND ((t.name='propose' AND r.name='draft') OR (t.name='publish' AND r.name='release')) ORDER BY t.sequence")) {
-    my ($id,$seq)=@$r{qw(instance sequence)};
-    next unless $instances{$id} eq "interview:$id";
-    if ($r->{name} eq 'propose') {
-        node("draft:$seq:$id",'draft',$r->{summary},'proposed',id=>$id,sequence=>$seq);
-        edge("interview:$id","draft:$seq:$id",'proposed');
-    } else {
-        edge("interview:$id",$r->{summary},'published');
-        edge('draft:'.($seq-2).":$id",$r->{summary},'approved as');
+# Derive proposal dispositions from the interview's recorded visits.
+my %interview_transitions;
+for my $row (rows('workflow',"SELECT t.instance,t.sequence,t.sequence-1 AS expected,t.operation_id,t.name,
+    (SELECT json_group_object(name,CASE WHEN name='draft' AND NOT EXISTS (
+        SELECT 1 FROM transitions a WHERE a.project=t.project AND a.instance=t.instance
+        AND a.sequence=t.sequence+1 AND a.name='approve'
+    ) THEN substr(ref,1,100) ELSE ref END)
+        FROM transition_refs WHERE project=t.project AND instance=t.instance AND sequence=t.sequence
+        AND name IN ('draft','obligations','candidate','release')) refs
+    FROM transitions t JOIN instances i USING(project) WHERE t.project=$project
+    AND i.id=t.instance AND i.definition='telos-interview' AND t.sequence<=i.sequence
+    AND t.name IN ('propose','request-changes','approve','publish') ORDER BY t.instance,t.sequence")) {
+    next unless $interviews{$row->{instance}};
+    $row->{refs}=JSON::PP->new->decode($row->{refs});
+    push @{$interview_transitions{$row->{instance}}},$row;
+}
+for my $id (sort keys %interview_transitions) {
+    my $change=$nodes{"interview:$id"};
+    my $history=$interview_transitions{$id};
+    my ($latest,$approved,$approval_sequence);
+    for my $event (@$history) {
+        my ($seq,$name)=@$event{qw(sequence name)};
+        if ($name eq 'propose') {
+            $latest->{state}='superseded' if $latest && $latest->{state} eq 'outcome_unknown';
+            my $key=node("draft:$seq:$id",'draft',substr($event->{refs}{draft}//'Proposal',0,100),
+                'outcome_unknown',id=>$id,sequence=>$seq,historical=>JSON::PP::true);
+            $latest=$nodes{$key};
+            push @{$proposal_nodes{$id}},$latest;
+            edge($change->{key},$key,'proposed');
+        } elsif ($name eq 'request-changes') {
+            $latest->{state}='changes_requested' if $latest && $latest->{sequence} == $event->{expected};
+        } elsif ($name eq 'approve') {
+            $approved=undef;
+            if ($latest && $latest->{sequence} == $event->{expected}
+                && eval { TelosInterview::approved($interviews{$id},$history,$event->{operation_id}); 1 }) {
+                $latest->{state}='approved';
+                $approved=$latest;
+                $approval_sequence=$seq;
+            }
+        } else {
+            my $release=$event->{refs}{release};
+            next unless defined $release && $nodes{$release} && $nodes{$release}{kind} eq 'spec';
+            edge($change->{key},$release,'published');
+            if ($approved && $approval_sequence == $event->{expected}) {
+                $approved->{state}='published';
+                $approved->{spec_ref}=$release;
+                edge($approved->{key},$release,'approved as');
+            }
+        }
+    }
+    if ($latest && $change->{state} eq 'awaiting_review' && $latest->{sequence} == $change->{sequence}) {
+        $latest->{state}='awaiting_review';
+    }
+    for my $proposal (@{$proposal_nodes{$id} // []}) {
+        $proposal->{terminal}=JSON::PP::true if $proposal->{state} =~ /\A(?:changes_requested|superseded|published)\z/;
     }
 }
 for my $r (rows('workflow',"SELECT a.instance,a.ref id,b.ref rev FROM instance_refs a JOIN instance_refs b USING(project,instance) WHERE a.project=$project AND a.name='spec_id' AND b.name='base_revision'")) {
-    edge("telos:spec:$r->{id}:$r->{rev}",$instances{$r->{instance}},'revises');
+    my $base="telos:spec:$r->{id}:$r->{rev}";
+    my $key=$instances{$r->{instance}};
+    $nodes{$key}{base_ref}=$base if defined $key && $nodes{$key}{change};
+    edge($base,$key,'revises');
 }
 for my $r (rows('workflow',"SELECT parent,child FROM child_requests WHERE project=$project")) {
     edge($instances{$r->{parent}},$instances{$r->{child}},'started');
@@ -158,7 +216,8 @@ my %archived = map { $_->{instance} => 1 } grep {
 for my $n (values %nodes) {
     if ($n->{kind} =~ /\A(?:interview|brief|draft)\z/ && $archived{$n->{id}}) {
         $n->{archived} = JSON::PP::true;
-        $n->{state} = 'archived' if $n->{kind} eq 'interview';
+        $n->{state} = 'archived' if $n->{kind} eq 'interview' || $n->{kind} eq 'brief';
+        $n->{historical} = JSON::PP::true;
     }
 }
 for my $r (@actions) {

@@ -85,6 +85,19 @@ is(call(qw(telos spec show --id),$spec->{id})->{body},$next->{draft},'exact appr
 is_deeply(interview(@approve),$approval,'approval replays after publication');
 my $full=interview(qw(show --id demo --history));
 is(scalar @{$full->{history}},7,'each round and publication retained');
+my $projection=call(qw(telos graph));
+my %nodes=map { $_->{key}=>$_ } @{$projection->{nodes}};
+is($nodes{'brief:demo'}{state},'completed','publication completes the originating brief');
+ok($nodes{'interview:demo'}{historical},'published change folds into history');
+is($nodes{"draft:$draft->{sequence}:demo"}{state},'changes_requested','feedback remains attached to its proposal');
+my $accepted_key="draft:$next->{sequence}:demo";
+is($nodes{$accepted_key}{state},'published','the accepted proposal records publication');
+is($nodes{$accepted_key}{spec_ref},$published->{spec_ref},'approved proposal retains the exact published revision');
+ok(grep({ $_->{from} eq $accepted_key && $_->{to} eq $published->{spec_ref}
+    && $_->{relation} eq 'approved as' } @{$projection->{edges}}),'the graph links the exact approved proposal');
+my $prior_draft=call(qw(telos graph --node),"draft:$draft->{sequence}:demo");
+is((grep { $_->{sequence} == $draft->{sequence} } @{$prior_draft->{history}})[0]{refs}{draft},
+    $draft->{draft},'the existing historical draft key resolves to the original document');
 sub manual_draft {
     my ($id,$body,$extra) = @_;
     interview('start','--id',$id,'--brief-file','brief',@$extra);
@@ -113,5 +126,17 @@ for (1..20) {
 }
 like($stale->{blocker},qr/Spec advanced from revision 1 to 2/,'competing spec change reported to interface');
 is(call(qw(telos spec show --id),$spec->{id})->{revision},2,'conflicting approval preserves newer spec');
+manual_draft('third','Third approved revision',['--spec-id',$spec->{id},'--expected',2]);
+my $third;
+for (1..30) {
+    call(qw(step));
+    $third=interview(qw(show --id third));
+    last if $third->{state} eq 'published';
+}
+is($third->{spec_ref},"telos:spec:$spec->{id}:3",'a third change publishes independently');
+my %final=map { $_->{key}=>$_ } @{call(qw(telos graph))->{nodes}};
+ok($final{$published->{spec_ref}}{historical},'an older revision folds into history');
+is($final{$accepted_key}{spec_ref},$published->{spec_ref},'a later head does not rebind historical approval');
+is($final{$third->{spec_ref}}{state},'published','the new head remains current');
 chdir '/' or die;
 done_testing();
