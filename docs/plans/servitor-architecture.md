@@ -60,3 +60,5 @@ Then run a fresh project from a product brief that leaves decomposition to its p
 ## Sequence
 
 Start with the Tidepost and Night Relay ownership walkthroughs. Use their differences to settle the terms in milestone 1. Evidence binding comes next because effect recovery and child completion both need an unambiguous subject. Once that contract is settled, effect recovery and child composition can be developed independently. Bring them together in milestone 5. Record a design decision when an acceptance case exposes a real choice, with the alternatives and the example that distinguished them.
+
+See the [agent ergonomics plan](agent-ergonomics.md) for dispatch receipts, command outcomes, and recovery from an agent’s perspective.
