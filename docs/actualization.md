@@ -1,4 +1,4 @@
-# Unix actualization
+# Actualization
 
 Configure a Git project to turn admitted Telos obligations into a plan, Work items, and a verified delivery to a local branch. The controller reads the latest published revision of one configured spec. Each revision needs its own obligation definitions.
 

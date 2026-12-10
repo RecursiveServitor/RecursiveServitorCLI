@@ -19,7 +19,7 @@ For a runnable multi-role workflow with semantic provider aliases, see the [exam
 
 Run `servitor web` from your project directory and open the printed loopback URL. A plain directory works for the canvas and Telos interviews. If the directory belongs to a Git checkout, Servitor uses that checkout to identify the project. The canvas starts with a brief and grows as interviews, spec revisions, work and evidence are recorded. Run `servitor run` separately to process automatic workflow stages. The web command uses Node.js 22+ and checked-in browser assets. There is no package installation or build step. [Canvas guide](docs/telos-interview-web.md)
 
-For a Git project, follow the [actualization walkthrough](docs/unix-actualization.md) to plan from Telos obligations and deliver verified changes to a local branch. Without actualization configured for the spec, the canvas offers **Implement this revision** for a single-Work delivery.
+For a Git project, follow the [actualization walkthrough](docs/actualization.md) to plan from Telos obligations and deliver verified changes to a local branch. Without actualization configured for the spec, the canvas offers **Implement this revision** for a single-Work delivery.
 
 ## Providers
 
@@ -145,7 +145,7 @@ servitor job --resource build-test --command make --arg test |
   servitor schedule --provider codex-sol-medium --continue
 ```
 
-`build-test` is a single shared slot for the current Unix account. It is coordinated by an OS file lock under `${XDG_STATE_HOME:-$HOME/.local/state}/servitor/resources/`, outside the repository, so every project and Git worktree on the host shares the same queue. A job waits for the slot, runs while holding it, then releases it before its continuation provider starts. Queue wait and command execution time are reported separately in the job result. Process exit or termination releases the lock automatically.
+`build-test` is a single shared slot per operating system user. It is coordinated by an OS file lock under `${XDG_STATE_HOME:-$HOME/.local/state}/servitor/resources/`, outside the repository, so all projects and Git worktrees run by that user share the same slot. A job waits for the slot, runs while holding it, then releases it before its continuation provider starts. Queue wait and command execution time are reported separately in the job result. Process exit or termination releases the lock automatically.
 
 Use this class for builds and test suites that should run one at a time. Ordinary jobs without a resource class remain parallel. The current lock serializes access without guaranteeing strict FIFO ordering.
 
@@ -271,7 +271,7 @@ progress. See `servitor workflow --help` for the full interface.
 foreground. The controller composes Workflow, the queue, Telos, and execution through
 scheduled providers or local executables. See the [Servitor guide](docs/servitor.md) for the policy,
 executor protocol, inspection commands, and recovery behavior.
-See the [Telos interview CLI](docs/telos-interview.md) for non-interactive specification interviews and the [actualization walkthrough](docs/unix-actualization.md) for obligation-driven delivery.
+See the [Telos interview CLI](docs/telos-interview.md) for non-interactive specification interviews and the [actualization walkthrough](docs/actualization.md) for obligation-driven delivery.
 
 ### Scheduled dispatch receipts
 

@@ -24,7 +24,7 @@ The project controller runs independently with `servitor run`. The web server ca
 
 ## Implement a published spec
 
-[Configure Unix actualization](unix-actualization.md) to plan automatically from the latest published revision of one spec. Define the applicable obligations after each publication. The canvas shows planned Work and prerequisites, and the delivery workflow records the verified commit. Obligation satisfaction and Work acceptance have their own records.
+[Configure actualization](actualization.md) to plan automatically from the latest published revision of one spec. Define the applicable obligations after each publication. The canvas shows planned Work and prerequisites, and the delivery workflow records the verified commit. Obligation satisfaction and Work acceptance have their own records.
 
 For other specs, use **Implement this revision** in the details panel to queue a delivery from that exact revision. The checkout needs an existing Git commit. The controller creates one Work item, then dispatches implementation, testing, and review through Codex. The resulting candidate is integrated into the local delivery branch shown on the request. Work acceptance remains a separate decision.
 

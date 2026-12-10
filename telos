@@ -35,7 +35,7 @@ Usage: servitor telos COMMAND [options]
   evidence add [--id ID] --execution-id EXECUTION --kind KIND --ref REF [--note-file PATH]
   evidence list --work-id WORK
 
-Markdown paths accept - for stdin (once per command). Times are Unix seconds.
+Markdown paths accept - for stdin (once per command). Timestamps count seconds since 1970-01-01 UTC.
 Output is one JSON object per line. A busy database exits with status 75.
 HELP
 

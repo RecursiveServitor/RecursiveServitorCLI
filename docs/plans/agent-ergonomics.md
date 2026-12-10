@@ -1,6 +1,6 @@
 # Agent ergonomics
 
-ServitorCLI should let an agent dispatch work, lose its local context, and recover the same job, outcome, and reason for waiting from durable records. Keep the existing Unix commands and the distinctions between Work, workflow visits, queue claims, jobs, runs, and provider attempts. Compose their records for inspection where an agent currently has to join them by hand. [Ownership contract](../ownership.md)
+ServitorCLI should let an agent dispatch work, lose its local context, and recover the same job, outcome, and reason for waiting from durable records. Keep the existing commands and the distinctions between Work, workflow visits, queue claims, jobs, runs, and provider attempts. Compose their records for inspection where an agent currently has to join them by hand. [Ownership contract](../ownership.md)
 
 The observations below were checked against `c5558ee`. The three P1 findings were reproduced with disposable state, a mock scheduler, and a mock provider where needed. The proposed commands and behavior describe future work.
 

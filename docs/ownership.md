@@ -18,4 +18,4 @@ A session can resume an attempt's context. A workspace belongs to the task. Its 
 
 Tidepost reached its terminal visit when the local delivery branch contained the approved revision. Work was still open and the project had no publication receipt. Night Relay added a publication visit and its project controller explicitly accepted Work with the test, review and release evidence. Each fact can therefore be reconstructed independently. These histories predate controller decision bindings and retain their original provenance.
 
-See the [runtime contracts](servitor.md), [Unix actualization walkthrough](unix-actualization.md), and [architecture plan](plans/servitor-architecture.md).
+See the [runtime contracts](servitor.md), [actualization walkthrough](actualization.md), and [architecture plan](plans/servitor-architecture.md).
