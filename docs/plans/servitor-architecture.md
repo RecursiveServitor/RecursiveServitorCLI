@@ -64,3 +64,5 @@ Start with the Tidepost and Night Relay ownership walkthroughs. Use their differ
 See the [agent ergonomics plan](agent-ergonomics.md) for dispatch receipts, command outcomes, and recovery from an agent’s perspective.
 
 See the [tag-based role binding spec](roles-from-tags.md) for role selection, instruction pinning, and reassignment.
+
+See the [intent-to-delivery spec](intent-to-delivery.md) for automatic planning after proposal approval.
