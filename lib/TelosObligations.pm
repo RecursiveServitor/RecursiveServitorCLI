@@ -29,7 +29,7 @@ sub git_commit {
     return head($ref) // die "Cannot resolve source $ref\n";
 }
 sub initialize {
-    StateDB::init($db,dirname(__FILE__) . '/telos.sql',5);
+    StateDB::init($db,dirname(__FILE__) . '/telos.sql',6);
     my $legacy = "$Runs::dir/telos-obligations.sqlite3";
     return unless -s $legacy;
     my $marker = "name='legacy-obligations'";
@@ -56,6 +56,23 @@ sub admissions {
     $where .= ' AND a.state IN (' . join(',',map { quote($_) } @_) . ')' if @_;
     return @{read_rows("SELECT a.*,s.current_revision,s.title FROM delivery_admissions a
         JOIN specs s ON s.id=a.spec_id WHERE $where ORDER BY a.seq;")};
+}
+sub publication_events {
+    my ($after,$through,$limit) = @_;
+    $through //= 9223372036854775807;
+    $limit //= 100;
+    return @{read_rows("SELECT sequence, 'telos.spec.published' AS type, 1 AS version,
+        'publication:' || sequence AS id, 'telos:spec:' || spec_id || ':' || revision AS subject,
+        coalesce(operation_id,'publication:' || sequence) AS publication,
+        instance,visit,approval,CASE WHEN admission IS NOT NULL THEN
+            'telos:spec:' || spec_id || ':' || revision END AS criteria,admission
+        FROM publications WHERE project=" . project() .
+        " AND sequence > $after AND sequence <= $through ORDER BY sequence LIMIT $limit;")};
+}
+
+sub publication_frontier {
+    return read_rows('SELECT coalesce(max(sequence),0) AS sequence FROM publications WHERE project=' . project() . ';')
+        ->[0]{sequence} // 0;
 }
 sub reopen_admission {
     my ($id) = @_;

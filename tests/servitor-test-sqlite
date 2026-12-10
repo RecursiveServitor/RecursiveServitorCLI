@@ -9,7 +9,8 @@ my $event = $ENV{SERVITOR_TEST_CUT};
 if ($event && @ARGV && $ARGV[-1] =~ m{/servitor\.sqlite3\z}) {
     local $/;
     my $sql = <STDIN> // '';
-    if ($sql =~ /,'\Q$event\E',(?:NULL|'[^'\n]*'),unixepoch\(\)\);/) {
+    if ($sql =~ /,'\Q$event\E',(?:NULL|'[^'\n]*'),unixepoch\(\)\);/
+        || ($event eq 'subscription_started' && $sql =~ /UPDATE workflow_subscription_receipts\s+SET state='started'/)) {
         if (my $ready = $ENV{SERVITOR_TEST_CUT_READY}) {
             my $deadline = time + 10;
             sleep .02 while !-e $ready && time < $deadline;

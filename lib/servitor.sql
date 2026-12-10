@@ -33,4 +33,34 @@ CREATE TABLE IF NOT EXISTS decision_basis (
     action TEXT NOT NULL REFERENCES decisions(action), operation TEXT NOT NULL,
     PRIMARY KEY(action,operation)
 );
-PRAGMA user_version=3;
+CREATE TABLE IF NOT EXISTS workflow_subscriptions (
+    id INTEGER PRIMARY KEY,
+    project TEXT NOT NULL,
+    selection TEXT NOT NULL,
+    subscription TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    body TEXT NOT NULL,
+    cursor INTEGER NOT NULL,
+    through_sequence INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS workflow_subscription_live
+    ON workflow_subscriptions(project,selection,subscription) WHERE through_sequence IS NULL;
+CREATE TABLE IF NOT EXISTS workflow_subscription_receipts (
+    subscription INTEGER NOT NULL REFERENCES workflow_subscriptions(id),
+    sequence INTEGER NOT NULL,
+    instance TEXT,
+    state TEXT NOT NULL CHECK(state IN ('ignored','pending','started','blocked')),
+    detail TEXT,
+    error TEXT,
+    retry_at INTEGER,
+    PRIMARY KEY(subscription,sequence)
+);
+CREATE TABLE IF NOT EXISTS workflow_brief_starts (
+    project TEXT NOT NULL,
+    instance TEXT NOT NULL,
+    selection TEXT NOT NULL,
+    definition TEXT NOT NULL,
+    inputs TEXT NOT NULL,
+    PRIMARY KEY(project,instance)
+);
+PRAGMA user_version=4;

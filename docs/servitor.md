@@ -297,3 +297,55 @@ List every registered child in the join (repeat `--child`). The caller decides w
 Leave waiting visits unbound in the controller policy. No executor is allocated to wait for a child or an operator. An external operator response uses `workflow transition apply` with the original instance, expected sequence, stable operation ID and answer reference. A late answer cannot advance a newer round.
 
 See the [ownership contract](ownership.md) for the distinction between workflow completion, Work acceptance and release publication.
+
+## Project workflow entry points and publication subscriptions
+
+Select project workflows in `.servitor/workflows.json`. Set `entry_points.brief` to a selection ID to use that workflow for new canvas briefs.
+
+```json
+{
+  "version": 1,
+  "entry_points": {"brief": "intake"},
+  "workflows": {"intake": ".servitor/workflows/intake.json"}
+}
+```
+
+An artifact declares `version` 1, an `id`, a Workflow `definition` object, and the controller `policy` with its stage settings. A brief instance receives `brief` and `title`. Revision briefs also carry `spec_id`, `base_revision`, and the previous body when present. Optional `subscriptions` start instances from durable events. Run a controller step after selecting a workflow to activate its subscriptions for future events.
+
+Select `builtin:telos-interview` to use the [bundled interview artifact](../workflows/telos-interview.json) with generic decisions. Copy the file to change its stages or provider. Projects without an entry-point selection use their existing Telos interview path.
+
+```json
+{
+  "subscriptions": [{
+  "id": "published",
+  "event": "telos.spec.published",
+  "version": 1,
+  "require": ["subject"],
+  "inputs": {"spec": "subject"}
+  }]
+}
+```
+
+Inspect publications with `servitor telos event list` and subscription outcomes with `servitor project subscriptions`. A project workflow can publish a spec through the `builtin:telos-publish-spec` effect. Bind the effect's `inputs.body` and `inputs.title` to workflow refs for a new spec. For a revision, bind `inputs.body`, `inputs.spec_id`, and `inputs.base_revision`. The stage's incoming transition carries the pinned `candidate` and its `published` outcome receives the exact spec ref as `release`.
+
+## Workflow decisions
+
+Set `decision` on a stage to request operator input. The stage waits without allocating an executor. The request can carry a `subject_ref`, `prompt_ref`, and `preview_ref` that resolve from the workflow's pinned refs.
+
+```json
+{
+  "review": {
+    "decision": {
+      "prompt": "Approve the candidate or describe what should change.",
+      "subject_ref": "candidate",
+      "choices": [
+        {"id": "approve", "label": "Approve", "edge": "accepted"},
+        {"id": "change", "label": "Request changes", "edge": "revise",
+         "text": "required", "text_ref": "feedback"}
+      ]
+    }
+  }
+}
+```
+
+When a transition expects the decision's subject as an output ref, set `bind_subject` on the choice to that ref name. The controller copies the pinned subject into the transition. Inspect the request ID, visit, and subject with `servitor workflow decision list --open`. Use `servitor workflow decision respond --id REQUEST --file PATH` with a JSON object containing `expected`, `choice`, and `operation_id`, plus `subject` and `text` where applicable. The canvas uses the same decision receipt.

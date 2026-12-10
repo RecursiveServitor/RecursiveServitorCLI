@@ -1,0 +1,65 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../lib";
+use Encode qw(encode_utf8);
+use Digest::SHA qw(sha256_hex);
+use File::Temp;
+use JSON::PP;
+use TelosInterview ();
+
+my $command = shift // '';
+die "Expected observe or apply\n" unless $command eq 'observe' || $command eq 'apply';
+my $intent = decode_json(do { local $/; <STDIN> });
+my $inputs = $intent->{inputs};
+die "Spec publication requires body, plus title or an exact base revision\n"
+    unless ref($inputs) eq 'HASH' && defined $inputs->{body}
+    && (defined($inputs->{title}) || defined($inputs->{spec_id}))
+    && (defined($inputs->{spec_id}) == defined($inputs->{base_revision}));
+my @scope = ('--operation-id',$intent->{operation_id});
+my @base = defined($inputs->{spec_id})
+    ? ('--id',$inputs->{spec_id},'--expected',$inputs->{base_revision}) : ('--title',$inputs->{title});
+
+sub observe {
+    my ($receipt) = TelosInterview::rows('telos','spec','receipt',@scope);
+    if ($receipt) {
+        my ($spec) = TelosInterview::rows('telos','spec','show','--id',$receipt->{spec_id},'--revision',$receipt->{revision});
+        return {state=>'conflict',detail=>'Published spec differs from pinned inputs'}
+            unless $spec->{body} eq $inputs->{body}
+                && (defined($inputs->{spec_id})
+                    ? $spec->{id} eq $inputs->{spec_id} && $spec->{revision} == $inputs->{base_revision}+1
+                    : $spec->{title} eq $inputs->{title} && $spec->{revision} == 1);
+        return {state=>'present',target=>$intent->{target},candidate=>$intent->{candidate},
+            release=>"telos:spec:$spec->{id}:$spec->{revision}"};
+    }
+    if (defined $inputs->{spec_id}) {
+        my ($head) = TelosInterview::rows('telos','spec','show','--id',$inputs->{spec_id});
+        return {state=>'conflict',detail=>'Spec advanced since this visit pinned its revision'}
+            unless $head->{current_revision} == $inputs->{base_revision};
+    }
+    return {state=>'absent'};
+}
+
+my $result = observe();
+if ($command eq 'apply' && $result->{state} eq 'absent') {
+    my $body = File::Temp->new;
+    binmode $body, ':raw';
+    print {$body} encode_utf8($inputs->{body}) or die $!;
+    $body->flush or die $!;
+    my $approval;
+    my $digest = 'sha256:' . sha256_hex(encode_utf8($inputs->{body}));
+    for my $decision (TelosInterview::rows('workflow','decision','list','--id',$intent->{instance})) {
+        next unless $decision->{visit}+1 == $intent->{visit} && $decision->{status} eq 'resolved'
+            && $decision->{operation_id} eq ($intent->{basis}[0] // '')
+            && ($decision->{response}{subject} // '') eq $intent->{candidate}
+            && ($intent->{candidate} eq $digest || $intent->{candidate} eq $inputs->{body});
+        ($approval) = map { $decision->{id} } grep { $_->{id} eq $decision->{response}{choice}
+            && ($_->{bind_subject} // '') eq 'candidate' } @{$decision->{request}{choices}};
+    }
+    TelosInterview::rows('telos','spec','publish',@base,@scope,'--body-file',$body->filename,
+        '--source-instance',$intent->{instance},'--source-visit',$intent->{visit},
+        (defined($approval) ? ('--source-approval',$approval) : ()));
+    $result = observe();
+}
+print encode_json($result),"\n";

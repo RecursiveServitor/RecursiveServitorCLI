@@ -1,6 +1,6 @@
 # Project workflows, subscriptions, and operator decisions
 
-**Status** · Proposed.
+**Status** · Project workflow selection for new briefs, publication subscriptions, and general-purpose operator decisions are implemented. Projects can select or copy the bundled interview artifact. Existing interview and delivery configurations keep their compatibility paths. The final acceptance case requires migrating the delivery coordinator to reusable workflow operations.
 
 A project selects workflows. Servitor ships defaults for starting from a brief and delivering an approved spec. A project can copy those defaults, change their policy, and select the copies. The controller and canvas use the same definitions, operations, events, and decision requests for bundled and project workflows.
 

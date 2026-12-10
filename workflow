@@ -6,7 +6,7 @@ use lib "$FindBin::Bin/lib";
 use Runs;
 use ProjectScope;
 use StateDB;
-use Encode qw(decode encode FB_CROAK LEAVE_SRC);
+use Encode qw(decode encode encode_utf8 FB_CROAK LEAVE_SRC);
 use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
 use JSON::PP;
 
@@ -24,6 +24,10 @@ Usage: servitor workflow COMMAND [options]
   transition release --id INSTANCE --expected SEQ --operation-id ID
   transition history --id INSTANCE
   transition apply --id INSTANCE --expected SEQ --operation-id ID --name NAME [--ref NAME=VALUE ...]
+  decision request --id INSTANCE --expected SEQ --file PATH
+  decision list [--id INSTANCE] [--open]
+  decision show --id REQUEST
+  decision respond --id REQUEST --file PATH
   child start --id PARENT --expected SEQ --child CHILD --definition DEF --revision REV --until STATE [--require NAME=VALUE ...] [--ref NAME=VALUE ...]
   child list --id PARENT [--expected SEQ]
   child join --id PARENT --expected SEQ --child CHILD [--child CHILD ...] --operation-id OP --name EDGE [--ref NAME=VALUE ...]
@@ -51,6 +55,10 @@ my %options = (
     'transition reservation' => [qw(id=s expected=s)],
     'transition release' => [qw(id=s expected=s operation-id=s)],
     'transition apply' => [qw(id=s expected=s operation-id=s name=s ref=s@ refs-file=s)],
+    'decision request' => [qw(id=s expected=s file=s)],
+    'decision list' => [qw(id=s open)],
+    'decision show' => [qw(id=s)],
+    'decision respond' => [qw(id=s file=s)],
     'child start' => [qw(id=s expected=s child=s definition=s revision=s until=s require=s@ ref=s@)],
     'child join' => [qw(id=s expected=s child=s@ operation-id=s name=s ref=s@)],
     'child list' => [qw(id=s expected=s)],
@@ -273,11 +281,12 @@ sub visit_reservation {
 }
 
 sub apply_transition {
-    my ($join_inputs) = @_;
+    my ($join_inputs,$decision) = @_;
     my ($id, $op, $edge, $expected) = (value('id'), value('operation-id'), value('name'), number('expected', 0));
     my $instance = "project=$project AND id=$id";
     my $lookup = "SELECT sequence FROM transitions WHERE project=$project AND instance=$id AND operation_id=$op";
     my $stored = "SELECT name,ref FROM transition_refs WHERE project=$project AND instance=$id AND sequence=($lookup)";
+    my $decided = defined($decision) ? " AND d.id!=$decision" : '';
     return request_refs() . ($join_inputs // '')
         . StateDB::guard('transition_replay_conflict', "NOT EXISTS ($lookup) OR
             (EXISTS (SELECT 1 FROM transitions WHERE project=$project AND instance=$id AND operation_id=$op
@@ -287,6 +296,9 @@ sub apply_transition {
            FROM instances i JOIN edges e ON e.project=i.project AND e.definition=i.definition
                AND e.revision=i.revision AND e.source=i.state AND e.name=$edge
            WHERE i.project=$project AND i.id=$id AND i.sequence=$expected AND NOT EXISTS ($lookup)
+             AND NOT EXISTS (SELECT 1 FROM operator_decisions d, json_each(d.request,'\$.choices') c
+               WHERE d.project=i.project AND d.instance=i.id AND d.visit=$expected
+               AND json_extract(c.value,'\$.edge')=$edge $decided)
              AND NOT EXISTS (SELECT 1 FROM visit_reservations WHERE project=$project AND instance=$id AND sequence=$expected AND (operation_id!=$op OR name IS NOT $edge))
              AND NOT EXISTS (
                  SELECT 1 FROM required_refs r WHERE r.project=e.project AND r.definition=e.definition
@@ -299,7 +311,119 @@ sub apply_transition {
                FROM new_transition n CROSS JOIN request_refs r;
            UPDATE instances SET state=(SELECT destination FROM new_transition),sequence=sequence+1
                WHERE $instance AND EXISTS (SELECT 1 FROM new_transition);"
-        . transition_rows("t.instance=$id AND t.operation_id=$op");
+        . (defined $decision ? '' : transition_rows("t.instance=$id AND t.operation_id=$op"));
+}
+
+sub decision_file {
+    my $path = required('file');
+    my $fh = \*STDIN;
+    open $fh,'<:raw',$path or die "$path: $!\n" if $path ne '-';
+    local $/;
+    return decode_json(<$fh> // '');
+}
+
+sub decision_rows {
+    my ($where) = @_;
+    return "SELECT d.id,d.instance,d.visit,d.request,d.response,d.operation_id,
+        CASE WHEN d.operation_id IS NOT NULL THEN d.visit+1 ELSE i.sequence END AS sequence,
+        CASE WHEN d.operation_id IS NOT NULL THEN 'resolved' WHEN d.visit=i.sequence THEN 'open'
+        ELSE 'closed' END AS status
+        FROM operator_decisions d JOIN instances i ON i.project=d.project AND i.id=d.instance
+        WHERE d.project=$project AND ($where) ORDER BY i.started_at,d.instance,d.visit;";
+}
+
+sub decision_text {
+    return defined($_[0]) && !ref($_[0]) && $_[0] =~ /\S/ && index($_[0],"\0")<0;
+}
+sub invalid_decision_response {
+    my ($reason) = @_;
+    if ($ENV{SERVITOR_API_ERRORS}) {
+        print STDERR "$reason\n";
+        exit 68;
+    }
+    die "$reason\n";
+}
+
+sub decision_request {
+    my $request = decision_file();
+    fields($request,qw(prompt subject preview choices text_label));
+    die "Decision requires a prompt and choices\n" unless decision_text($request->{prompt})
+        && ref($request->{choices}) eq 'ARRAY' && @{$request->{choices}};
+    for my $field (qw(subject preview text_label)) {
+        die "Invalid decision $field\n" if exists $request->{$field} && !decision_text($request->{$field});
+    }
+    my ($id,$visit) = (value('id'),number('expected',0));
+    my %choices;
+    my $sql = "CREATE TEMP TABLE decision_edges(edge TEXT NOT NULL,text_ref TEXT,subject_ref TEXT);";
+    for my $choice (@{$request->{choices}}) {
+        fields($choice,qw(id label edge text text_ref bind_subject));
+        my ($key,$edge) = map { name($_) } @$choice{qw(id edge)};
+        die "Duplicate decision choice $key\n" if $choices{$key}++;
+        die "Decision choice requires a label\n" unless decision_text($choice->{label});
+        $choice->{text} //= 'none';
+        die "Invalid decision choice text mode\n" unless $choice->{text} =~ /\A(?:none|optional|required)\z/;
+        my $text_ref = $choice->{text} eq 'none' ? undef : name($choice->{text_ref});
+        my $ref = $choice->{text} eq 'required' ? qsql($text_ref) : 'NULL';
+        my $subject_ref = 'NULL';
+        if (exists $choice->{bind_subject}) {
+            die "Decision choice cannot bind a missing subject\n" unless defined $request->{subject};
+            my $subject = name($choice->{bind_subject});
+            die "Decision subject and text need different refs\n" if defined($text_ref) && $subject eq $text_ref;
+            $subject_ref = qsql($subject);
+        }
+        $sql .= "INSERT INTO decision_edges VALUES(" . qsql($edge) . ",$ref,$subject_ref);";
+    }
+    my $body = qsql($json->encode($request));
+    my $stored = "d.instance=$id AND d.visit=$visit";
+    my $same = "EXISTS (SELECT 1 FROM operator_decisions d WHERE d.project=$project AND $stored AND d.request=$body)";
+    my $eligible = "EXISTS (SELECT 1 FROM instances i WHERE i.id=$id AND i.project=$project
+        AND i.sequence=$visit AND NOT EXISTS (SELECT 1 FROM decision_edges c WHERE NOT EXISTS (
+          SELECT 1 FROM edges e WHERE e.project=i.project AND e.definition=i.definition
+          AND e.revision=i.revision AND e.source=i.state AND e.name=c.edge AND NOT EXISTS (
+            SELECT 1 FROM required_refs r WHERE r.project=e.project AND r.definition=e.definition
+            AND r.revision=e.revision AND r.source=e.source AND r.edge=e.name
+            AND r.name IS NOT c.text_ref AND r.name IS NOT c.subject_ref))))";
+    return $sql . StateDB::guard('decision_request_conflict',
+        "$same OR ($eligible AND NOT EXISTS (SELECT 1 FROM operator_decisions d WHERE d.project=$project AND $stored))")
+        . "INSERT INTO operator_decisions(project,id,instance,visit,request)
+             SELECT $project,'decision:' || $id || ':' || $visit,$id,$visit,$body WHERE NOT ($same);"
+        . decision_rows($stored);
+}
+
+sub decision_respond {
+    my $id = value('id');
+    my ($row) = @{StateDB::query($db,decision_rows("d.id=$id"),1)};
+    unless ($row) {
+        exit 44 if $ENV{SERVITOR_API_ERRORS};
+        die "Unknown decision request\n";
+    }
+    my $input = decision_file();
+    fields($input,qw(expected subject choice text operation_id));
+    my $request = $json->decode($row->{request});
+    my ($choice) = grep { $_->{id} eq ($input->{choice}//'') } @{$request->{choices}};
+    invalid_decision_response('Invalid decision choice or operation ID') unless $choice && decision_text($input->{operation_id});
+    if (!defined($input->{expected}) || ref($input->{expected}) || $input->{expected} !~ /\A[0-9]+\z/
+        || $input->{expected} != $row->{visit} || ($input->{subject}//'') ne ($request->{subject}//'')) {
+        exit 49 if $ENV{SERVITOR_API_ERRORS};
+        die "Decision visit or subject changed\n";
+    }
+    invalid_decision_response('Invalid decision response text') if (defined($input->{text}) && !decision_text($input->{text}))
+        || ($choice->{text} eq 'none' && defined($input->{text}))
+        || ($choice->{text} eq 'required' && !defined($input->{text}));
+    my $op = qsql($input->{operation_id});
+    my $body = qsql($json->encode({%$input,actor=>'operator'}));
+    my $where = "project=$project AND id=$id";
+    my $existing = "SELECT 1 FROM operator_decisions WHERE $where AND operation_id IS NOT NULL";
+    my $same = "EXISTS (SELECT 1 FROM operator_decisions WHERE $where AND operation_id=$op AND response=$body)";
+    my %args = (id=>encode_utf8($row->{instance}),expected=>$row->{visit},
+        'operation-id'=>encode_utf8($input->{operation_id}),name=>$choice->{edge});
+    push @{$args{ref}},encode_utf8("$choice->{text_ref}=$input->{text}") if defined $input->{text};
+    push @{$args{ref}},encode_utf8("$choice->{bind_subject}=$request->{subject}") if defined $choice->{bind_subject};
+    %opt = %args;
+    return StateDB::guard('decision_response_conflict', "NOT EXISTS ($existing) OR $same")
+        . apply_transition(undef,$id)
+        . "UPDATE operator_decisions SET operation_id=$op,response=$body WHERE $where AND operation_id IS NULL;"
+        . decision_rows("d.id=$id");
 }
 
 sub children_query {
@@ -449,10 +573,18 @@ my %writes = (
     'child start' => \&start_child, 'child join' => \&join_children,
     'transition reserve' => \&visit_reservation, 'transition release' => \&visit_reservation,
     'transition apply' => \&apply_transition,
+    'decision request' => \&decision_request, 'decision respond' => \&decision_respond,
     'handoff register' => \&register_handoff,
     'handoff attach' => \&attach_handoff,
 );
 my %reads = (
+    'decision list' => sub {
+        my @filters = ('1');
+        push @filters, 'd.instance=' . value('id') if defined $opt{id};
+        push @filters, 'd.operation_id IS NULL AND d.visit=i.sequence' if $opt{open};
+        return decision_rows(join ' AND ',@filters);
+    },
+    'decision show' => sub { decision_rows('d.id=' . value('id')) },
     'transition reservation' => sub {
         return "SELECT operation_id,name FROM visit_reservations WHERE project=$project AND instance="
             . value('id') . ' AND sequence=' . number('expected',0) . ';';
@@ -473,13 +605,17 @@ my %reads = (
     'handoff list' => \&list_handoffs,
     'handoff show' => sub { handoff_rows('h.submission_key=' . value('key')) },
 );
-StateDB::init($db, "$FindBin::Bin/lib/workflow.sql",5);
+StateDB::init($db, "$FindBin::Bin/lib/workflow.sql",6);
 my $write = $writes{$command};
 my $sql = ($write // $reads{$command})->();
 my $rows = $write ? StateDB::transaction($db, $sql) : StateDB::query($db, $sql, 1);
 exit 44 if $ENV{SERVITOR_API_ERRORS} && !@$rows && $command =~ / show\z/;
 die "No matching Workflow record\n" if !@$rows && $command =~ / show\z/;
 for my $row (@$rows) {
+    if ($command =~ /\Adecision /) {
+        $row->{request} = $json->decode($row->{request});
+        $row->{response} = $json->decode($row->{response}) if defined $row->{response};
+    }
     for my $field (qw(states terminal transitions refs requires tags prerequisites conditions)) {
         next unless exists $row->{$field};
         next if $field eq 'terminal' && $command !~ /\Adefinition /;

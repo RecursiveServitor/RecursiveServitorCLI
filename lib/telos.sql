@@ -141,4 +141,18 @@ CREATE TABLE IF NOT EXISTS delivery_admissions (
     FOREIGN KEY(spec_id,revision) REFERENCES spec_revisions(spec_id,revision)
 );
 CREATE INDEX IF NOT EXISTS delivery_admissions_project ON delivery_admissions(project,state,seq);
-PRAGMA user_version=5;
+CREATE TABLE IF NOT EXISTS publications (
+    sequence INTEGER PRIMARY KEY,
+    project TEXT NOT NULL,
+    spec_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    operation_id TEXT,
+    instance TEXT,
+    visit INTEGER,
+    approval TEXT,
+    admission TEXT,
+    UNIQUE(project,spec_id,revision),
+    FOREIGN KEY(spec_id,revision) REFERENCES spec_revisions(spec_id,revision)
+);
+CREATE INDEX IF NOT EXISTS publications_by_project ON publications(project,sequence);
+PRAGMA user_version=6;

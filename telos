@@ -9,7 +9,8 @@ use StateDB;
 use TelosObligations ();
 use TelosInterview ();
 use Actualization ();
-use Encode qw(decode FB_CROAK LEAVE_SRC);
+use Digest::SHA qw(sha256_hex);
+use Encode qw(decode encode_utf8 FB_CROAK LEAVE_SRC);
 use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
 use JSON::PP;
 
@@ -22,6 +23,7 @@ Usage: servitor telos COMMAND [options]
   spec receipt --operation-id ID
   spec publish [--title TITLE | --id SPEC --expected REV] --body-file PATH [--operation-id ID]
   spec list
+  event list [--after SEQUENCE]
   spec show --id SPEC [--revision REV]
   delivery list [--spec-id SPEC]
   work create --spec-id SPEC --spec-revision REV --instructions-file PATH --criteria-file PATH [--id WORK] [--tag TAG ...]
@@ -44,7 +46,8 @@ Output is one JSON object per line. A busy database exits with status 75.
 HELP
 
 my %options = (
-    'spec publish' => [qw(title=s id=s expected=s body-file=s operation-id=s)],
+    'spec publish' => [qw(title=s id=s expected=s body-file=s operation-id=s source-instance=s source-visit=s source-approval=s)],
+    'event list' => [qw(after=s)],
     'spec admit' => [qw(interview=s approval=s operation-id=s)],
     'spec receipt' => [qw(operation-id=s)],
     'spec list' => [],
@@ -85,7 +88,7 @@ if (@ARGV && ($ARGV[0] eq '-h' || $ARGV[0] eq '--help' || $ARGV[-1] eq '--help')
     exit;
 }
 my $command = shift(@ARGV) // '';
-$command .= ' ' . (shift(@ARGV) // '') if $command =~ /\A(?:spec|work|execution|evidence|delivery)\z/;
+$command .= ' ' . (shift(@ARGV) // '') if $command =~ /\A(?:spec|work|execution|evidence|delivery|event)\z/;
 die $help unless exists $options{$command};
 my %opt;
 GetOptionsFromArray(\@ARGV, \%opt, @{$options{$command}}) && !@ARGV or die $help;
@@ -107,7 +110,7 @@ sub number {
 
 my $used_stdin = 0;
 sub markdown {
-    my ($key) = @_;
+    my ($key,$raw) = @_;
     my $path = required($key);
     my $fh;
     if ($path eq '-') {
@@ -121,7 +124,7 @@ sub markdown {
     die "$path contains a NUL byte\n" if index($body, "\0") >= 0;
     eval { decode('UTF-8', $body, FB_CROAK | LEAVE_SRC); 1 }
         or die "$path is not valid UTF-8\n";
-    return qsql($body);
+    return $raw ? $body : qsql($body);
 }
 
 sub uuid {
@@ -185,25 +188,62 @@ sub evidence_rows {
 }
 
 sub publish_spec {
-    my $body = markdown('body-file');
+    my $document = markdown('body-file',1);
+    my $body = qsql($document);
+    my $op = defined($opt{'operation-id'}) ? qsql(required('operation-id')) : 'NULL';
+    my $receipt = "SELECT spec_id,revision FROM spec_publications WHERE project=$project AND operation_id=$op";
+    my $new = "NOT EXISTS ($receipt)";
+    my ($source,$visit,$approval) = ('NULL','NULL','NULL');
+    if (defined $opt{'source-instance'} || defined $opt{'source-visit'} || defined $opt{'source-approval'}) {
+        my $instance = required('source-instance');
+        $visit = number('source-visit',0);
+        my $operation = required('operation-id');
+        unless (@{StateDB::query($db,"$receipt;",1)}) {
+            my ($reservation) = TelosInterview::rows('workflow','transition','reservation',
+                '--id',$instance,'--expected',$visit);
+            die "Publication requires its workflow reservation\n"
+                unless $reservation && $reservation->{operation_id} eq $operation;
+        }
+        $source = qsql($instance);
+        if (defined $opt{'source-approval'}) {
+            my ($decision) = TelosInterview::rows('workflow','decision','show','--id',required('source-approval'));
+            my ($choice) = grep { $_->{id} eq ($decision->{response}{choice}//'')
+                && ($_->{bind_subject}//'') eq 'candidate' } @{$decision->{request}{choices}};
+            my $subject = $decision->{response}{subject} // '';
+            die "Publication approval does not belong to this workflow visit\n"
+                unless $decision->{instance} eq $instance && $decision->{status} eq 'resolved'
+                    && $decision->{visit}+1 == $visit && $choice
+                    && ($subject eq 'sha256:' . sha256_hex($document) || encode_utf8($subject) eq $document);
+            $approval = qsql(required('source-approval'));
+        }
+    }
     my ($id, $sql);
     if (defined $opt{id}) {
         die "--title applies to the first publication\n" if defined $opt{title};
         $id = qsql(required('id'));
         my $expected = number('expected', 1);
-        $sql = StateDB::guard('spec_revision_conflict', "EXISTS (SELECT 1 FROM specs
+        $sql = StateDB::guard('spec_revision_conflict', "NOT ($new) OR EXISTS (SELECT 1 FROM specs
             WHERE project=$project AND id=$id AND current_revision=$expected)");
-        $sql .= "UPDATE specs SET current_revision=current_revision+1 WHERE id=$id;";
+        $sql .= StateDB::guard('publication_replay_conflict',"($new) OR EXISTS
+            (SELECT 1 FROM ($receipt) p JOIN spec_revisions r USING(spec_id,revision)
+             WHERE p.spec_id=$id AND p.revision=$expected+1 AND r.body=$body)");
+        $sql .= "UPDATE specs SET current_revision=current_revision+1 WHERE id=$id AND $new;";
     } else {
         die "--expected requires --id\n" if defined $opt{expected};
         $id = qsql(uuid());
         my $title = qsql(required('title'));
-        $sql = "INSERT INTO specs VALUES($id,$project,$title,unixepoch(),1);";
+        $sql = StateDB::guard('publication_replay_conflict',"($new) OR EXISTS
+            (SELECT 1 FROM ($receipt) p JOIN spec_revisions r USING(spec_id,revision)
+             JOIN specs s ON s.id=p.spec_id WHERE p.revision=1 AND r.body=$body AND s.title=$title)");
+        $sql .= "INSERT INTO specs SELECT $id,$project,$title,unixepoch(),1 WHERE $new;";
     }
     return $sql . "INSERT INTO spec_revisions
-        SELECT id,current_revision,$body,unixepoch() FROM specs WHERE id=$id;"
-        . (defined $opt{'operation-id'} ? "INSERT INTO spec_publications SELECT $project," . qsql(required('operation-id')) . ",id,current_revision FROM specs WHERE id=$id;" : '')
-        . spec_row("s.id=$id AND r.revision=s.current_revision");
+        SELECT id,current_revision,$body,unixepoch() FROM specs WHERE id=$id AND $new;
+        INSERT INTO publications(project,spec_id,revision,operation_id,instance,visit,approval)
+        SELECT $project,id,current_revision,$op,$source,$visit,$approval FROM specs WHERE id=$id AND $new;"
+        . ($op ne 'NULL' ? "INSERT INTO spec_publications SELECT $project,$op,id,current_revision FROM specs WHERE id=$id AND $new;" : '')
+        . spec_row($op eq 'NULL' ? "s.id=$id AND r.revision=s.current_revision"
+            : "(s.id,r.revision) IN ($receipt)");
 }
 
 sub publication_receipt {
@@ -254,6 +294,8 @@ sub admit_spec {
         ($interview,$approval,$proposal->{draft_revision},$target);
     $sql .= "INSERT INTO delivery_admissions(project,id,interview,approval,proposal,spec_id,revision,target)
              SELECT $project,$op,$i,$a,$digest,$id,$rev,$destination WHERE $new;
+             INSERT INTO publications(project,spec_id,revision,operation_id,instance,visit,approval,admission)
+             SELECT $project,$id,$rev,$op,$i," . (0+$decision->{sequence}) . ",$a,$op WHERE $new;
              INSERT INTO spec_publications SELECT $project,$op,$id,$rev WHERE $new;";
     $sql .= StateDB::guard('delivery_admission_conflict',"EXISTS (
         SELECT 1 FROM delivery_admissions WHERE project=$project AND id=$op AND interview=$i AND approval=$a
@@ -441,6 +483,11 @@ my %reads = (
 );
 my $write = $writes{$command};
 TelosObligations::initialize();
+if ($command eq 'event list') {
+    my $after = defined($opt{after}) ? number('after',0) : 0;
+    print encode_json($_), "\n" for TelosObligations::publication_events($after);
+    exit;
+}
 my $sql = ($write // $reads{$command})->();
 my $rows = $write ? StateDB::transaction($db, $sql) : StateDB::query($db, $sql, 1);
 exit 44 if $ENV{SERVITOR_API_ERRORS} && !@$rows && $command =~ /(?:show|resolve|acceptance)\z/;

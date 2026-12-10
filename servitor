@@ -13,6 +13,7 @@ use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
 use JSON::PP;
 use POSIX qw(WNOHANG);
 use ProjectScope;
+use ProjectWorkflows ();
 use Runs;
 use ServitorRunner;
 use StateDB;
@@ -31,6 +32,8 @@ Usage: servitor COMMAND [options]
   run {show|sessions} RUN_ID
   pause | resume
   status
+  project brief --file PATH
+  project subscriptions
   workspace list
   decision list [--subject REV] [--work REF]
   effect abandon --id ACTION --target TARGET --candidate REV --authority REF --reason TEXT
@@ -49,7 +52,7 @@ if ($command =~ /\A(?:-h|--help)\z/ || (@ARGV && $ARGV[0] eq '--help')) {
     print $help;
     exit;
 }
-$command .= ' ' . (shift(@ARGV) // '') if $command =~ /\A(?:action|event|workspace|effect|decision|actualization)\z/;
+$command .= ' ' . (shift(@ARGV) // '') if $command =~ /\A(?:action|event|workspace|effect|decision|actualization|project)\z/;
 my %options = (
     'decision list' => [qw(subject=s work=s json)],
     'effect abandon' => [qw(id=s target=s candidate=s authority=s reason=s)],
@@ -58,6 +61,8 @@ my %options = (
     status => [qw(json)], 'workspace list' => [qw(json)], 'action list' => [qw(instance=s state=s json)],
     'action archive' => [qw(instance=s expected=s)],
     'actualization retry' => [qw(instance=s)],
+    'project brief' => [qw(file=s)],
+    'project subscriptions' => [],
     'action reassign' => [qw(expected-launch=s provider=s executor=s)],
     'action show' => [qw(json)], 'action history' => [qw(json)], 'event list' => [qw(after=s json)],
 );
@@ -161,11 +166,11 @@ sub record {
 }
 
 sub policy {
-    my ($instance) = @_;
+    my ($instance,$selected) = @_;
     my $id = sql_text($instance->{id});
     my $saved = rows("SELECT policy FROM instance_policy WHERE project=$project AND instance=$id;")->[0];
     return $json->decode($saved->{policy}) if $saved;
-    my $config = TelosInterview::policy($instance) // TelosDelivery::policy($instance) // Actualization::policy($instance);
+    my $config = $selected // TelosInterview::policy($instance) // TelosDelivery::policy($instance) // Actualization::policy($instance);
     unless ($config) {
         return unless defined $opt{policy};
         my $path = abs_path($opt{policy}) // die "Cannot resolve policy path\n";
@@ -179,6 +184,12 @@ sub policy {
         $config->{role_root} = abs_path(Runs::project());
     }
     for my $stage (values %{$config->{states}}) {
+        if (ref($stage) eq 'HASH' && exists $stage->{decision}) {
+            die "A decision stage requires a decision object and has no executor\n"
+                unless ref($stage->{decision}) eq 'HASH'
+                    && !grep { exists $stage->{$_} } qw(provider executor publish_ref effect);
+            next;
+        }
         die "Each stage requires outcomes and a provider, executor, publish_ref, or effect\n"
             unless ref($stage) eq 'HASH' && ref($stage->{outcomes}) eq 'HASH'
                 && (grep { defined $stage->{$_} } qw(executor publish_ref effect)) <= 1
@@ -193,7 +204,16 @@ sub policy {
             die "Effect requires executable adapter and target\n" unless ref($effect) eq 'HASH'
                 && defined $effect->{target} && !ref($effect->{target}) && length $effect->{target}
                 && defined $effect->{adapter} && !ref($effect->{adapter});
-            $effect->{adapter} = abs_path($effect->{adapter}) // die "Missing effect adapter\n";
+            my $adapter = $effect->{adapter};
+            if ($adapter =~ /\Abuiltin:([a-z0-9][a-z0-9-]*)\z/) {
+                $adapter = "$FindBin::Bin/effect-providers/$1";
+            }
+            for my $field (grep { exists $effect->{$_} } qw(inputs optional_inputs)) {
+                die "Effect inputs must map names to workflow refs\n" unless ref($effect->{inputs}) eq 'HASH'
+                    && ref($effect->{$field}) eq 'HASH'
+                    && !grep { !TelosObligations::token($_) } (keys %{$effect->{$field}},values %{$effect->{$field}});
+            }
+            $effect->{adapter} = abs_path($adapter) // die "Missing effect adapter\n";
             die "Effect adapter must be executable\n" unless -f $effect->{adapter} && -x _;
             my ($ok,$hash) = capture('sha256sum','--',$effect->{adapter});
             my ($digest) = $hash =~ /^([a-f0-9]{64})/;
@@ -205,10 +225,47 @@ sub policy {
         }
     }
     die "Configure workspaces in .servitor/workspace.json\n" if exists $config->{workspace};
-    $config->{cwd} = abs_path('.');
+    $config->{cwd} = $selected ? Runs::project() : abs_path('.');
     return $config;
 }
 
+sub selected_policy {
+    my ($definition,$source) = @_;
+    my $config = decode_json($utf8->encode($source));
+    $config->{definition} = $definition;
+    return policy({id=>'',definition=>$definition},$config);
+}
+sub start_project_brief {
+    my $path = $opt{file} // die "Supply --file PATH\n";
+    my $fh = \*STDIN;
+    open $fh,'<:raw',$path or die "$path: $!\n" if $path ne '-';
+    my $brief = decode_json(do { local $/; <$fh> // '' });
+    die "Invalid project brief\n" unless ref($brief) eq 'HASH'
+        && TelosObligations::token($brief->{id}) && TelosObligations::text($brief->{brief})
+        && (defined($brief->{title}) xor defined($brief->{spec_id}));
+    my %refs = (brief=>$brief->{brief});
+    my @target;
+    if (defined $brief->{spec_id}) {
+        die "Invalid spec revision\n" unless TelosObligations::token($brief->{spec_id})
+            && ($brief->{expected_revision} // '') =~ /\A[1-9][0-9]*\z/;
+        my ($spec) = @{component('telos','spec','show','--id',$brief->{spec_id},'--revision',$brief->{expected_revision})};
+        @refs{qw(spec_id base_revision title)} = @$spec{qw(id revision title)};
+        $refs{base_body} = $spec->{body} if length $spec->{body};
+        @target = ('--spec-id',$spec->{id},'--expected',$spec->{revision});
+    } else {
+        die "Invalid brief title\n" unless TelosObligations::text($brief->{title});
+        $refs{title} = $brief->{title};
+        @target = ('--title',$refs{title});
+    }
+    my $receipt = ProjectWorkflows::start_brief($brief->{id},\%refs,\&selected_policy);
+    return $receipt if $receipt;
+    my $body = File::Temp->new;
+    binmode $body, ':raw';
+    print {$body} encode_utf8($refs{brief}) or die $!;
+    $body->flush or die $!;
+    my ($interview) = TelosInterview::rows('telos','interview','start','--id',$brief->{id},'--brief-file',$body->filename,@target);
+    return $interview;
+}
 sub pin_executor {
     my ($path) = @_;
     $path = abs_path($path) // die "Cannot resolve executor\n";
@@ -272,6 +329,27 @@ sub prepare {
     for my $edge (@$history) {
         $refs{$_} = $edge->{refs}{$_} for keys %{$edge->{refs}};
     }
+    if ($stage->{decision}) {
+        my $requests = component('workflow','decision','list','--id',$instance->{id},'--open');
+        return if @$requests;
+        my %request = %{$stage->{decision}};
+        for my $field (qw(subject prompt preview)) {
+            next unless exists $request{"${field}_ref"};
+            my $ref = delete $request{"${field}_ref"};
+            $request{$field} = $refs{$ref} // die "Missing decision $field reference '$ref'\n";
+        }
+        if (exists $request{subject_digest_ref}) {
+            my $ref = delete $request{subject_digest_ref};
+            die "Missing decision subject reference '$ref'\n" unless exists $refs{$ref};
+            $request{subject} = 'sha256:' . sha256_hex(encode_utf8($refs{$ref}));
+        }
+        my $id = sql_text($instance->{id});
+        save("INSERT INTO instance_policy VALUES($project,$id," . payload($config) . ") ON CONFLICT DO NOTHING;");
+        my $file = TelosInterview::refs_file(\%request);
+        my ($decision) = @{component('workflow','decision','request','--id',$instance->{id},
+            '--expected',$instance->{sequence},'--file',$file->filename)};
+        return {event=>'decision_requested',instance=>$instance->{id},decision=>$decision->{id}};
+    }
     my $work = $refs{work} ? component('telos','resolve','--ref',$refs{work})->[0] : undef;
     my $id = $existing // uuid();
     my $data = {
@@ -330,6 +408,17 @@ sub prepare {
         die "Effect requires a candidate on the incoming transition\n" unless ($incoming->{candidate} // '') eq $refs{candidate};
         $data->{effect} = {%{$stage->{effect}},operation_id=>$id,candidate=>$refs{candidate},precondition=>'absent_or_same',
             basis=>@$history ? [$history->[-1]{operation_id}] : [],policy=>$data->{policy_digest}};
+        if (my $inputs = $stage->{effect}{inputs}) {
+            my %bound;
+            for my $name (keys %$inputs) {
+                $bound{$name} = $refs{$inputs->{$name}} // die "Missing effect input '$name'\n";
+            }
+            for my $name (keys %{$stage->{effect}{optional_inputs} // {}}) {
+                my $ref = $stage->{effect}{optional_inputs}{$name};
+                $bound{$name} = $refs{$ref} if exists $refs{$ref};
+            }
+            @{$data->{effect}}{qw(inputs instance visit)} = (\%bound,$instance->{id},$instance->{sequence});
+        }
 
     }
     if (defined $stage->{publish_ref}) {
@@ -974,6 +1063,9 @@ sub step {
         return $result if $result;
     }
     my $all = rows("SELECT instance,sequence,state FROM actions WHERE project=$project");
+    my $subscriptions = eval { ProjectWorkflows::reconcile(ProjectWorkflows::configuration(),\&selected_policy) };
+    my $subscription_error = $@;
+    return $subscriptions if $subscriptions;
     my $reconciled = eval {
         my $cfg = Actualization::configuration();
         my @pending = TelosObligations::admissions('queued','blocked');
@@ -1002,7 +1094,8 @@ sub step {
     }
     my $cleanup = cleanup_workspace();
     return $cleanup if $cleanup;
-    if ($planning_error) {
+    if ($subscription_error || $planning_error) {
+        $planning_error ||= $subscription_error;
         chomp $planning_error;
         return {status=>'waiting',blocker=>$planning_error};
     }
@@ -1012,6 +1105,8 @@ sub step {
 
 if ($command eq 'status') {
     line({paused => paused(), actions => [map { action_receipt($_) } @{actions("state NOT IN ('applied','superseded','recorded')")}]});
+} elsif ($command eq 'project subscriptions') {
+    line($_) for ProjectWorkflows::receipts();
 } elsif ($command eq 'decision list') {
     if (-f $db && @{rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'")}) {
         my @filters = ("d.project=$project");
@@ -1048,10 +1143,10 @@ if ($command eq 'status') {
     my $where = $command eq 'action history' ? 'action=' . sql_text($arg) : "sequence>$cursor";
     line($_) for @{events($where)};
 } else {
-    StateDB::init($db,"$FindBin::Bin/lib/servitor.sql",3);
+    StateDB::init($db,"$FindBin::Bin/lib/servitor.sql",4);
     make_path($directory);
     if ($command eq 'pause' || $command eq 'resume' || $command =~ /^effect / || $command eq 'action archive'
-        || $command eq 'action reassign' || $command eq 'actualization retry') {
+        || $command eq 'action reassign' || $command eq 'actualization retry' || $command eq 'project brief') {
         open my $lock, '>>', "$directory/controller.lock" or die "Controller lock: $!\n";
         flock($lock,LOCK_EX | LOCK_NB) or do { print STDERR "Controller step in progress\n"; exit 75 };
         if ($command =~ /^effect /) { line(resolve_effect()); exit }
@@ -1062,6 +1157,7 @@ if ($command eq 'status') {
             line(Actualization::retry_planning($opt{instance}));
             exit;
         }
+        if ($command eq 'project brief') { line(start_project_brief()); exit }
         my $pause = $command eq 'pause' ? 1 : 0;
         save("INSERT INTO control VALUES($project,$pause)
               ON CONFLICT(project) DO UPDATE SET paused=excluded.paused;");

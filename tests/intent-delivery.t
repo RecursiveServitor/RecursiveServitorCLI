@@ -194,6 +194,9 @@ my @obligation=(qw(telos obligation list --spec-id),$published->{id},qw(--revisi
 is(one(@obligation,$base)->{reason},'missing_evidence','complete approved obligations were atomically published');
 my $admission=one(qw(telos delivery list));
 is($admission->{state},'queued','admission is visible before a planner is dispatched');
+my $published_event = one(qw(telos event list));
+is_deeply([@$published_event{qw(subject criteria approval admission)}],
+    [$spec_ref,$spec_ref,'approved',$admission->{id}],'approved publication emits the pinned spec, criteria, and approval');
 is_deeply(one(@approve,$review->{draft_revision}),$approval,'approval replays after publication');
 ok(one(qw(telos graph --node),$spec_ref)->{delivery},'canvas detail exposes the durable admission');
 

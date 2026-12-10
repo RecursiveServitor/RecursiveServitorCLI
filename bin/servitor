@@ -35,7 +35,7 @@ HELP
   workspace)
     case ${2:-} in list) exec "$root/servitor" "$@" ;; esac
     shift; exec "$root/workspace" "$@" ;;
-  step|status|pause|resume|action|event|decision|effect|actualization) exec "$root/servitor" "$@" ;;
+  step|status|pause|resume|action|event|decision|effect|actualization|project) exec "$root/servitor" "$@" ;;
   schedule|job|monitor|stop|queue|telos|workflow)
     command=$1
     shift

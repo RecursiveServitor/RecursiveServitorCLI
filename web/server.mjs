@@ -72,6 +72,7 @@ function call(args, input = "") {
           65: [422, "git_required", "Implementation requires a Git checkout with an existing commit."],
           66: [422, "actualization_enabled", "Servitor plans work for this spec automatically from its obligations."],
           67: [409, "planning_retry_conflict", errors.trim() || "This planning attempt can no longer be retried."],
+          68: [422, "invalid_decision_response", errors.trim() || "Invalid decision response."],
           75: [503, "busy", "Project storage is busy. Retry this request."],
           78: [
             503,
@@ -134,6 +135,8 @@ async function api(req, url) {
       return one("telos", "graph");
     if (resource === "nodes" && parts.length === 2)
       return one("telos", "graph", "--node", id);
+    if (resource === "decisions" && parts.length === 2)
+      return one("workflow", "decision", "show", "--id", id);
     if (resource === "interviews" && parts.length === 2)
       return one(
         "telos",
@@ -157,7 +160,7 @@ async function api(req, url) {
         "--revision",
         number(Number(rev), 1),
       );
-  } else if (req.method === "POST" && ["interviews", "implementations", "actualizations"].includes(resource)) {
+  } else if (req.method === "POST" && ["interviews", "implementations", "actualizations", "decisions"].includes(resource)) {
     if (req.headers.origin !== "http://" + req.headers.host)
       throw new ApiError(403, "origin", "Unexpected request origin.");
     if (req.headers["content-type"]?.split(";")[0] !== "application/json")
@@ -169,6 +172,18 @@ async function api(req, url) {
         "This server now serves a different project.",
       );
     const b = await body(req);
+    if (resource === "decisions") {
+      if (parts.length !== 3 || op !== "response") throw new ApiError(404, "not_found", "Unknown route.");
+      number(b.expected, 0);
+      string(b.choice, "decision choice");
+      string(b.operation_id, "operation id");
+      if (b.subject !== undefined) string(b.subject, "decision subject");
+      if (b.text !== undefined) string(b.text, "decision text");
+      if (Object.keys(b).some((field) => !["expected", "choice", "operation_id", "subject", "text"].includes(field)))
+        throw invalid("Unknown decision response field");
+      const [receipt] = await call(["workflow", "decision", "respond", "--id", id, "--file", "-"], JSON.stringify(b));
+      return receipt;
+    }
     if (resource === "actualizations") {
       if (parts.length !== 3 || op !== "retry") throw new ApiError(404, "not_found", "Unknown route.");
       if (Object.keys(b).length || !/^actualization-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))
@@ -197,30 +212,13 @@ async function api(req, url) {
         (b.expected_revision !== undefined) !== (b.spec_id !== undefined)
       )
         throw invalid("Supply a title or a pinned spec");
-      const target =
-        b.spec_id !== undefined
-          ? [
-              "--spec-id",
-              string(b.spec_id, "spec id"),
-              "--expected",
-              number(b.expected_revision, 1),
-            ]
-          : ["--title", string(b.title, "title")];
-      return (
-        await call(
-          [
-            "telos",
-            "interview",
-            "start",
-            "--id",
-            string(b.id, "id"),
-            "--brief-file",
-            "-",
-            ...target,
-          ],
-          string(b.brief, "brief"),
-        )
-      )[0];
+      string(b.id, "id");
+      string(b.brief, "brief");
+      if (b.spec_id !== undefined) {
+        string(b.spec_id, "spec id");
+        number(b.expected_revision, 1);
+      } else string(b.title, "title");
+      return (await call(["project", "brief", "--file", "-"], JSON.stringify(b)))[0];
     }
     if (parts.length === 3 && op === "archive")
       return one(

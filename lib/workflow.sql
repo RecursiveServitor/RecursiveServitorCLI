@@ -87,4 +87,17 @@ CREATE TABLE IF NOT EXISTS child_joins (
     PRIMARY KEY(project,parent,visit),
     FOREIGN KEY(project,parent,operation_id) REFERENCES transitions(project,instance,operation_id)
 );
-PRAGMA user_version=5;
+CREATE TABLE IF NOT EXISTS operator_decisions (
+    project TEXT NOT NULL,
+    id TEXT NOT NULL,
+    instance TEXT NOT NULL,
+    visit INTEGER NOT NULL,
+    request TEXT NOT NULL CHECK(json_valid(request)),
+    operation_id TEXT,
+    response TEXT,
+    PRIMARY KEY(project,id),
+    UNIQUE(project,instance,visit),
+    FOREIGN KEY(project,instance) REFERENCES instances(project,id),
+    FOREIGN KEY(project,instance,operation_id) REFERENCES transitions(project,instance,operation_id)
+);
+PRAGMA user_version=6;

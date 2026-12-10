@@ -191,6 +191,12 @@ header button {
   font: 11px var(--mono);
   color: var(--muted);
 }
+.node[data-decision] {
+  border-color: #b89364;
+}
+.node[data-decision] small {
+  color: #e6bb85;
+}
 .node[data-running] {
   border-color: var(--green);
 }
@@ -472,6 +478,17 @@ aside {
 #detail {
   padding: 0 20px 24px;
   overflow-wrap: anywhere;
+}
+#decision-activity {
+  position: fixed;
+  top: 62px;
+  left: 16px;
+  z-index: 4;
+  display: grid;
+  gap: 6px;
+  max-width: min(270px, 55vw);
+  max-height: 28vh;
+  overflow: auto;
 }
 h1,
 h2,

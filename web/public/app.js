@@ -34,6 +34,8 @@ const kindName = {
   spec: "Specification",
   interview: "Interview",
   workflow: "Workflow",
+  publication: "Publication",
+  subscription: "Subscription",
   evidence: "Evidence",
   run: "Executor",
 };
@@ -293,6 +295,10 @@ function addRunningOutline(button) {
 }
 function draw() {
   index = new Map(graph.nodes.map((n) => [n.key, n]));
+  const decisions = graph.nodes.filter((n) => n.decision && !n.archived);
+  const waiting = $("decision-activity");
+  waiting.hidden = !expanded || !decisions.length;
+  waiting.replaceChildren(...decisions.map((n) => btn(n.title, () => openNode(n.key))));
   shown = new Set(
     graph.nodes
       .filter((n) => !n.archived)
@@ -355,6 +361,8 @@ function draw() {
       status = n.kind === "interview" ? "Interpreter running" : "Running";
     else if (n.kind === "interview" && n.state === "awaiting_answer")
       status = "Waiting for your answer";
+    if (n.decision) status = "Waiting for you";
+    b.toggleAttribute("data-decision", !!n.decision);
     b.children[2].textContent =
       (n.revision ? "r" + n.revision + " · " : "") + status;
     if (k === briefAnchor?.key) {
@@ -418,6 +426,7 @@ function briefKey(target) {
   return target?.briefKey ?? target?.key ?? "";
 }
 function draftKey(target) {
+  if (target?.action === "decision") return "decision:" + target.id;
   return isReply(target)
     ? "reply:" + target.id + ":" + target.sequence
     : "brief:" + briefKey(target);
@@ -427,15 +436,22 @@ function updateComposer() {
   const node = target && index.get("interview:" + target.id);
   const expected = target?.action === "answer" ? "awaiting_answer" : "awaiting_review";
   // The detail request can see a newer visit than the last graph poll.
-  const stale = isReply(target) && (!node || node.archived ||
+  const replying = isReply(target) && (!node || node.archived ||
     node.sequence > target.sequence ||
     (node.sequence === target.sequence && node.state !== expected));
-  if (stale && node && !$("brief").value) {
+  const decision = target?.action === "decision";
+  const decisionNode = decision && index.get(target.key);
+  const stale = replying || (decision && (!decisionNode ||
+    (decisionNode.sequence >= target.sequence && decisionNode.decision !== target.id)));
+  if (replying && node && !$("brief").value) {
     setComposer(null);
     return;
   }
   $("composer-stale").hidden = !stale;
-  $("composer-send").disabled = !!stale || !!submitting;
+  const acknowledged = decision && acknowledgedDecisions.has(signature([project, target.id]));
+  $("composer-send").disabled = !!stale || !!submitting || !!acknowledged ||
+    (decision && (!target.choice || target.choice.text === "none" ||
+      (target.choice.text === "required" && !$("brief").value.trim())));
 }
 function setComposer(target, focus = false, text) {
   composeTarget = target;
@@ -445,6 +461,7 @@ function setComposer(target, focus = false, text) {
     answer: ["Answer", "Your answer…", "Submit answer"],
     "request-changes": ["Requested changes", "What should change?", "Send requested changes"],
     revise: ["Revision brief", "What do you want to change?", "Submit revision brief"],
+    decision: [target?.prompt, target?.textLabel || "Your response…", target?.choice?.label || "Send response"],
   };
   const [label, placeholder, send] = labels[action] ??
     ["What do you want to build?", "Describe your intent…", "Submit brief"];
@@ -483,17 +500,27 @@ function setComposer(target, focus = false, text) {
     }
     attachment.replaceChildren(chip);
   }
+  if (action === "decision") {
+    const chip = el("div", null, "spec-attachment");
+    const open = btn(target.title, () => openNode(target.key), "attachment-open");
+    open.setAttribute("aria-label", "Open decision on " + target.title);
+    const detach = btn("×", () => setComposer(null, true), "attachment-remove");
+    detach.setAttribute("aria-label", "Detach decision");
+    chip.append(open, detach);
+    attachment.replaceChildren(chip);
+  }
   const field = $("brief");
+  field.hidden = action === "decision" && (!target.choice || target.choice.text === "none");
   field.placeholder = placeholder;
   field.value = text ?? read(sessionStorage, draftKey(target), "");
   $("new").hidden = !target;
   updateComposer();
-  if (focus) field.focus({ preventScroll: true });
+  if (focus && !field.hidden) field.focus({ preventScroll: true });
 }
 function reviseSpec(spec) {
   const target = { ...spec, action: "revise" };
   const text = $("brief").value;
-  if (!isReply(composeTarget) && text) {
+  if (!isReply(composeTarget) && composeTarget?.action !== "decision" && text) {
     // The attachment changes where the brief goes. Its draft keeps its storage key.
     target.briefKey = briefKey(composeTarget);
     setComposer(target, true, text);
@@ -850,6 +877,56 @@ function formatRecord(record) {
   }
   return box;
 }
+function attachDecision(node, decision, choice) {
+  const { request } = decision;
+  const defaultChoice = request.choices.length === 1 ? request.choices[0] : null;
+  setComposer({
+    action: "decision", id: decision.id, key: node.key, title: node.title,
+    sequence: decision.visit, subject: request.subject, prompt: request.prompt,
+    textLabel: request.text_label, choice: choice ?? defaultChoice,
+  }, true);
+}
+async function dropDecision(node) {
+  const projectAtDrop = project;
+  try {
+    const decision = await request("decisions/" + enc(node.decision));
+    if (project !== projectAtDrop || decision.status !== "open") return;
+    await openNode(node.key);
+    attachDecision(node, decision);
+  } catch (error) {
+    notice(error.message);
+  }
+}
+function respondToDecision(decision, choice, text, draft) {
+  const body = { expected: decision.sequence, choice: choice.id, operation_id: crypto.randomUUID() };
+  if (decision.subject !== undefined) body.subject = decision.subject;
+  if (text?.trim()) body.text = text;
+  return submit({ url: "decisions/" + enc(decision.id) + "/response", body, decision: decision.id, draftKey: draft });
+}
+function renderDecision(node, decision) {
+  const { request } = decision;
+  const box = el("section");
+  box.append(el("h2", "Waiting for you"), markdown(request.prompt));
+  if (request.preview) box.append(markdown(request.preview));
+  if (request.subject) {
+    if (index.has(request.subject))
+      box.append(btn("Open decision subject", () => openNode(request.subject)));
+    else box.append(el("code", request.subject));
+  }
+  const actions = el("div", null, "buttons");
+  actions.append(btn("Attach decision", () => attachDecision(node, decision)));
+  for (const choice of request.choices) {
+    const button = btn(choice.label, () => {
+      if (choice.text !== "none") attachDecision(node, decision, choice);
+      else respondToDecision({ id: decision.id, sequence: decision.visit, subject: request.subject }, choice);
+    }, "primary");
+    button.dataset.decisionResponse = decision.id;
+    actions.append(button);
+  }
+  box.append(actions);
+  detail.append(box);
+  updateDecisionButtons();
+}
 async function refreshDetail() {
   const n = index.get(selected);
   if (!n) return;
@@ -891,6 +968,7 @@ async function refreshDetail() {
     detail.replaceChildren(
       el("h1", n.kind === "draft" ? "Proposed specification" : n.title),
     );
+    if (s.operator_decision) renderDecision(n, s.operator_decision);
     if (["interview", "brief", "draft"].includes(n.kind)) renderInterview(n, s);
     else if (n.kind === "spec") {
       const implement = btn("Implement this revision", () => submit({
@@ -936,6 +1014,15 @@ async function refreshDetail() {
 let submitting = null;
 const acknowledgedApprovals = new Set();
 const acknowledgedPlanningRetries = new Set();
+const acknowledgedDecisions = new Set();
+function updateDecisionButtons() {
+  const pending = submitting ?? read(sessionStorage, "pending", null);
+  for (const button of detail.querySelectorAll("[data-decision-response]")) {
+    const id = button.dataset.decisionResponse;
+    button.disabled = !!pending || acknowledgedDecisions.has(signature([project, id]));
+    button.setAttribute("aria-busy", String(submitting?.decision === id));
+  }
+}
 function updateApprovalButton(button = $("approve-draft")) {
   if (!button) return;
   const pending = submitting ?? read(sessionStorage, "pending", null);
@@ -983,6 +1070,7 @@ function releaseSubmission(item) {
   updateApprovalButton();
   updateImplementationButton();
   updatePlanningRetryButton();
+  updateDecisionButtons();
   updateComposer();
 }
 async function submit(item) {
@@ -999,6 +1087,7 @@ async function submit(item) {
   updateApprovalButton();
   updateImplementationButton();
   updatePlanningRetryButton();
+  updateDecisionButtons();
   updateComposer();
   try {
     const receipt = await request(item.url, item.body);
@@ -1010,13 +1099,14 @@ async function submit(item) {
       acknowledgedPlanningRetries.add(signature([projectAtSubmit, item.url]));
       updatePlanningRetryButton();
     }
-    if (busy) await busy;
+    if (item.decision) acknowledgedDecisions.add(signature([projectAtSubmit, item.decision]));
     if (project !== projectAtSubmit) return;
     if (item.archive) {
       save(sessionStorage, "pending", null);
       closePanel();
       notice("Interview archived.");
       releaseSubmission(item);
+      if (busy) await busy;
       await refresh();
       return;
     }
@@ -1027,11 +1117,11 @@ async function submit(item) {
       remember();
     }
     save(sessionStorage, "pending", null);
-    const submittedText = item.body.brief ?? item.body.answer ?? item.body.changes;
+    const submittedText = item.body.brief ?? item.body.answer ?? item.body.changes ?? item.body.text;
     if (item.draftKey && read(sessionStorage, item.draftKey, "") === submittedText) {
       save(sessionStorage, item.draftKey, null);
       if (draftKey(composeTarget) === item.draftKey) {
-        if (composeTarget?.action === "new" || isReply(composeTarget)) setComposer(null);
+        if (composeTarget?.action === "new" || isReply(composeTarget) || item.decision) setComposer(null);
         else $("brief").value = "";
       }
     }
@@ -1039,9 +1129,10 @@ async function submit(item) {
       : item.url === "implementations" ? "Implementation queued." : "");
     // The write is acknowledged. A slow read should never hold the submit lock.
     releaseSubmission(item);
+    if (busy) await busy;
     await refresh();
     if (item.url === "interviews" && project === projectAtSubmit && selected === selectionAtSubmit)
-      await openNode("interview:" + item.id);
+      await openNode(receipt.node ?? "interview:" + item.id);
     if (item.url === "implementations" && project === projectAtSubmit && selected === selectionAtSubmit)
       await openNode("workflow:" + receipt.id);
     if (item.planningRetry && project === projectAtSubmit && selected === selectionAtSubmit)
@@ -1061,9 +1152,15 @@ async function submit(item) {
 composer.onsubmit = async (e) => {
   e.preventDefault();
   const brief = $("brief").value;
-  if ($("composer-send").disabled || !brief.trim()) return;
+  if ($("composer-send").disabled) return;
   const target = composeTarget;
   const storageKey = draftKey(target);
+  if (target?.action === "decision") {
+    if (target.choice.text === "required" && !brief.trim()) return;
+    await respondToDecision(target, target.choice, brief, storageKey);
+    return;
+  }
+  if (!brief.trim()) return;
   if (isReply(target)) {
     const field = target.action === "answer" ? "answer" : "changes";
     await submit({
@@ -1102,8 +1199,10 @@ composer.onsubmit = async (e) => {
     id,
   });
 };
-$("brief").oninput = () =>
+$("brief").oninput = () => {
   save(sessionStorage, draftKey(composeTarget), $("brief").value);
+  if (composeTarget?.action === "decision") updateComposer();
+};
 $("new").onclick = () => setComposer(null, true);
 $("close").onclick = closePanel;
 $("minus").onclick = () => zoom(0.8);
@@ -1137,9 +1236,10 @@ canvas.onpointerdown = (e) => {
     y: e.clientY,
     k,
     spec: subject?.kind === "spec" ? subject : null,
+    decision: subject?.decision ? subject : null,
     moved: false,
   };
-  if (drag.spec) drag.origin = { ...loc(k) };
+  if (drag.spec || drag.decision) drag.origin = { ...loc(k) };
   (node ?? canvas).setPointerCapture(e.pointerId);
 };
 function overComposer(event) {
@@ -1167,7 +1267,7 @@ canvas.onpointermove = (e) => {
   drag.moved = true;
   drag.x = e.clientX;
   drag.y = e.clientY;
-  if (drag.spec) composer.dataset.specDrop = overComposer(e) ? "active" : "ready";
+  if (drag.spec || drag.decision) composer.dataset.specDrop = overComposer(e) ? "active" : "ready";
   if (drag.k) {
     const p = loc(drag.k);
     p.x += dx / view.z;
@@ -1181,7 +1281,7 @@ canvas.onpointermove = (e) => {
 };
 canvas.onpointercancel = canvas.onpointerup = (e) => {
   const dropped = e.type === "pointerup" && drag?.id === e.pointerId &&
-    drag.moved && drag.spec && overComposer(e) ? drag : null;
+    drag.moved && (drag.spec || drag.decision) && overComposer(e) ? drag : null;
   pointers.delete(e.pointerId);
   muteClick = !!pinch || !!drag?.moved;
   pinch = null;
@@ -1189,7 +1289,8 @@ canvas.onpointercancel = canvas.onpointerup = (e) => {
   composer.removeAttribute("data-spec-drop");
   if (dropped) {
     positions[dropped.k] = dropped.origin;
-    reviseSpec(dropped.spec);
+    if (dropped.spec) reviseSpec(dropped.spec);
+    else dropDecision(dropped.decision);
     draw();
   }
   remember();

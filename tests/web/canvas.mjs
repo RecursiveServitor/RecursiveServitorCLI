@@ -765,9 +765,60 @@ try {
   await intentPage.waitForFunction(
     (id) => decodeURIComponent(location.hash) === "#workflow:" + id, replacement,
   );
+  mkdirSync(join(intentRepo, ".servitor", "workflows"));
+  writeFileSync(join(intentRepo, ".servitor", "workflows.json"), JSON.stringify({
+    version: 1, entry_points: { brief: "operator-check" },
+    workflows: { "operator-check": ".servitor/workflows/operator-check.json" },
+  }));
+  writeFileSync(join(intentRepo, ".servitor", "workflows", "operator-check.json"), JSON.stringify({
+    version: 1, id: "operator-check",
+    definition: {
+      initial: "review", states: ["review", "done"], terminal: ["done"],
+      transitions: [{ name: "respond", from: "review", to: "done", requires: ["answer"] }],
+    },
+    policy: { states: { review: { decision: {
+      prompt: "What should the validator check?",
+      choices: [{ id: "answer", label: "Send check", edge: "respond", text: "required", text_ref: "answer" }],
+    } } } },
+  }));
+  await intentPage.getByLabel("What do you want to build?").fill("Operator check fixture");
+  await intentPage.getByRole("button", { name: "Submit brief", exact: true }).click();
+  await intentPage.getByRole("heading", { name: "Operator check fixture" }).waitFor();
+  const checkId = decodeURIComponent(new URL(intentPage.url()).hash.slice(1)).slice("workflow:".length);
+  intentCall("pause");
+  for (let i = 0; i < 16; i++) {
+    if (intentCall("workflow", "decision", "list", "--id", checkId, "--open")) break;
+    intentCall("step");
+  }
+  assert.equal(intentCall("workflow", "decision", "list", "--id", checkId, "--open").status, "open");
+  await intentPage.reload();
+  await intentPage.locator('#nodes [data-decision]').getByText("Waiting for you", { exact: true }).waitFor();
+  const attachDecision = intentPage.getByRole("button", { name: "Attach decision", exact: true });
+  await intentPage.getByLabel("What do you want to build?").fill("Retain this unrelated brief.");
+  await attachDecision.press("Enter");
+  const response = intentPage.getByLabel("What should the validator check?");
+  await response.fill("Check the exit status.");
+  await intentPage.getByRole("button", { name: "Detach decision" }).click();
+  assert.equal(await intentPage.getByLabel("What do you want to build?").inputValue(), "Retain this unrelated brief.");
+  await attachDecision.click();
+  assert.equal(await response.inputValue(), "Check the exit status.");
+  await intentPage.route("**/api/decisions/*/response", async (route) => {
+    const receipt = await route.fetch();
+    assert.equal(receipt.status(), 200);
+    await route.abort("failed");
+  }, { times: 1 });
+  await intentPage.locator("#composer-send").click();
+  await intentPage.getByRole("button", { name: "Retry", exact: true }).waitFor();
+  await intentPage.reload();
+  await intentPage.getByRole("button", { name: "Retry", exact: true }).click();
+  await intentPage.locator("#panel").getByRole("heading", { name: "Waiting for you" }).waitFor({ state: "hidden" });
+  assert.equal(intentCall("workflow", "transition", "history", "--id", checkId).refs.answer, "Check the exit status.");
+  const savedBrief = intentPage.getByLabel("What do you want to build?");
+  await savedBrief.waitFor();
+  assert.equal(await savedBrief.inputValue(), "Retain this unrelated brief.");
   await intentPage.close();
   console.log(
-    "PASS: new brief, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, and failed planning recovery",
+    "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, and workflow decisions",
   );
 } finally {
   await browser?.close();

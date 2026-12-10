@@ -21,6 +21,7 @@ $selected=decode_utf8($selected) if defined $selected;
 my $scope=ProjectScope::key();
 my $project=Runs::quote_sql($scope);
 my (%nodes,@edges,%instances,%seen);
+my %operator_decisions;
 my $actualization = eval { Actualization::configuration() };
 my %admissions = map { ("telos:spec:$_->{spec_id}:$_->{revision}" => $_) } TelosObligations::admissions();
 sub rows {
@@ -63,13 +64,45 @@ for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.sta
     $state='waiting' if $r->{definition} eq 'telos-planned-work' && $state eq 'awaiting_inputs';
     my $key=node("$kind:$id",$kind,$r->{title}//$r->{definition},$state,id=>$id,sequence=>$r->{sequence});
     $instances{$id}=$key;
-    if ($kind eq 'interview') {
-        node("brief:$id",'brief',$r->{brief}//$r->{title},'submitted',id=>$id);
+    if ($kind eq 'interview' || defined $r->{brief}) {
+        node("brief:$id",'brief',$r->{brief}//$r->{title},'submitted',id=>$id,
+            ($kind eq 'workflow' ? (workflow=>1) : ()));
         edge("brief:$id",$key,'opened');
     }
 }
 for my $r (rows('workflow',"SELECT instance,name,ref FROM instance_refs WHERE project=$project AND (ref LIKE 'telos:spec:%' OR ref LIKE 'telos:work:%')")) {
     edge($r->{ref},$instances{$r->{instance}},$r->{name});
+}
+if (rows('workflow',"SELECT name FROM sqlite_master WHERE name='operator_decisions'")) {
+    for my $r (rows('workflow',"SELECT d.id,d.instance,d.visit,d.request FROM operator_decisions d
+        JOIN instances i ON i.project=d.project AND i.id=d.instance AND i.sequence=d.visit
+        WHERE d.project=$project AND d.operation_id IS NULL")) {
+        my $key = $instances{$r->{instance}} or next;
+        $r->{request}=JSON::PP->new->decode($r->{request});
+        $operator_decisions{$key}=$r;
+        $nodes{$key}{decision}=$r->{id};
+    }
+}
+if (rows('servitor',"SELECT name FROM sqlite_master WHERE name='workflow_subscription_receipts'")) {
+    for my $r (rows('servitor',"SELECT r.sequence,r.instance,r.state,r.error,s.selection,s.subscription
+        FROM workflow_subscription_receipts r JOIN workflow_subscriptions s ON s.id=r.subscription
+        WHERE s.project=$project AND r.state!='ignored'")) {
+        my $key = "publication:$r->{sequence}";
+        node($key,'publication','Spec published','recorded',sequence=>$r->{sequence}) unless exists $nodes{$key};
+        my $child = $instances{$r->{instance}};
+        unless ($child) {
+            $child = "subscription:$r->{instance}";
+            node($child,'subscription',$r->{selection},$r->{state},subscription=>$r->{subscription},error=>$r->{error});
+        }
+        edge($key,$child,'triggered');
+    }
+    if (keys %nodes) {
+        for my $r (rows('telos',"SELECT sequence,spec_id,revision,instance FROM publications WHERE project=$project")) {
+            my $key = "publication:$r->{sequence}";
+            edge("telos:spec:$r->{spec_id}:$r->{revision}",$key,'published') if exists $nodes{$key};
+            edge($instances{$r->{instance}},$key,'published') if defined $r->{instance} && exists $nodes{$key};
+        }
+    }
 }
 for my $r (rows('workflow',"SELECT instance,name,ref FROM instance_refs WHERE project=$project AND name IN ('parent','retry_of')")) {
     edge($instances{$r->{ref}},$instances{$r->{instance}},$r->{name} eq 'parent' ? 'planned' : 'retried as');
@@ -180,9 +213,13 @@ if (defined $selected) {
         }
     } elsif ($kind eq 'evidence') {
         ($record)=grep { $_->{id} eq $id } TelosInterview::rows('telos','evidence','list','--work-id',$n->{work_id});
+    } elsif ($kind eq 'brief' && $n->{workflow}) {
+        my ($i) = TelosInterview::rows('workflow','instance','show','--id',$id);
+        $record = {brief=>$i->{refs}{brief}};
     } elsif ($kind eq 'brief' || $kind eq 'draft' || $kind eq 'interview') {
         ($record)=TelosInterview::rows('telos','interview','show','--id',$id,'--history');
     }
+    $record->{operator_decision}=$operator_decisions{$selected} if $operator_decisions{$selected};
     print encode_json($record),"\n";
 } else {
     my @visible=grep { exists $nodes{$_->{from}} && exists $nodes{$_->{to}} } @edges;
