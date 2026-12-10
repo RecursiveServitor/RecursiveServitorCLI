@@ -9,7 +9,7 @@ const canvas = $("canvas"),
   pendingRetry = $("pending-retry"),
   canvasMenu = $("canvas-menu"),
   noticesMenu = $("notices");
-const headerMenus = [canvasMenu, noticesMenu];
+const canvasTools = $("canvas-tools");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const minimumZoom = 0.02;
 const defaultVisibility = { active: false, activity: false, pending: true, blocked: true, completed: true, cancelled: true };
@@ -685,7 +685,7 @@ function closePanel() {
 }
 async function openNode(k, center = false) {
   if (!index.has(k)) return;
-  for (const menu of headerMenus) menu.open = false;
+  noticesMenu.open = false;
   selected = k;
   history.replaceState(null, "", "#" + enc(k));
   panel.hidden = false;
@@ -1592,10 +1592,7 @@ $("new").onclick = () => setComposer(null, true);
 $("close").onclick = closePanel;
 $("minus").onclick = () => zoom(0.8);
 $("plus").onclick = () => zoom(1.25);
-$("fit").onclick = () => {
-  closeHeaderMenu(canvasMenu);
-  fit();
-};
+$("fit").onclick = fit;
 $("arrange-now").onclick = () => draw("always");
 $("auto-layout").onclick = () => {
   automaticLayout = !automaticLayout;
@@ -1611,16 +1608,17 @@ canvasMenu.onchange = (event) => {
   save(localStorage, "visibility", visibility);
   draw("update");
 };
-for (const menu of headerMenus) {
-  menu.addEventListener("toggle", () => {
-    if (!menu.open) return;
-    for (const other of headerMenus) if (other !== menu) other.open = false;
-    if (menu === noticesMenu) renderNotices();
-  });
+function syncCanvasTools() {
+  const height = canvasMenu.open && !canvasMenu.hidden ? Math.ceil(canvasTools.getBoundingClientRect().height) : 0;
+  document.body.style.setProperty("--canvas-tools-height", height + "px");
 }
+canvasMenu.addEventListener("toggle", syncCanvasTools);
+new ResizeObserver(syncCanvasTools).observe(canvasTools);
+noticesMenu.addEventListener("toggle", () => {
+  if (noticesMenu.open) renderNotices();
+});
 document.addEventListener("pointerdown", (event) => {
-  for (const menu of headerMenus)
-    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  if (noticesMenu.open && !noticesMenu.contains(event.target)) noticesMenu.open = false;
 });
 canvas.onwheel = (e) => {
   e.preventDefault();
@@ -1766,8 +1764,8 @@ window.addEventListener("storage", (e) => {
 });
 window.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  const menu = headerMenus.find((item) => item.open);
-  if (menu) closeHeaderMenu(menu);
+  if (noticesMenu.open) closeHeaderMenu(noticesMenu);
+  else if (canvasMenu.open && canvasMenu.contains(e.target)) closeHeaderMenu(canvasMenu);
   else if (!panel.hidden && !composer.contains(e.target)) closePanel();
 });
 async function refresh() {
@@ -1797,7 +1795,9 @@ async function refresh() {
         automaticLayout = read(localStorage, "auto-layout", true);
         layoutPending = false;
         $("auto-layout").setAttribute("aria-pressed", String(automaticLayout));
-        for (const menu of headerMenus) menu.open = false;
+        canvasMenu.open = false;
+        noticesMenu.open = false;
+        syncCanvasTools();
         notices = [...startupNotices, ...read(localStorage, "notices", [])];
         if (startupNotices.length) saveNotices();
         renderNotices();

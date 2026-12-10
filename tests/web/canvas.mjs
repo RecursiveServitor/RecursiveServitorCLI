@@ -186,7 +186,7 @@ try {
   const visibility = page.locator("#canvas-menu > summary");
   const activityFilter = page.getByLabel("Activity", { exact: true });
   const activeFilter = page.getByLabel("Show active", { exact: true });
-  await visibility.click();
+  await openCanvas(page);
   await activityFilter.check();
   await visibility.press("Escape");
   await runNode.getByText("queued", { exact: true }).waitFor();
@@ -228,7 +228,7 @@ try {
   assert.equal(await page.locator(".node[data-running]").count(), 1);
   await runNode.waitFor({ state: "hidden" });
   assert.equal(await interviewNode.getAttribute("data-running"), "");
-  await visibility.click();
+  await openCanvas(page);
   await activeFilter.check();
   await activityFilter.uncheck();
   await visibility.press("Escape");
@@ -556,7 +556,7 @@ try {
   const evidenceReference = page.getByText("artifact:review", { exact: true }).first();
   await evidenceReference.waitFor();
   await page.setViewportSize({ width: 1200, height: 800 });
-  await visibility.click();
+  await openCanvas(page);
   const pendingFilter = page.getByLabel("Pending", { exact: true });
   await pendingFilter.uncheck();
   await page.locator(".node[data-kind=evidence]").waitFor({ state: "hidden" });
@@ -674,7 +674,9 @@ try {
     return [top, resized];
   }), [72, 72]);
   await banner.waitFor({ state: "hidden" });
+  await openCanvas(page);
   await openNotices(page);
+  assert.equal(await page.locator("#canvas-menu").evaluate((disclosure) => disclosure.open), true);
   const recent = page.getByRole("list", { name: "Recent notices" });
   await recent.getByText("Submission awaiting acknowledgement.", { exact: false }).first().waitFor();
   await retrySubmission(page);
@@ -707,7 +709,7 @@ try {
   const failedNode = page.locator(`[data-key="interview:${failed}"]`);
   await failedNode.waitFor({ state: "hidden" });
   await page.reload();
-  await visibility.click();
+  await openCanvas(page);
   await activityFilter.check();
   await visibility.press("Escape");
   const graph = call("telos", "graph");
@@ -977,7 +979,26 @@ try {
   const zoom = await prerequisitePage.getByRole("navigation", { name: "Canvas zoom" }).boundingBox();
   assert.ok(bounds.y + bounds.height <= desktopComposer.y);
   assert.ok(zoom.y + zoom.height <= desktopComposer.y || zoom.x + zoom.width <= desktopComposer.x);
-  await prerequisitePage.keyboard.press("Escape");
+  await prerequisitePage.waitForFunction(() => {
+    const bottom = document.querySelector("#canvas-tools").getBoundingClientRect().bottom;
+    const canvasTop = document.querySelector("#canvas").getBoundingClientRect().top;
+    const detailTop = document.querySelector("#panel").getBoundingClientRect().top;
+    return canvasTop >= bottom && canvasTop - bottom <= 1 && detailTop >= bottom;
+  });
+  const canvasDisclosure = prerequisitePage.locator("#canvas-menu");
+  const isExpanded = () => canvasDisclosure.evaluate((disclosure) => disclosure.open);
+  await prerequisitePage.getByRole("button", { name: "Zoom in", exact: true }).click();
+  assert.equal(await isExpanded(), true);
+  await prerequisitePage.getByRole("button", { name: "Fit", exact: true }).click();
+  assert.equal(await isExpanded(), true);
+  await prereqs.getByRole("button", { name: "azure-cutover Failed" }).press("Enter");
+  await prerequisitePage.getByRole("heading", { name: "azure-cutover", exact: true }).waitFor();
+  assert.equal(await isExpanded(), true);
+  await canvasDisclosure.locator("summary").press("Escape");
+  assert.equal(await isExpanded(), false);
+  await prerequisitePage.goto(intentUrl + "#" + encodeURIComponent(review));
+  await prerequisitePage.reload();
+  await prereqs.getByText("Prerequisites · 2", { exact: true }).waitFor();
   await prerequisitePage.setViewportSize({ width: 390, height: 520 });
   assert.equal(await prereqs.evaluate((drawer) => drawer.open), true);
   await prereqs.getByRole("button", { name: "azure-cutover Failed" }).waitFor();

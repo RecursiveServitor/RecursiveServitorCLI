@@ -18,6 +18,9 @@
 }
 body {
   margin: 0;
+  --header-height: 60px;
+  --canvas-tools-height: 0px;
+  --canvas-top: calc(var(--header-height) + var(--canvas-tools-height));
   --detail-min-width: 280px;
   --detail-max-width: min(680px, calc(100vw - 300px));
   --detail-width: clamp(var(--detail-min-width), var(--requested-detail-width, min(450px, 45vw)), var(--detail-max-width));
@@ -49,7 +52,7 @@ button:disabled {
   opacity: 0.55;
 }
 header {
-  height: 60px;
+  height: var(--header-height);
   position: fixed;
   inset: 0 0 auto;
   z-index: 7;
@@ -97,7 +100,7 @@ header .project-label {
 }
 #canvas {
   position: fixed;
-  inset: 60px 0 0;
+  inset: var(--canvas-top) 0 0;
   overflow: clip;
   touch-action: none;
   user-select: none;
@@ -519,7 +522,7 @@ aside {
   position: fixed;
   display: flex;
   flex-direction: column;
-  top: 74px;
+  top: calc(74px + var(--canvas-tools-height));
   right: 14px;
   bottom: 14px;
   z-index: 3;
@@ -566,7 +569,7 @@ aside {
 }
 #canvas-overview {
   position: fixed;
-  top: 68px;
+  top: calc(var(--canvas-top) + 8px);
   left: 16px;
   z-index: 2;
   display: grid;
@@ -637,14 +640,27 @@ aside {
 .header-menu[open] {
   z-index: 1;
 }
-.layout-options {
-  display: grid;
-  gap: 4px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--line);
+#canvas-tools {
+  position: fixed;
+  inset: var(--header-height) 0 auto;
+  min-width: 0;
+  max-height: max(44px, min(164px, calc(100dvh - var(--composer-height, 140px) - var(--header-height) - 96px)));
+  padding: 8px clamp(12px, 2vw, 22px);
+  gap: 6px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  border-width: 0 0 1px;
+  border-radius: 0;
+  box-shadow: none;
 }
-.layout-options button {
-  text-align: left;
+.layout-options, #visibility-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+#notices[open] {
+  z-index: 2;
 }
 #notices .menu-content {
   width: min(320px, calc(100vw - 24px));
@@ -736,7 +752,7 @@ select {
 }
 #notice {
   position: fixed;
-  top: 72px;
+  top: calc(72px + var(--canvas-tools-height));
   right: calc(16px + var(--detail-inset));
   max-width: min(440px, calc(100vw - 32px - var(--detail-inset)));
   display: flex;
@@ -800,12 +816,11 @@ select {
   }
 }
 @media (max-width: 700px) {
-  header {
-    height: 50px;
-    padding: 0 12px;
+  body {
+    --header-height: 50px;
   }
-  #canvas {
-    top: 50px;
+  header {
+    padding: 0 12px;
   }
   #composer:not([data-docked]) {
     top: calc(50% + 25px);
@@ -814,7 +829,7 @@ select {
     max-height: max(46px, 33dvh);
   }
   aside {
-    --detail-max-height: max(0px, min(70dvh, calc(100dvh - var(--composer-height, 140px) - 78px)));
+    --detail-max-height: max(0px, min(70dvh, calc(100dvh - var(--composer-height, 140px) - 78px - var(--canvas-tools-height))));
     width: 100%;
     min-width: 0;
     max-width: none;
