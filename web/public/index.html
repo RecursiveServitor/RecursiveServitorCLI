@@ -12,6 +12,17 @@
       ><span class="divider"></span
       ><span class="project-label">Project canvas</span>
       <button id="pending-retry" type="button" aria-label="Retry" hidden>Retry</button>
+      <details id="visibility" hidden>
+        <summary>Visibility</summary>
+        <div id="visibility-options" role="group" aria-label="Visible nodes">
+          <label><input id="show-active" type="checkbox" value="active"> Show active</label>
+          <label><input type="checkbox" value="activity"> Activity</label>
+          <label><input type="checkbox" value="pending"> Pending</label>
+          <label><input type="checkbox" value="blocked"> Blocked</label>
+          <label><input type="checkbox" value="completed"> Completed</label>
+          <label><input type="checkbox" value="cancelled"> Cancelled</label>
+        </div>
+      </details>
     </header>
     <main id="canvas" aria-label="Project graph">
       <div id="world">
@@ -50,18 +61,8 @@
       ><output id="zoom">100%</output
       ><button id="plus" aria-label="Zoom in">＋</button><i></i
       ><button id="fit" title="Fit selected cluster">Fit</button
-      ><button id="auto-layout" title="Arrange the visible graph">Auto-layout</button
-      ><details id="visibility">
-        <summary>Visibility</summary>
-        <div id="visibility-options" role="group" aria-label="Visible nodes">
-          <label><input id="show-active" type="checkbox" value="active"> Show active</label>
-          <label><input type="checkbox" value="activity"> Activity</label>
-          <label><input type="checkbox" value="pending"> Pending</label>
-          <label><input type="checkbox" value="blocked"> Blocked</label>
-          <label><input type="checkbox" value="completed"> Completed</label>
-          <label><input type="checkbox" value="cancelled"> Cancelled</label>
-        </div>
-      </details>
+      ><button id="arrange-now" title="Arrange the visible graph once">Arrange now</button
+      ><button id="auto-layout" aria-pressed="true" title="Automatically arrange when the visible graph changes">Auto-layout</button>
     </nav>
     <div id="canvas-overview">
       <section id="flow-progress" aria-label="Workflow progress" hidden></section>

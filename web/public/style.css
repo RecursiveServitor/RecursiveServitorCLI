@@ -52,7 +52,7 @@ header {
   height: 60px;
   position: fixed;
   inset: 0 0 auto;
-  z-index: 3;
+  z-index: 5;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -603,13 +603,15 @@ aside {
 }
 #visibility {
   position: relative;
-  margin: 0;
+  flex: none;
+  margin: 0 0 0 auto;
   border: 0;
   padding: 0;
 }
 #visibility summary {
   padding: 7px 8px;
   color: inherit;
+  border: 1px solid var(--line);
   border-radius: 8px;
 }
 #visibility summary:hover,
@@ -618,12 +620,12 @@ aside {
 }
 #visibility-options {
   position: absolute;
-  left: 0;
-  bottom: calc(100% + 6px);
+  right: 0;
+  top: calc(100% + 8px);
   display: grid;
   gap: 2px;
   min-width: max-content;
-  max-height: 45dvh;
+  max-height: max(44px, min(280px, calc(100dvh - var(--composer-height, 140px) - 80px)));
   overflow: auto;
   padding: 6px 9px;
   border: 1px solid var(--line);
@@ -641,21 +643,6 @@ aside {
 }
 #visibility-options input {
   accent-color: var(--green);
-}
-@media (max-width: 700px) {
-  #visibility-options {
-    left: auto;
-    right: 0;
-  }
-}
-@media (max-height: 520px) {
-  #visibility-options {
-    position: fixed;
-    top: 64px;
-    left: 12px;
-    right: auto;
-    bottom: auto;
-  }
 }
 h1,
 h2,
@@ -773,7 +760,7 @@ select {
     bottom: calc(var(--composer-height, 140px) + 24px);
   }
 }
-@media (max-width: 950px) {
+@media (max-width: 1160px) {
   nav {
     bottom: calc(var(--composer-height, 140px) + 24px);
   }

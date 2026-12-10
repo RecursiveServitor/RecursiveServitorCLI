@@ -578,6 +578,8 @@ try {
   });
   await page.reload();
   await task.waitFor();
+  await page.keyboard.press("Tab");
+  assert.equal(await visibility.evaluate((summary) => summary === document.activeElement), true);
   for (let i = 0; i < 3; i++) {
     await page.keyboard.press("Tab");
     assert.ok(await page.evaluate(() => {
@@ -915,7 +917,7 @@ try {
   const safety = "workflow:fixture-safety";
   const batch = "workflow:fixture-batch";
   const publish = "workflow:fixture-publish";
-  let azureState = "failed", showAcceptance = false;
+  let azureState = "failed", showAcceptance = false, linkSafety = false, showAudit = false;
   await prerequisitePage.route("**/api/graph", (route) => route.fulfill({ json: {
     project: "prerequisite-ui-fixture",
     nodes: [
@@ -924,6 +926,7 @@ try {
       { key: safety, kind: "workflow", title: "refresh-safety", state: "done" },
       { key: review, kind: "workflow", title: "release-evidence", state: "waiting" },
       { key: publish, kind: "workflow", title: "publish", state: "waiting" },
+      ...(showAudit ? [{ key: "workflow:audit", kind: "workflow", title: "Audit", state: "waiting" }] : []),
     ],
     edges: [
       { from: batch, to: azure, relation: "planned" },
@@ -932,6 +935,8 @@ try {
       { from: batch, to: review, relation: "planned" },
       { from: review, to: publish, relation: "prerequisite" },
       ...(showAcceptance ? [{ from: publish, to: batch, relation: "supports acceptance" }] : []),
+      ...(linkSafety ? [{ from: azure, to: safety, relation: "prerequisite" }] : []),
+      ...(showAudit ? [{ from: publish, to: "workflow:audit", relation: "prerequisite" }] : []),
     ],
   } }));
   await prerequisitePage.route("**/api/nodes/*", (route) => route.fulfill({ json: { state: "waiting" } }));
@@ -991,16 +996,37 @@ try {
   const autoLayout = prerequisitePage.getByRole("button", { name: "Auto-layout", exact: true });
   await autoLayout.waitFor();
   assert.deepEqual((await layout())[review], { x: -600, y: 120 });
-  await autoLayout.press("Enter");
+  const arrange = prerequisitePage.getByRole("button", { name: "Arrange now", exact: true });
+  await arrange.press("Enter");
   const arranged = await layout();
   for (const [from, to] of [[batch, azure], [azure, review], [safety, review], [review, publish]])
     assert.ok(arranged[to].x - arranged[from].x >= 208);
   assert.equal(new Set(Object.values(arranged).map(({ x, y }) => x + ":" + y)).size, 5);
+  assert.equal(await autoLayout.getAttribute("aria-pressed"), "true");
   await autoLayout.click();
-  assert.deepEqual(await layout(), arranged);
+  assert.equal(await autoLayout.getAttribute("aria-pressed"), "false");
   await prerequisitePage.reload();
   await autoLayout.waitFor();
+  assert.equal(await autoLayout.getAttribute("aria-pressed"), "false");
   assert.deepEqual(await layout(), arranged);
+  linkSafety = true;
+  await prerequisitePage.waitForFunction(() => document.querySelectorAll("#edges path").length === 7);
+  assert.deepEqual(await layout(), arranged);
+  await arrange.click();
+  const linked = await layout();
+  assert.ok(linked[safety].x - linked[azure].x >= 208);
+  assert.equal(await autoLayout.getAttribute("aria-pressed"), "false");
+  await autoLayout.click();
+  linkSafety = false;
+  await prerequisitePage.waitForFunction(({ key, safety, x }) =>
+    JSON.parse(localStorage.getItem(key)).positions[safety].x === x,
+    { key: layoutKey, safety, x: arranged[safety].x });
+  showAudit = true;
+  await prerequisitePage.waitForFunction(({ key, publish }) => {
+    const { positions } = JSON.parse(localStorage.getItem(key));
+    return positions["workflow:audit"]?.x - positions[publish].x >= 208 &&
+      positions["workflow:audit"].y >= 0;
+  }, { key: layoutKey, publish });
   const colors = await prerequisitePage.evaluate(() => {
     const fixture = document.createElement("div");
     fixture.hidden = true;
@@ -1068,7 +1094,13 @@ try {
   const track = (i) => progressPage.locator('.node[data-key="workflow:track-' + i + '"]');
   await menu.click();
   const menuBounds = await progressPage.locator("#visibility-options").boundingBox();
-  assert.ok(menuBounds.y >= 0 && menuBounds.y + menuBounds.height <= 480);
+  const composerBounds = await progressPage.locator("#composer").boundingBox();
+  assert.ok(menuBounds.y >= 0 && menuBounds.y + menuBounds.height <= composerBounds.y);
+  await progressPage.setViewportSize({ width: 976, height: 358 });
+  const shortMenu = await progressPage.locator("#visibility-options").boundingBox();
+  const shortComposer = await progressPage.locator("#composer").boundingBox();
+  assert.ok(shortMenu.y + shortMenu.height <= shortComposer.y);
+  await progressPage.setViewportSize({ width: 390, height: 480 });
   const movement = await progressPage.evaluate(async () => {
     const node = document.querySelector('[data-key="workflow:track-9"]');
     const checkbox = document.querySelector('#visibility-options input[value="completed"]');
@@ -1141,8 +1173,27 @@ try {
   assert.equal(await filter("Pending").isChecked(), true);
   await progressPage.close();
 
+  const narrowPage = await ctx.newPage();
+  await narrowPage.setViewportSize({ width: 360, height: 480 });
+  const chain = Array.from({ length: 12 }, (_, i) =>
+    ({ key: "workflow:chain-" + i, kind: "workflow", title: "Stage " + i, state: "waiting" }));
+  await narrowPage.route(graphUrl, (route) => route.fulfill({ json: {
+    project: "narrow-layout-fixture",
+    nodes: chain,
+    edges: chain.slice(1).map((next, i) =>
+      ({ from: chain[i].key, to: next.key, relation: "prerequisite" })),
+  } }));
+  await narrowPage.goto(intentUrl);
+  await narrowPage.getByRole("button", { name: "Fit", exact: true }).click();
+  assert.equal(await narrowPage.locator(".node").evaluateAll((nodes) =>
+    nodes.every((node) => {
+      const bound = node.getBoundingClientRect();
+      return bound.left >= 0 && bound.right <= innerWidth;
+    })), true);
+  await narrowPage.close();
+
   console.log(
-    "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, workflow decisions, prerequisite status and focus, canvas notifications and node colors, saved automatic layout, and animated visibility reflow and progress across ten parallel tracks",
+    "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, workflow decisions, prerequisite status and focus, canvas notifications and node colors, saved automatic layout, animated visibility reflow and progress across ten parallel tracks, and automatic layout on live graph changes",
   );
 } finally {
   await browser?.close();

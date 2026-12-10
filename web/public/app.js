@@ -10,12 +10,16 @@ const canvas = $("canvas"),
   retryHome = pendingRetry.parentElement,
   visibilityControl = $("visibility");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const minimumZoom = 0.02;
 const defaultVisibility = { active: false, activity: false, pending: true, blocked: true, completed: true, cancelled: true };
 let graph = { nodes: [], edges: [] },
   project = "",
   positions = {},
   view,
   layoutMotion = null,
+  automaticLayout = true,
+  layoutPending = false,
+  renderedTopology = "",
   selected = "",
   current = null,
   detailToken = 0,
@@ -212,7 +216,7 @@ function focusNode(k) {
 }
 function zoom(f, x = canvas.clientWidth / 2, y = canvas.clientHeight / 2) {
   stopLayoutMotion(true);
-  const z = Math.max(0.22, Math.min(2, view.z * f)),
+  const z = Math.max(minimumZoom, Math.min(2, view.z * f)),
     r = z / view.z;
   view = { x: x - (x - view.x) * r, y: y - (y - view.y) * r, z };
   camera();
@@ -249,7 +253,7 @@ function fittedView(keys) {
       ? panel.getBoundingClientRect().top
       : composer.getBoundingClientRect().top,
     ch = overlayTop - canvas.getBoundingClientRect().top;
-  const z = Math.max(0.22, Math.min(1.25, (cw - 52) / w, (ch - 60) / h));
+  const z = Math.max(minimumZoom, Math.min(1.25, (cw - 52) / w, (ch - 60) / h));
   return { x: (cw - w * z) / 2 - x * z, y: (ch - h * z) / 2 - y * z, z };
 }
 function autoLayout() {
@@ -561,8 +565,15 @@ function draw(arrange) {
   waiting.replaceChildren(...decisions.map((n) => btn(n.title, () => openNode(n.key))));
   const { running, traces } = activity;
   shown = visibleNodes(running, activity.waiting);
-  const reflow = arrange === "always" || (arrange === "visibility" &&
-    (previous.size !== shown.size || [...shown].some((key) => !previous.has(key))));
+  const topology = signature([
+    [...shown].sort(),
+    graph.edges.filter(({ from, to }) => shown.has(from) && shown.has(to))
+      .map(({ from, to, relation }) => JSON.stringify([from, to, relation])).sort(),
+  ]);
+  if (arrange === "update" && automaticLayout && topology !== renderedTopology && !briefAnchor)
+    layoutPending = true;
+  renderedTopology = topology;
+  const reflow = arrange === "always" || (layoutPending && !pointers.size);
   const from = reflow ? new Map([...previous].map((key) => [key, { ...displayPosition(key) }])) : null;
   const startView = layoutMotion?.view ?? view;
   const highlighted = new Set(traces.flatMap(({ source, owners }) =>
@@ -636,10 +647,12 @@ function draw(arrange) {
     b.remove();
   }
   $("tools").hidden = !graph.nodes.some((n) => !n.archived);
+  visibilityControl.hidden = $("tools").hidden;
   composer.toggleAttribute("data-docked", graph.nodes.length > 0);
   composer.hidden = false;
   updateComposer();
   if (reflow) {
+    layoutPending = false;
     autoLayout();
     view = fittedView(shown);
     moveLayout(from, startView);
@@ -1561,13 +1574,20 @@ $("close").onclick = closePanel;
 $("minus").onclick = () => zoom(0.8);
 $("plus").onclick = () => zoom(1.25);
 $("fit").onclick = fit;
-$("auto-layout").onclick = () => draw("always");
+$("arrange-now").onclick = () => draw("always");
+$("auto-layout").onclick = () => {
+  automaticLayout = !automaticLayout;
+  $("auto-layout").setAttribute("aria-pressed", String(automaticLayout));
+  save(localStorage, "auto-layout", automaticLayout);
+  if (automaticLayout) draw("always");
+  else layoutPending = false;
+};
 visibilityControl.onchange = (event) => {
   const input = event.target;
   if (input.type !== "checkbox" || !Object.hasOwn(defaultVisibility, input.value)) return;
   visibility[input.value] = input.checked;
   save(localStorage, "visibility", visibility);
-  draw("visibility");
+  draw("update");
 };
 document.addEventListener("pointerdown", (event) => {
   if (visibilityControl.open && !visibilityControl.contains(event.target))
@@ -1652,8 +1672,8 @@ canvas.onpointercancel = canvas.onpointerup = (e) => {
     positions[dropped.k] = dropped.origin;
     if (dropped.spec) reviseSpec(dropped.spec);
     else dropDecision(dropped.decision);
-    draw();
   }
+  if (dropped || layoutPending) draw();
   remember();
   setTimeout(() => {
     muteClick = false;
@@ -1736,6 +1756,9 @@ async function refresh() {
         document.querySelector(".project-label").textContent =
           next.project_name ?? "Project canvas";
         visibility = { ...defaultVisibility, ...read(localStorage, "visibility", {}) };
+        automaticLayout = read(localStorage, "auto-layout", true);
+        layoutPending = false;
+        $("auto-layout").setAttribute("aria-pressed", String(automaticLayout));
         visibilityControl.open = false;
         for (const input of visibilityControl.querySelectorAll("input"))
           input.checked = !!visibility[input.value];
@@ -1749,7 +1772,7 @@ async function refresh() {
         // Restore the destination independently of the selected graph node.
         setComposer(read(sessionStorage, "compose_target", null));
       }
-      draw();
+      draw(first ? undefined : "update");
       remember();
       if (first && location.hash) {
         const k = decodeURIComponent(location.hash.slice(1));
