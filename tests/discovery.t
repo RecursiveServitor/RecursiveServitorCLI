@@ -12,7 +12,7 @@ printf '#!/bin/sh\ncat\n' > providers/my-agent
 printf '#!/bin/sh\nexit 3\n' > providers/other
 touch providers/disabled
 chmod +x at providers/my-agent providers/other
-echo '1..8'
+echo '1..11'
 ./schedule my-agent task 1 1 > result
 grep -q 'schedule --provider my-agent' result
 grep 'Available providers:' result | grep -qw other
@@ -77,3 +77,43 @@ test ! -s workspaces
 "$root/bin/servitor" run --help > controller-help
 grep -Fq 'run {show|sessions} RUN_ID' controller-help
 echo 'ok 8 - workspace list and controller run route from the top level'
+
+mkdir -p 'project one/.servitor/providers' 'project one/src' 'project two/.servitor/providers'
+git -C 'project one' init -q
+git -C 'project two' init -q
+for project in 'project one' 'project two'; do
+  printf '#!/bin/sh\necho "%s"\ncat\n' "$project" > "$project/.servitor/providers/reviewer"
+  chmod +x "$project/.servitor/providers/reviewer"
+done
+printf '#!/bin/sh\nexec "$SERVITOR_BUILTIN_PROVIDERS/my-agent" "$@"\n' > 'project one/.servitor/providers/alias'
+printf '#!/bin/sh\necho project-override\ncat\n' > 'project one/.servitor/providers/my-agent'
+chmod +x 'project one/.servitor/providers/'{alias,my-agent}
+(
+  cd 'project one/src'
+  "$tmp/schedule" reviewer task 1 1 > "$tmp/project-result"
+  grep -Fxq 'project one' "$tmp/project-result"
+  grep -Eq '^.*Available providers:.*\breviewer\b' "$tmp/project-result"
+  "$tmp/schedule" my-agent task 1 0 | grep -Fxq project-override
+)
+(cd 'project two'; "$tmp/schedule" reviewer task 1 0) | grep -Fxq 'project two'
+if ./schedule reviewer task 1 0 2>/dev/null; then exit 1; fi
+echo 'ok 9 - project names are scoped by checkout and shadow bundled names'
+
+(
+  cd 'project one'
+  SERVITOR_OTHER_FALLBACK=reviewer "$tmp/schedule" other task 1 0 > "$tmp/project-result"
+  grep -Fxq 'project one' "$tmp/project-result"
+  "$tmp/schedule" alias task 1 0
+  test -s input-1
+)
+echo 'ok 10 - bundled adapters can fall back to project adapters and project aliases can call bundled adapters'
+
+printf '#!/bin/sh\nexit 3\n' > 'project one/.servitor/providers/reviewer'
+(
+  cd 'project one'
+  SERVITOR_REVIEWER_FALLBACK=my-agent "$tmp/schedule" reviewer task 1 0 > "$tmp/project-result"
+  grep -Fxq project-override "$tmp/project-result"
+  SERVITOR_REVIEWER_FALLBACK=alias "$tmp/schedule" reviewer task 1 0
+  test -s input-1
+)
+echo 'ok 11 - project fallback resolves through the same provider list'

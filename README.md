@@ -23,7 +23,7 @@ For a Git project, follow the [actualization walkthrough](docs/actualization.md)
 
 ## Providers
 
-A provider is an executable adapter in `providers/`. The scheduler runs it in the submitting directory and sends the assembled prompt on standard input. It captures stdout and stderr together and uses the adapter’s exit status to decide whether to invoke a fallback.
+A provider is an executable adapter. Put project adapters in `.servitor/providers/` at the Git checkout root or, for a plain directory, in the directory where you run Servitor. A project adapter takes precedence over a bundled adapter with the same name. The scheduler sends the assembled prompt on standard input and uses the adapter’s exit status to decide whether to invoke a fallback.
 
 The bundled Codex adapters provide distinct execution strategies:
 
@@ -36,7 +36,14 @@ The bundled Codex adapters provide distinct execution strategies:
 
 Select an adapter with `--provider`, for example `--provider codex-sol-medium`. The adapters above inherit the native Codex sandbox and approval configuration. All GPT-6.2 adapters require Codex CLI 0.166.0 or later and access to the selected model.
 
-To add a provider, place its adapter in `providers/` and mark it executable. For example, `chmod +x providers/my-agent` makes `servitor schedule --provider my-agent --prompt "Review the changes" --generation 1 --countdown 0` available. ServitorCLI discovers adapters before each submission and lists them in delegation instructions. Use lowercase ASCII letters or digits, optionally separated by single hyphens or underscores.
+Use lowercase ASCII letters or digits in provider names, optionally separated by single hyphens or underscores. For example, save this as `.servitor/providers/reviewer` and mark it executable with `chmod +x .servitor/providers/reviewer`.
+
+```sh
+#!/bin/sh
+exec "$SERVITOR_BUILTIN_PROVIDERS/codex-sol-medium" "$@"
+```
+
+Select it with `servitor schedule --provider reviewer` or name it in a workflow's provider field. Servitor discovers providers before each submission and lists them in delegation instructions. Fallback, resume, and reassignment use the same names. If a resume resolves to a different adapter path, it starts a fresh provider session with the supplied context. When the controller dispatches into a managed workspace, the adapter comes from the controller's project configuration and runs in the task workspace.
 
 ## Use from any project
 

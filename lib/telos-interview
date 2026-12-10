@@ -5,6 +5,7 @@ use FindBin;
 use lib $FindBin::Bin;
 use TelosInterview;
 use Actualization ();
+use ProviderAdapter ();
 use TelosObligations ();
 use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
 use Encode qw(decode FB_CROAK);
@@ -53,8 +54,7 @@ sub start {
     my $target = $prior ? $prior->{refs}{delivery_target} : $cfg && $cfg->{mode} ? $cfg->{target} : undef;
     my $provider = defined($target) ? ($prior ? $prior->{refs}{interpreter_provider} : $cfg->{provider}) : 'codex';
     my $refs = {brief=>markdown('brief-file'),interpreter_provider=>$o{provider} // $provider};
-    die "Unknown interpreter provider\n" unless $refs->{interpreter_provider} =~ /\A[a-z0-9]+(?:[-_][a-z0-9]+)*\z/
-        && -x "$TelosInterview::root/providers/$refs->{interpreter_provider}";
+    die "Unknown interpreter provider\n" unless ProviderAdapter::path($refs->{interpreter_provider});
     if (defined $o{'spec-id'}) {
         die "--title applies to new specs\n" if defined $o{title};
         my ($spec) = TelosInterview::rows('telos','spec','show','--id',need('spec-id'),'--revision',need('expected'));

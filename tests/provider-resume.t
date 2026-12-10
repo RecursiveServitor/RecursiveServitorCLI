@@ -57,7 +57,7 @@ check_attempts() {
       die "wrong source" if grep { ($_->{source_attempt_id} // "-") ne $ENV{EXPECT_SOURCE} } @rows;
     }'
 }
-echo '1..5'
+echo '1..7'
 SCENARIO=initial "$cli" schedule --provider codex --prompt original --generation 1 --countdown 0 > output 2>log
 origin=$(run_id)
 source=$("$cli" run sessions "$origin" | perl -MJSON::PP -ne 'print decode_json($_)->{attempt_id}')
@@ -102,3 +102,22 @@ if "$cli" schedule --resume-attempt 0966a285-d266-4f4f-a7f3-cd68a9c13123 \
 fi
 grep -q 'known provider attempt' log
 echo 'ok 5 - unknown attempt is rejected before scheduling'
+
+mkdir -p .servitor/providers
+printf '#!/bin/sh\nexec "$SERVITOR_BUILTIN_PROVIDERS/codex" "$@"\n' > .servitor/providers/reviewer
+chmod +x .servitor/providers/reviewer
+SCENARIO=initial "$cli" schedule --provider reviewer --prompt original --generation 1 --countdown 0 > output 2>log
+source=$("$cli" run sessions "$(run_id)" | perl -MJSON::PP -ne 'print decode_json($_)->{attempt_id}')
+: > calls
+SCENARIO=resume continue_run > output 2>log
+[ "$(cat calls)" = resume ]
+EXPECT_MODES=resumed EXPECT_HANDLES=$ORIGINAL EXPECT_SOURCE=$source check_attempts "$(run_id)"
+echo 'ok 6 - resume inherits and resolves a project provider by its semantic name'
+
+mkdir -p another/.servitor/providers
+cp .servitor/providers/reviewer another/.servitor/providers/reviewer
+: > calls
+(cd another; SCENARIO=resume "$cli" schedule --resume-attempt "$source" --prompt separate --generation 1 --countdown 0) > output 2>log
+[ "$(cat calls)" = fresh ]
+EXPECT_MODES=fresh EXPECT_HANDLES=$FRESH EXPECT_SOURCE=$source check_attempts "$(run_id)"
+echo 'ok 7 - another project with the same provider name starts a fresh session'

@@ -171,6 +171,9 @@ case $action in
       provider=$(quote "$1")
       job_sql="INSERT INTO provider_attempts(attempt_id,run_id,provider,started_at)
                VALUES($attempt,$id,$provider,unixepoch());"
+      if [[ -n ${6:-} ]]; then
+        job_sql+="INSERT INTO provider_attempt_paths(attempt_id,path) VALUES($attempt,$(quote "$6"));"
+      fi
     fi
     if [[ $action == job_exit && -n ${SERVITOR_JOB_ID:-} ]]; then
       job_sql="UPDATE jobs SET exit_status=$(quote \"$1\") WHERE run=$id;"
@@ -204,6 +207,7 @@ CREATE TABLE IF NOT EXISTS provider_attempts(
   ended_at INTEGER, exit_status INTEGER
 );
 CREATE INDEX IF NOT EXISTS attempts_by_run ON provider_attempts(run_id);
+CREATE TABLE IF NOT EXISTS provider_attempt_paths(attempt_id TEXT PRIMARY KEY, path TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_continuations(run_id TEXT PRIMARY KEY, source_attempt_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS provider_resume_modes(attempt_id TEXT PRIMARY KEY, mode TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS workspace_runs(run TEXT PRIMARY KEY,gate TEXT NOT NULL);

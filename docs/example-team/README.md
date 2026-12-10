@@ -4,7 +4,7 @@ Try this in a disposable Git repository. The example task is to change one line 
 
 ## Provider setup
 
-A role file supplies instructions. A provider name selects an executable in the ServitorCLI installation. These example aliases are relative symlinks to bundled adapters. You can point them at your own adapters without changing the role files.
+A role file supplies instructions. A provider name selects an executable from the project's `.servitor/providers/` or the ServitorCLI installation. These aliases call bundled adapters. You can change their mappings independently of the role files.
 
 | Provider | Example adapter | When to use it |
 | --- | --- | --- |
@@ -14,27 +14,30 @@ A role file supplies instructions. A provider name selects an executable in the 
 | `reviewer` | `codex-sol-medium` | Independent review of the proposed commit |
 | `integrator` | `codex-sol-medium` | Apply an accepted commit to the target branch |
 
-From a shell with the ServitorCLI checkout's `bin` on PATH and its provider CLI configured for unattended use, run this once. Existing provider names can keep their local mappings.
+From a shell with the ServitorCLI checkout's `bin` on PATH and its provider CLI configured for unattended use, create the example project and its provider aliases.
 
 ```sh
 export SERVITOR_ROOT="$(dirname "$(dirname "$(realpath "$(command -v servitor)")")")"
-(
-  cd "$SERVITOR_ROOT/providers" || exit 1
-  ln -s codex-astra-high orchestrator
-  ln -s codex-sol-medium worker
-  ln -s codex-astra-high worker-high
-  ln -s codex-sol-medium reviewer
-  ln -s codex-sol-medium integrator
-)
+export TEAM_REPO="$(mktemp -d)"
+cd "$TEAM_REPO"
+git init -q -b main
+mkdir -p .servitor/providers
+provider_alias() {
+  printf '#!/bin/sh\nexec "$SERVITOR_BUILTIN_PROVIDERS/%s" "$@"\n' "$2" > ".servitor/providers/$1"
+  chmod +x ".servitor/providers/$1"
+}
+provider_alias orchestrator codex-astra-high
+provider_alias worker codex-sol-medium
+provider_alias worker-high codex-astra-high
+provider_alias reviewer codex-sol-medium
+provider_alias integrator codex-sol-medium
 ```
 
 ## Run the example
 
 ```sh
 export TEAM_ROLES="$SERVITOR_ROOT/docs/example-team/roles"
-export TEAM_REPO="$(mktemp -d)"
 cd "$TEAM_REPO"
-git init -q -b main
 printf '#!/bin/sh\necho hello\n' > greet
 chmod +x greet
 git add greet

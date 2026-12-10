@@ -27,7 +27,7 @@ Usage: servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --role PATH 
        servitor schedule --reuse [--provider NAME] [--role PATH ...] [--file PATH ...] [--name LABEL] [--at TIME] [--prompt TEXT] [--countdown N|unbounded]
        servitor job [--resource build-test] --command CMD [--arg ARG ...] | servitor schedule [OPTIONS] --provider NAME --continue
 
-  --provider NAME   Select an installed provider (overrides the inherited provider with --reuse).
+  --provider NAME   Select a project or bundled provider (overrides the inherited provider with --reuse).
   --prompt TEXT     Optional with --role. Set the task, or append a handoff instruction with --reuse.
   --generation N    Root's starting generation (0 or greater). If omitted, prompt for it.
   --countdown N|unbounded
@@ -104,14 +104,15 @@ if [[ -v options[--after-job] ]]; then
 fi
 at_time=${at_time:-now + 1 minute}
 scheduler=$(realpath -- "$0")
-provider_dir=${scheduler%/*}/providers
+export SERVITOR_BUILTIN_PROVIDERS=${scheduler%/*}/providers
 providers=()
-for adapter in "$provider_dir"/*; do
+declare -A provider_paths=()
+while IFS= read -r -d '' adapter; do
   name=${adapter##*/}
-  [[ $name =~ ^[a-z0-9]+([-_][a-z0-9]+)*$ && -f $adapter && -x $adapter ]] || continue
   providers+=("$name")
-done
-(("${#providers[@]}")) || fail "No executable providers in $provider_dir."
+  provider_paths[$name]=$adapter
+done < <(perl -I"${scheduler%/*}/lib" -MProviderAdapter -e 'print "$_\0" for ProviderAdapter::available()')
+(("${#providers[@]}")) || fail 'No executable project or bundled providers.'
 require_provider() {
   local candidate
   for candidate in "${providers[@]}"; do
@@ -214,7 +215,7 @@ fi
 SERVITOR_GENERATION=$generation
 SERVITOR_COUNTDOWN=$countdown
 cli=${scheduler%/*}/bin/servitor
-SERVITOR_WORKER=$provider_dir/$provider
+SERVITOR_WORKER=${provider_paths[$provider]}
 fallback_key=${provider^^}
 fallback_key=SERVITOR_${fallback_key//-/__}_FALLBACK
 fallback=${!fallback_key:-}
@@ -222,7 +223,8 @@ if [[ -n $fallback ]]; then
   require_provider "$fallback"
   [[ $fallback != "$provider" ]] || fail 'Fallback must be a different provider.'
 fi
-export SERVITOR_FALLBACK=$fallback
+export SERVITOR_FALLBACK=
+if [[ -n $fallback ]]; then SERVITOR_FALLBACK=${provider_paths[$fallback]}; fi
 if [ "$countdown" = 0 ]; then
   delegation='This is a leaf. Finish the task yourself.'
 else
@@ -525,6 +527,7 @@ retry_delay=5
 source_attempt=
 source_provider=
 source_handle=
+source_path=
 if [ -f "$SERVITOR_RUN_DIR/source-attempt" ]; then
   read -r source_attempt < "$SERVITOR_RUN_DIR/source-attempt"
   source=$(sqlite3 -batch -bail -readonly -cmd '.timeout 10000' -separator "$(printf '\t')" \
@@ -533,6 +536,9 @@ if [ -f "$SERVITOR_RUN_DIR/source-attempt" ]; then
   IFS="$(printf '\t')" read -r source_provider source_handle <<SOURCE
 $source
 SOURCE
+  source_path=$(sqlite3 -batch -bail -readonly -cmd '.timeout 10000' \
+    "${XDG_STATE_HOME:-$HOME/.local/state}/servitor/runs.sqlite3" \
+    "SELECT path FROM provider_attempt_paths WHERE attempt_id='$source_attempt'")
 fi
 while :; do
   cat -- "$SERVITOR_CALLER_PROMPT" "$SERVITOR_RUN_DIR/footer" > "$input"
@@ -545,7 +551,7 @@ while :; do
     fi
   fi
   read -r attempt < /proc/sys/kernel/random/uuid
-  record provider "${worker##*/}" "$output" 0 "$$" "$attempt"
+  record provider "${worker##*/}" "$output" 0 "$$" "$attempt" "$worker"
   status=0
   result_file=
   if [ -f "$SERVITOR_RUN_DIR/structured" ]; then
@@ -554,10 +560,15 @@ while :; do
   contract_file=
   if [ -f "$SERVITOR_RUN_DIR/result-contract" ]; then contract_file="$SERVITOR_RUN_DIR/result-contract"; fi
   invoke_provider() {
+    local resume_handle=
+    if [ "$source_path" = "$worker" ] ||
+       { [ -z "$source_path" ] && [ "${worker%/*}" = "$SERVITOR_BUILTIN_PROVIDERS" ]; }; then
+      resume_handle=$source_handle
+    fi
     SERVITOR_RESULT_CONTRACT="$contract_file" \
     SERVITOR_RESULT_FILE="$result_file" \
   SERVITOR_RESUME_PROVIDER="$source_provider" \
-    SERVITOR_RESUME_HANDLE="$source_handle" \
+    SERVITOR_RESUME_HANDLE="$resume_handle" \
     SERVITOR_ATTEMPT_ID="$attempt" SERVITOR_WORKER="$worker" \
     "$worker" < "$input"
   }
@@ -620,7 +631,7 @@ while :; do
   fi
   record provider_error "${worker##*/} exited $status" "$output" 0 "$$"
   if [ -n "$fallback" ]; then
-    worker=${worker%/*}/$fallback
+    worker=$fallback
     fallback=
     retry_delay=5
     continue

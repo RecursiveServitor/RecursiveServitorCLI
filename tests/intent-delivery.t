@@ -126,10 +126,15 @@ print {$out} encode_json({result=>{$outcome=>{refs=>$result,extra_refs=>[]}}});
 close $out or die $!;
 MOCK
 chmod(0700,"$dir/at","$dir/codex")==2 or die $!;
-make_path('.servitor');
+make_path('.servitor/providers');
+put('.servitor/providers/delivery', <<'ALIAS');
+#!/bin/sh
+exec "$SERVITOR_BUILTIN_PROVIDERS/codex" "$@"
+ALIAS
+chmod 0700, '.servitor/providers/delivery' or die $!;
 sub configure {
     my ($branch)=@_;
-    put('.servitor/actualization.json',encode_json({mode=>'approved-specs',target=>"refs/heads/$branch",provider=>'codex',parallel=>2}));
+    put('.servitor/actualization.json',encode_json({mode=>'approved-specs',target=>"refs/heads/$branch",provider=>'delivery',parallel=>2}));
 }
 my @start = (qw(telos interview start --id intent --title Output --brief-file),"$dir/brief");
 configure('delivery');

@@ -2,6 +2,7 @@
 use strict;
 use warnings;
 use Cwd qw(abs_path);
+use File::Path qw(make_path);
 use File::Temp qw(tempdir);
 use FindBin;
 use lib "$FindBin::Bin/../lib";
@@ -121,6 +122,9 @@ print encode_json({type=>'thread.started',thread_id=>'1d758e82-2abd-4c12-8fa9-e7
 PROVIDER
 chmod 0700, 'at','codex' or die $!;
 symlink 'codex','copilot' or die $!;
+make_path('.servitor/providers');
+put('.servitor/providers/reviewer', "#!/bin/sh\nexec \"\$SERVITOR_BUILTIN_PROVIDERS/copilot\" \"\$@\"\n");
+chmod 0700, '.servitor/providers/reviewer' or die $!;
 put('md',"Work instructions\n");
 my $spec = one(qw(telos spec publish --title Task --body-file md));
 sub work {
@@ -177,9 +181,9 @@ my $expected = "[Role: roles/common.md]\n$common\n\n[Role: roles/worker.md]\n$wo
 is(prefix('reassigned',0,'codex'),$expected,'restart after preparation delivers the exact pinned prefix');
 is(one(qw(run show),$id)->{state},'failed','outgoing provider failed before reassignment');
 
-my $assign = one(qw(action reassign),$id,qw(--expected-launch),$id,qw(--provider copilot));
+my $assign = one(qw(action reassign),$id,qw(--expected-launch),$id,qw(--provider reviewer));
 isnt($assign->{launch_id},$id,'reassignment issues a new launch identity');
-is_deeply(one(qw(action reassign),$id,qw(--expected-launch),$id,qw(--provider copilot)),$assign,'lost reassignment response replays');
+is_deeply(one(qw(action reassign),$id,qw(--expected-launch),$id,qw(--provider reviewer)),$assign,'lost reassignment response replays');
 is($assign->{role_bundle_digest},$binding->{digest},'replacement receipt retains the binding digest');
 state('reassigned',0,'launch_requested');
 my $assigned = one(qw(action show),$id)->{data};
@@ -187,7 +191,7 @@ is_deeply($assigned->{role_binding},$binding,'reassignment preserves the activit
 is(scalar rows(qw(queue first --id),$assigned->{queue_id},qw(--claim-token),$id),0,'old claim is fenced');
 ok(one(qw(queue first --id),$assigned->{queue_id},qw(--claim-token),$assign->{launch_id}),'new launch owns the existing queue item');
 state('reassigned',0,'applied');
-is(prefix('reassigned',0,'copilot'),$expected,'fresh replacement provider receives identical pinned bytes');
+is(prefix('reassigned',0,'copilot'),$expected,'project-local replacement provider receives identical pinned bytes');
 is(one(qw(action show),$id)->{data}{result}{role_bundle_digest},$binding->{digest},'result links to the role digest');
 
 put('roles/worker.md',$worker);

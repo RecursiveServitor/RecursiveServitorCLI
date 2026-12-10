@@ -21,6 +21,7 @@ use TelosInterview ();
 use TelosDelivery ();
 use Actualization ();
 use ProviderCommand;
+use ProviderAdapter ();
 use RoleBinding ();
 
 my $help = <<'HELP';
@@ -575,9 +576,7 @@ sub reassign_action {
     my $replacement = {from=>$from, to=>uuid(), requested=>$requested};
     if (defined $opt{provider}) {
         my $provider = $opt{provider};
-        die "Unknown reassignment provider\n"
-            unless $provider =~ /\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\z/ && -x "$FindBin::Bin/providers/$provider"
-                && -f _;
+        die "Unknown reassignment provider\n" unless ProviderAdapter::path($provider);
         $replacement->{provider} = $provider;
     } elsif (defined $opt{executor}) {
         @{$replacement}{qw(executor executor_digest)} = pin_executor($opt{executor});
@@ -799,7 +798,10 @@ sub advance {
             my @contract = $d->{result_contract} ? ('--result-contract',$utf8->encode($d->{result_contract})) : ();
             my @resume = $d->{source_attempt} ? ('--resume-attempt',$d->{source_attempt}) : ();
             my $before = abs_path('.');
+            my $provider_project = ProviderAdapter::project_root();
             chdir $d->{cwd} or die "Dispatch checkout: $!\n";
+            local $ENV{SERVITOR_PROVIDER_PROJECT} = $provider_project;
+            local $ENV{SERVITOR_PROVIDER_WORKSPACE} = Runs::project();
             local $ENV{SERVITOR_WORKSPACE_GATE} = $run_dir if $d->{task} || $d->{role_binding};
             local $ENV{SERVITOR_CONTROL_PROJECT} = $scope if $d->{task} || $d->{role_binding};
             my $receipt = eval { component('schedule','--json','--launch-key',$launch,'--result-json',@contract,@roles,

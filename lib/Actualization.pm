@@ -6,6 +6,7 @@ use Encode qw(encode_utf8);
 use File::Temp;
 use JSON::PP;
 use ProjectScope;
+use ProviderAdapter ();
 use Runs;
 use ServitorRunner;
 use TelosDelivery;
@@ -37,7 +38,7 @@ sub configuration {
     die "Invalid actualization configuration\n" unless ref($cfg) eq 'HASH'
         && (exists($cfg->{mode}) ? ($cfg->{mode} // '') eq 'approved-specs' && !exists($cfg->{spec_id})
             : TelosObligations::token($cfg->{spec_id})) && parse_ref($cfg->{target})
-        && TelosObligations::token($cfg->{provider}) && -x "$root/providers/$cfg->{provider}";
+        && ProviderAdapter::path($cfg->{provider});
     $cfg->{parallel} //= 2;
     die "Invalid actualization parallel limit\n" unless $cfg->{parallel} =~ /\A[1-9][0-9]?\z/;
     return $cfg;
@@ -131,8 +132,7 @@ sub policy {
     my $definition = $i->{definition};
     return unless $i->{revision} == 1 && ($definition eq $parent || $definition eq $child);
     my $r = $i->{refs};
-    die "Invalid recorded actualization target or provider\n" unless TelosObligations::token($r->{provider})
-        && -x "$root/providers/$r->{provider}";
+    die "Invalid recorded actualization target or provider\n" unless ProviderAdapter::path($r->{provider});
     my $legacy = { %$i, definition=>$TelosDelivery::definition,
         id=>$definition eq $child ? $i->{id} : 'implementation-' . identifier($i->{id},'combined-policy') };
     my $config = TelosDelivery::policy($legacy);
