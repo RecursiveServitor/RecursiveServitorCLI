@@ -4,6 +4,7 @@ use warnings;
 use FindBin;
 use lib $FindBin::Bin;
 use StructuredResult;
+use AttemptProgress ();
 use Cwd qw(getcwd);
 use Digest::SHA qw(sha256_hex);
 use Encode qw(encode_utf8);
@@ -89,12 +90,20 @@ while (my $line = <$events>) {
         next if defined($recorded) && $recorded eq $id;
         my $status = system {$recorder} $recorder, 'session_handle', $attempt, encode_utf8($id);
         $recorded = $id unless $status;
+    } elsif ($type eq 'item.started' && ref($event->{item}) eq 'HASH') {
+        my $kind = $event->{item}{type} // '';
+        my %labels = (command_execution=>'Running a command', file_change=>'Applying file changes',
+            mcp_tool_call=>'Calling a tool', web_search=>'Searching the web');
+        eval { AttemptProgress::emit($labels{$kind}) } if exists $labels{$kind};
     } elsif ($type eq 'item.completed' && ref($event->{item}) eq 'HASH') {
         my $item = $event->{item};
         my $kind = $item->{type} // '';
         if ($kind eq 'agent_message' || $kind eq 'reasoning') {
             print encode_utf8($item->{text} // ''), "\n";
         } elsif ($kind eq 'command_execution') {
+            my $exit = $item->{exit_code};
+            eval { AttemptProgress::emit(defined($exit) && $exit =~ /\A-?\d+\z/
+                ? "Command finished with exit status $exit" : 'Command finished') };
             print encode_utf8($item->{command} // ''), "\n", encode_utf8($item->{aggregated_output} // ''), "\n";
         } else {
             print $line;

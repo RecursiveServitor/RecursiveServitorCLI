@@ -79,6 +79,7 @@
       ><button id="plus" aria-label="Zoom in">＋</button>
     </nav>
     <div id="canvas-overview">
+      <button id="needs-you" type="button" aria-controls="decision-activity" aria-expanded="false" hidden></button>
       <section id="flow-progress" aria-label="Workflow progress" hidden></section>
       <section id="decision-activity" aria-label="Decisions waiting for you" hidden></section>
     </div>
@@ -91,6 +92,8 @@
         ><button id="close" aria-label="Close detail">×</button>
       </div>
       <div id="panel-scroll">
+        <h1 id="subject-title" tabindex="-1" hidden></h1>
+        <section id="execution" aria-labelledby="execution-title" hidden></section>
         <div id="detail"></div>
       </div>
     </aside>

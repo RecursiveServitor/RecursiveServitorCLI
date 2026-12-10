@@ -49,6 +49,7 @@ Use same-origin JSON requests under `/api`. IDs are opaque and URL-encoded as pa
 | --- | --- | --- |
 | GET /api/graph | — | telos graph |
 | GET /api/nodes/{key} | — | telos graph --node KEY |
+| GET /api/runs/{id}/progress | Optional attempt ID or latest and byte cursor after | run progress RUN_ID [ATTEMPT_ID [CURSOR]] |
 | POST /api/interviews | id, brief, and either title or spec_id + expected_revision | project brief --file - |
 | GET /api/interviews/{id} | Optional history=1 | telos interview show, optionally --history |
 | POST /api/interviews/{id}/answer | expected, operation_id, answer | telos interview answer |
@@ -72,6 +73,10 @@ The browser generates an interview ID before submitting start. A retry sends the
 The browser keeps unsent text and any unacknowledged submission across reloads in the same tab, scoped to project, interview and visit. After an ambiguous network failure, retry the identical payload. A stale decision triggers a refresh and preserves the operator’s text for explicit reuse. Never apply old feedback to a new visit automatically. Approval always echoes the digest supplied with the draft the operator reviewed.
 
 Poll visible interviews during assessing and publishing, with at most one snapshot request in flight per view. Refresh on navigation, focus, and after a write. Ignore late responses for a previous interview or an older sequence. Fetch history on demand for the transcript or comparison. A second tab’s decision becomes visible on refresh. The web server keeps no durable interview state.
+
+**Needs you** opens the current operator decisions even when canvas activity is hidden. Opening an interview question or a decision with a single text action attaches that visit to the composer. Opening an approval shows the proposal or candidate in the details panel.
+
+The **Execution** section shows the current workflow stage, child tracks, and recorded attempt timing. It polls the selected run while the page is visible and keeps earlier output available by run and attempt. A quiet provider can show **No output received yet**. Provider adapters can publish operator-visible text by calling `"$SERVITOR_PROGRESS" "message"` during a scheduled attempt. Keep prompts, credentials, internal reasoning, and structured results out of this stream. Servitor stores up to 256 KiB per attempt in its local state directory and marks truncation. Progress reads require a run linked to the current project.
 
 ## Project identity and errors
 

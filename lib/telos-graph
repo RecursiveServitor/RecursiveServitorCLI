@@ -55,10 +55,13 @@ for my $w (rows('telos',"SELECT id,revision,current_revision,spec_id,spec_revisi
     edge("telos:spec:$w->{spec_id}:$w->{spec_revision}",$key,'derived work');
     edge("telos:work:$w->{id}:".($w->{revision}-1),$key,'revised') if $w->{revision}>1;
 }
-for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.state,s.terminal,
+for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.state,s.terminal,i.started_at,
+    coalesce((SELECT applied_at FROM transitions WHERE project=i.project AND instance=i.id
+        AND sequence=i.sequence),i.started_at) AS stage_started_at,
     (SELECT substr(ref,1,100) FROM instance_refs WHERE project=i.project AND instance=i.id AND name='title') title,
     (SELECT ref FROM instance_refs WHERE project=i.project AND instance=i.id AND name='delivery_role') delivery_role,
     (SELECT ref FROM instance_refs WHERE project=i.project AND instance=i.id AND name='delivery_target') delivery_target,
+    (SELECT ref FROM instance_refs WHERE project=i.project AND instance=i.id AND name='candidate') candidate,
     (SELECT substr(ref,1,120) FROM instance_refs WHERE project=i.project AND instance=i.id AND name='brief') brief
     FROM instances i JOIN states s ON (s.project,s.definition,s.revision,s.name)=(i.project,i.definition,i.revision,i.state)
     WHERE i.project=$project ORDER BY i.started_at,i.id")) {
@@ -68,7 +71,9 @@ for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.sta
     $state='waiting' if ($r->{definition} eq 'telos-planned-work' || ($r->{delivery_role}//'') eq 'work') && $state eq 'awaiting_inputs';
     my $key=node("$kind:$id",$kind,$r->{title}//$r->{definition},$state,id=>$id,sequence=>$r->{sequence},
         terminal=>$r->{terminal} ? JSON::PP::true : JSON::PP::false,
-        definition=>$r->{definition},(defined $r->{delivery_role} ? (delivery_role=>$r->{delivery_role}) : ()));
+        definition=>$r->{definition},started_at=>$r->{started_at},stage_started_at=>$r->{stage_started_at},
+        (defined $r->{candidate} ? (candidate=>$r->{candidate}) : ()),
+        (defined $r->{delivery_role} ? (delivery_role=>$r->{delivery_role}) : ()));
     $instances{$id}=$key;
     if ($kind eq 'interview') {
         $interviews{$id}={revision=>$r->{revision},refs=>{delivery_target=>$r->{delivery_target}}};
@@ -99,6 +104,7 @@ if (rows('workflow',"SELECT name FROM sqlite_master WHERE name='operator_decisio
         $r->{request}=JSON::PP->new->decode($r->{request});
         $operator_decisions{$key}=$r;
         $nodes{$key}{decision}=$r->{id};
+        $nodes{$key}{decision_prompt}=substr($r->{request}{prompt},0,160);
     }
 }
 if (rows('servitor',"SELECT name FROM sqlite_master WHERE name='workflow_subscription_receipts'")) {
@@ -204,11 +210,13 @@ for my $r (rows('workflow',"SELECT parent,child FROM child_requests WHERE projec
 my @actions = rows('servitor',"SELECT id,instance,sequence,state,blocker,json_extract(data,'\$.visit') visit,json_extract(data,'\$.queue_id') queue_id,
     json_extract(data,'\$.run_id') run_id,json_extract(data,'\$.provider') provider,json_extract(data,'\$.refs.work') work,
     json_type(data,'\$.archive') AS archive,
-    json_extract(data,'\$.launch_id') launch_id,json_extract(data,'\$.recovery.id') recovery_id,
+    json_extract(data,'\$.launch_id') launch_id,json_extract(data,'\$.recovery') recovery,
+    json_extract(data,'\$.investigations') investigations,
     json_extract(data,'\$.retry_token') retry_token,json_extract(data,'\$.execution_id') execution_id,
     json_extract(data,'\$.previous_attempts') previous_attempts,
     json_extract(data,'\$.result.outcome') outcome,json_extract(data,'\$.workspace_revision') checkpoint
     FROM actions WHERE project=$project ORDER BY rowid");
+my %recovery_runs;
 my %archived = map { $_->{instance} => 1 } grep {
     my $interview = $nodes{"interview:$_->{instance}"};
     $_->{archive} && $interview && $_->{sequence} == $interview->{sequence}
@@ -223,16 +231,19 @@ for my $n (values %nodes) {
 for my $r (@actions) {
     my $previous = delete $r->{previous_attempts};
     my $launch = delete $r->{launch_id};
-    my $recovery = delete $r->{recovery_id};
+    my $recovery = delete $r->{recovery};
+    my $investigations = delete $r->{investigations};
+    $recovery = $recovery ? decode_json($recovery) : undef;
     my $token = delete $r->{retry_token};
     my $outcome = delete $r->{outcome};
     my $checkpoint = delete $r->{checkpoint};
     my $execution = delete $r->{execution_id};
     my $key=node("action:$r->{id}",'activity',$r->{visit}//'Controller action',$r->{state},%$r);
+    $nodes{$key}{checkpoint} = $checkpoint if defined $checkpoint;
     my $instance_node = $nodes{$instances{$r->{instance}} // ''};
     my $current = $instance_node && $instance_node->{sequence} == $r->{sequence};
     my $retry = WorkflowRecovery::descriptor({%$r,data=>{
-        launch_id=>$launch,retry_token=>$token,archive=>$r->{archive},recovery=>{id=>$recovery}}},$current);
+        launch_id=>$launch,retry_token=>$token,archive=>$r->{archive},recovery=>$recovery}},$current);
     my $legacy_retry = $instance_node && $instance_node->{state} eq 'blocked'
         && ($instance_node->{definition} eq $Actualization::child || ($instance_node->{delivery_role} // '') eq 'work')
         && $instance_node->{sequence} == $r->{sequence}+1
@@ -263,6 +274,16 @@ for my $r (@actions) {
         edge($key,"run:$r->{run_id}",'scheduled');
         $nodes{"run:$r->{run_id}"}{retry} = $retry if $retry;
     }
+    my @investigations = @{$investigations ? decode_json($investigations) : []};
+    push @investigations, $recovery if $recovery;
+    for my $investigation (@investigations) {
+        my $id = $investigation->{id} or next;
+        my $run = "run:$id";
+        $recovery_runs{$run} = 1;
+        node($run,'run',$investigation->{provider}//'Recovery executor','scheduled',id=>$id,
+            archived=>$archived{$r->{instance}} ? JSON::PP::true : JSON::PP::false);
+        edge($key,$run,($recovery && $id eq $recovery->{id}) ? 'scheduled' : 'prior attempt');
+    }
 }
 for my $r (rows('telos',"SELECT id,status,work_id,work_revision,provider,model,queue_id,run_id,started_at,ended_at FROM executions WHERE project=$project ORDER BY seq")) {
     my $key=node("execution:$r->{id}",'execution',$r->{provider}//'Execution',$r->{status},%$r);
@@ -285,8 +306,13 @@ for my $r (rows('telos',"SELECT a.work_id,a.work_revision,x.evidence_id FROM acc
 my @runs=grep { $_->{kind} eq 'run' } values %nodes;
 while (@runs) {
     my $ids=join(',',map { Runs::quote_sql($_->{id}) } splice(@runs,0,200));
-    for my $r (rows('runs',"SELECT id,state FROM runs WHERE id IN ($ids)")) { $nodes{"run:$r->{id}"}{state}=$r->{state} }
+    for my $r (rows('runs',"SELECT id,state FROM runs WHERE id IN ($ids)")) {
+        my $key = "run:$r->{id}";
+        $nodes{$key}{state}=$r->{state};
+        delete $recovery_runs{$key};
+    }
 }
+delete @nodes{keys %recovery_runs};
 my @prerequisites = grep { $_->{relation} eq 'prerequisite' } @edges;
 my $changed;
 do {

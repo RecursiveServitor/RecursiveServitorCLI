@@ -1,4 +1,5 @@
 import { el, markdown, diff } from "./document.js";
+import { createExecutionInspector, executionTracks } from "./execution.js";
 const $ = (id) => document.getElementById(id);
 const canvas = $("canvas"),
   world = $("world"),
@@ -57,6 +58,10 @@ const kindName = {
 };
 const readable = (s) => String(s ?? "").replaceAll("_", " ");
 const key = (k) => "telos:" + project + ":" + k;
+const execution = createExecutionInspector($("execution"), request);
+let decisionListOpen = false;
+let decisionListStamp = "";
+let graphStamp = "";
 
 // CLI subprocesses can serialize the same record with different key order.
 function signature(value) {
@@ -662,12 +667,65 @@ function updateProgress(running, waiting) {
   progress.replaceChildren();
   progress.hidden = !tracks.size;
   for (const [category, label] of [
-    ["running", "Running"], ["decision", "Waiting for you"], ["pending", "Pending"],
+    ["running", "Running"], ["pending", "Pending"],
     ["blocked", "Blocked"], ["completed", "Complete"], ["cancelled", "Cancelled"],
   ]) {
     const count = counts.get(category);
     if (count) progress.append(el("span", count + " " + label, "progress-" + category));
   }
+}
+function showDecisionList(open) {
+  decisionListOpen = open;
+  $("needs-you").setAttribute("aria-expanded", String(open));
+  $("decision-activity").hidden = !open;
+}
+async function openDecision(n) {
+  showDecisionList(false);
+  const projectAtSelection = project;
+  const composerAtSelection = composeTarget;
+  await openNode(n.key, true);
+  if (project !== projectAtSelection || selected !== n.key || composeTarget !== composerAtSelection || !current) return;
+  if (n.decision) {
+    const decision = current.operator_decision;
+    const choices = decision?.request.choices;
+    if (decision?.id === n.decision && choices?.length === 1 && choices[0].text !== "none") {
+      attachDecision(n, decision, choices[0]);
+      return;
+    }
+  } else if (current.actions?.includes("answer") && current.sequence === n.sequence) {
+    attachResponse({ action: "answer", id: n.id, sequence: n.sequence, title: n.title });
+    return;
+  }
+  if (document.activeElement === document.body || document.activeElement === $("needs-you"))
+    $("subject-title").focus({ preventScroll: true });
+}
+function updateDecisionList() {
+  const decisions = graph.nodes.filter((n) => !n.archived && needsOperator(n));
+  const toggle = $("needs-you");
+  toggle.hidden = !decisions.length;
+  if (!decisions.length) showDecisionList(false);
+  const label = "Needs you · " + decisions.length;
+  if (toggle.textContent !== label) toggle.textContent = label;
+  const stamp = signature(decisions.map((n) => [n.key, n.sequence, n.state, n.decision, n.title, n.decision_prompt]));
+  if (stamp === decisionListStamp) return;
+  decisionListStamp = stamp;
+  const list = $("decision-activity");
+  const focused = list.contains(document.activeElement) && document.activeElement.dataset.node;
+  const rows = new Map([...list.children].map((row) => [row.dataset.node, row]));
+  for (const n of decisions) {
+    const title = n.brief_title || n.title;
+    const action = n.decision_prompt || (n.decision ? "Respond to decision" :
+      n.state === "awaiting_answer" ? "Answer interview" : "Review proposal");
+    const row = rows.get(n.key) ?? btn(null);
+    rows.delete(n.key);
+    row.dataset.node = n.key;
+    row.onclick = () => openDecision(n);
+    if (row.children[0]?.textContent !== title || row.children[1]?.textContent !== action)
+      row.replaceChildren(el("strong", title), el("span", action));
+    if (!row.isConnected) list.append(row);
+  }
+  for (const row of rows.values()) row.remove();
+  if (focused && rows.has(focused) && !toggle.hidden) toggle.focus();
 }
 function nodeStatus(n, running) {
   if (n.archived && n.kind !== "draft") return "Archived";
@@ -702,11 +760,8 @@ function draw(arrange) {
   const previous = shown, previousHeads = specHeads;
   index = new Map(graph.nodes.map((n) => [n.key, n]));
   specHeads = new Map(graph.nodes.filter((n) => n.kind === "spec" && n.state === "published").map((n) => [n.id, n.key]));
-  const decisions = graph.nodes.filter((n) => n.decision && !n.archived);
-  const waiting = $("decision-activity");
   const activity = executionActivity();
-  waiting.hidden = !visibility.activity || !decisions.length;
-  waiting.replaceChildren(...decisions.map((n) => btn(n.title, () => openNode(n.key))));
+  updateDecisionList();
   const { running, traces } = activity;
   shown = visibleNodes(running, activity.waiting);
   canvasEdges = visibleCanvasEdges();
@@ -813,6 +868,7 @@ function closePanel() {
   current = null;
   detailToken++;
   panel.hidden = true;
+  execution.clear();
   history.replaceState(null, "", location.pathname);
   draw();
 }
@@ -825,10 +881,15 @@ async function openNode(k, center = false) {
   detailSig = "";
   selectionStamp = "";
   current = null;
+  $("subject-title").hidden = true;
   detail.replaceChildren(el("p", "Loading…", "meta"));
   draw();
+  updateExecution();
   if (center && shown.has(k)) focusNode(k);
   await refreshDetail();
+}
+function updateExecution() {
+  execution.show(selected, executionTracks(graph, index, selected), (k) => openNode(k, true));
 }
 function connectionItems(n) {
   return graph.edges
@@ -964,7 +1025,11 @@ function setComposer(target, focus = false, text) {
     const chip = el("div", null, "spec-attachment");
     const open = btn(target.title, () => openNode(target.key), "attachment-open");
     open.setAttribute("aria-label", "Open decision on " + target.title);
-    const detach = btn("×", () => setComposer(null, true), "attachment-remove");
+    const detach = btn("×", () => {
+      const text = read(sessionStorage, draftKey(null), null) ?? $("brief").value;
+      if (text) save(sessionStorage, draftKey(null), text);
+      setComposer(null, true, text);
+    }, "attachment-remove");
     detach.setAttribute("aria-label", "Detach decision");
     chip.append(open, detach);
     attachment.replaceChildren(chip);
@@ -1303,9 +1368,9 @@ function renderInterview(n, s) {
         buttons.append(approve);
       } else {
         const label = action === "answer" ? "Answer" : "Request changes";
-        buttons.append(btn(label, () => setComposer({
+        buttons.append(btn(label, () => attachResponse({
           action, id: s.id, sequence: s.sequence, title: s.title,
-        }, true)));
+        })));
       }
     }
     detail.append(buttons);
@@ -1439,14 +1504,20 @@ function formatRecord(record) {
   }
   return box;
 }
+function attachResponse(target) {
+  const destination = draftKey(target);
+  const text = read(sessionStorage, destination, null) ?? $("brief").value;
+  if (text) save(sessionStorage, destination, text);
+  setComposer(target, true, text);
+}
 function attachDecision(node, decision, choice) {
   const { request } = decision;
   const defaultChoice = request.choices.length === 1 ? request.choices[0] : null;
-  setComposer({
+  attachResponse({
     action: "decision", id: decision.id, key: node.key, title: node.title,
     sequence: decision.visit, subject: request.subject, prompt: request.prompt,
     textLabel: request.text_label, choice: choice ?? defaultChoice,
-  }, true);
+  });
 }
 async function dropDecision(node) {
   const projectAtDrop = project;
@@ -1532,9 +1603,9 @@ async function refreshDetail() {
     current = s;
     $("kind").textContent = n.change ? "Change" : kindName[n.kind];
     const baseRevision = olderSpec(n);
-    detail.replaceChildren(
-      el("h1", n.kind === "draft" ? "Proposed specification" : (n.brief_title || n.title)),
-    );
+    $("subject-title").textContent = n.kind === "draft" ? "Proposed specification" : (n.brief_title || n.title);
+    $("subject-title").hidden = false;
+    detail.replaceChildren();
     if (baseRevision) detail.append(btn("Based on r" + baseRevision.revision, () => openNode(baseRevision.key)));
     if (s.blocked_by) {
       detail.append(btn("Blocked by " + s.blocked_by.title, () => openNode(s.blocked_by.key)));
@@ -1833,6 +1904,7 @@ $("brief").oninput = () => {
   if (composeTarget?.action === "decision") updateComposer();
 };
 $("new").onclick = () => setComposer(null, true);
+$("needs-you").onclick = () => showDecisionList(!decisionListOpen);
 $("close").onclick = closePanel;
 $("minus").onclick = () => zoom(0.8);
 $("plus").onclick = () => zoom(1.25);
@@ -1863,6 +1935,7 @@ noticesMenu.addEventListener("toggle", () => {
 });
 document.addEventListener("pointerdown", (event) => {
   if (noticesMenu.open && !noticesMenu.contains(event.target)) noticesMenu.open = false;
+  if (decisionListOpen && !$("canvas-overview").contains(event.target)) showDecisionList(false);
 });
 canvas.onwheel = (e) => {
   e.preventDefault();
@@ -2009,6 +2082,10 @@ window.addEventListener("storage", (e) => {
 window.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (noticesMenu.open) closeHeaderMenu(noticesMenu);
+  else if (decisionListOpen && $("canvas-overview").contains(e.target)) {
+    showDecisionList(false);
+    $("needs-you").focus();
+  }
   else if (canvasMenu.open && canvasMenu.contains(e.target)) closeHeaderMenu(canvasMenu);
   else if (!panel.hidden && !composer.contains(e.target)) closePanel();
 });
@@ -2018,6 +2095,12 @@ async function refresh() {
     try {
       const next = await request("graph"),
         first = next.project !== project;
+      const stamp = signature([next.project, next.project_name, next.nodes, next.edges.map(signature).sort()]);
+      if (!first && stamp === graphStamp) {
+        if (selected && !current) await refreshDetail();
+        return;
+      }
+      graphStamp = stamp;
       graph = next;
       if (first) {
         stopLayoutMotion();
@@ -2028,6 +2111,7 @@ async function refresh() {
           briefAnchor = null;
           detailToken++;
           panel.hidden = true;
+          execution.clear();
           pendingRetry.hidden = true;
           notice("");
         }
@@ -2041,6 +2125,7 @@ async function refresh() {
         $("auto-layout").setAttribute("aria-pressed", String(automaticLayout));
         canvasMenu.open = false;
         noticesMenu.open = false;
+        showDecisionList(false);
         syncCanvasTools();
         notices = [...startupNotices, ...read(localStorage, "notices", [])];
         if (startupNotices.length) saveNotices();
@@ -2063,7 +2148,10 @@ async function refresh() {
       if (first && location.hash) {
         const k = decodeURIComponent(location.hash.slice(1));
         if (index.has(k)) await openNode(k, true);
-      } else if (selected) await refreshDetail();
+      } else if (selected) {
+        updateExecution();
+        await refreshDetail();
+      }
       if (first) retryBar(false);
     } catch (e) {
       notice(e.message);

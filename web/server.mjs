@@ -10,6 +10,7 @@ const assets = new Map([
   ["/app.js", ["app.js", "text/javascript"]],
   ["/style.css", ["style.css", "text/css"]],
   ["/document.js", ["document.js", "text/javascript"]],
+  ["/execution.js", ["execution.js", "text/javascript"]],
 ]);
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === "--help") {
@@ -135,6 +136,15 @@ async function api(req, url) {
       return one("telos", "graph");
     if (resource === "nodes" && parts.length === 2)
       return one("telos", "graph", "--node", id);
+    if (resource === "runs" && op === "progress" && parts.length === 3) {
+      const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+      const attempt = url.searchParams.get("attempt") ?? "latest";
+      const cursor = url.searchParams.get("after") ?? "0";
+      if (!uuid.test(id) || (attempt !== "latest" && !uuid.test(attempt)) ||
+          !/^\d{1,6}$/.test(cursor) || Number(cursor) > 262144)
+        throw invalid("Invalid run, provider attempt, or progress cursor.");
+      return one("run", "progress", id, attempt, cursor);
+    }
     if (resource === "decisions" && parts.length === 2)
       return one("workflow", "decision", "show", "--id", id);
     if (resource === "interviews" && parts.length === 2)

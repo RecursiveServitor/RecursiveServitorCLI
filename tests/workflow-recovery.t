@@ -93,6 +93,7 @@ put('.servitor/providers/investigator',<<'INVESTIGATOR',1);
 #!/bin/sh
 set -eu
 test "$SERVITOR_RECOVERY" = 1
+"$SERVITOR_PROGRESS" "Checking the retained evidence"
 prompt=$(cat)
 case "$prompt" in
   *FORENSIC_MARKER*Invalid*|*Invalid*FORENSIC_MARKER*) ;;
@@ -162,6 +163,12 @@ for my $selection (qw(original copy)) {
     is($applied->{data}{recovery}{provider},'investigator','queued recovery pins the configured provider');
     is($applied->{data}{provider},'stage','original execution provider is independent');
     is($applied->{data}{result}{refs}{report},'Recovered','verified recovery finishes the original visit');
+    my $recovery_run = $applied->{data}{recovery}{id};
+    my $progress = one(qw(run progress),$recovery_run);
+    is($progress->{events}[0]{text},'Checking the retained evidence','recovery output is readable from the owning project');
+    my $canvas = one(qw(telos graph));
+    ok(scalar(grep { $_->{from} eq "action:$applied->{id}" && $_->{to} eq "run:$recovery_run" }
+        @{$canvas->{edges}}),'the graph links the recovery execution to the visit');
 }
 config('original','investigator');
 start('needs-operator','ASK_FOR_EVIDENCE');

@@ -5,19 +5,67 @@ use FindBin;
 use lib "$FindBin::Bin/lib";
 use JSON::PP qw(encode_json);
 use Runs;
+use AttemptProgress ();
+use ProjectScope;
+use StateDB;
 
-my $usage = "Usage: servitor run {sessions|show} RUN_ID\n";
+my $usage = "Usage: servitor run {sessions|show} RUN_ID\n       servitor run progress RUN_ID [ATTEMPT_ID [CURSOR]]\n";
 if (@ARGV && ($ARGV[0] eq '--help' || $ARGV[0] eq '-h')) {
     print $usage;
     exit 0;
 }
-die $usage unless @ARGV == 2 && $ARGV[0] =~ /\A(?:sessions|show)\z/
-    && $ARGV[1] =~ /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/;
+my $progress = ($ARGV[0] // '') eq 'progress';
+my $uuid = qr{\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z};
+die $usage unless ($progress ? @ARGV >= 2 && @ARGV <= 4 :
+    @ARGV == 2 && $ARGV[0] =~ /\A(?:sessions|show)\z/) && $ARGV[1] =~ $uuid;
 my $id = Runs::quote_sql($ARGV[1]);
 my $unknown = "Unknown run: $ARGV[1]\n";
-die $unknown unless -f $Runs::db;
+unless (-f $Runs::db) {
+    die $unknown unless $progress;
+    print STDERR $unknown;
+    exit 44;
+}
 my %tables = map { $_->{name} => 1 } @{Runs::query(1,
     "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('runs','provider_attempts','run_continuations','provider_resume_modes','run_results')")};
+if ($progress) {
+    unless ($tables{runs}) { print STDERR $unknown; exit 44 }
+    my ($attempt, $cursor) = @ARGV[2,3];
+    $cursor //= 0;
+    die $usage if (defined($attempt) && $attempt ne 'latest' && $attempt !~ $uuid)
+        || $cursor !~ /\A[0-9]{1,6}\z/ || $cursor > $AttemptProgress::limit;
+
+    # Task workspaces can change the scheduler's working directory. Authorize
+    # access through the project-owned records that link to the run.
+    my $project = Runs::quote_sql(ProjectScope::key());
+    my $controller = "$Runs::dir/servitor.sqlite3";
+    my $telos = "$Runs::dir/telos.sqlite3";
+    my $linked = -f $controller && @{StateDB::query($controller, "SELECT 1 FROM actions
+        WHERE project=$project AND (json_extract(data,'\$.run_id')=$id
+            OR json_extract(data,'\$.recovery.id')=$id OR EXISTS (
+            SELECT 1 FROM json_each(data,'\$.previous_attempts') AS previous
+            WHERE json_extract(previous.value,'\$.run_id')=$id) OR EXISTS (
+            SELECT 1 FROM json_each(data,'\$.investigations') AS previous
+            WHERE json_extract(previous.value,'\$.id')=$id)) LIMIT 1", 1)};
+    $linked ||= -f $telos && @{StateDB::query($telos,
+        "SELECT 1 FROM executions WHERE project=$project AND run_id=$id LIMIT 1", 1)};
+    unless ($linked) { print STDERR $unknown; exit 44 }
+    my $state = Runs::query(1, "SELECT state FROM runs WHERE id=$id")->[0];
+    unless ($state) { print STDERR $unknown; exit 44 }
+    my $attempts = $tables{provider_attempts} ? Runs::query(1,
+        "SELECT attempt_id,provider,started_at,ended_at,exit_status FROM provider_attempts
+         WHERE run_id=$id ORDER BY rowid DESC LIMIT 100") : [];
+    my $entry = $attempts->[0];
+    if (defined($attempt) && $attempt ne 'latest') {
+        ($entry) = grep { $_->{attempt_id} eq $attempt } @$attempts;
+    }
+    if (!$entry && defined($attempt) && $attempt ne 'latest') {
+        print STDERR "Unknown provider attempt\n"; exit 44;
+    }
+    my $page = $entry ? AttemptProgress::read_page($entry->{attempt_id}, $cursor) :
+        {cursor=>0, events=>[], more=>JSON::PP::false, gap=>JSON::PP::false};
+    print encode_json({%$state, %$page, attempt=>$entry, attempts=>$attempts}), "\n";
+    exit;
+}
 die $unknown unless $tables{runs} && @{Runs::query(1,"SELECT id FROM runs WHERE id=$id")};
 if ($ARGV[0] eq 'show') {
     my $query = $tables{run_results}

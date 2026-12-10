@@ -566,6 +566,43 @@ aside {
 .panelbar button {
   font-size: 23px;
 }
+#subject-title {
+  margin-inline: 20px;
+  overflow-wrap: anywhere;
+}
+#execution {
+  margin: 0 20px 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+#execution h2, #execution p {
+  margin: 0 0 6px;
+}
+#execution select {
+  max-width: 100%;
+  margin: 0 6px 6px 0;
+  color: inherit;
+  background: #1d2720;
+}
+#execution pre {
+  max-height: min(28dvh, 220px);
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 6px;
+  background: #151c17;
+  white-space: pre-wrap;
+}
+.execution-tracks {
+  display: grid;
+  max-height: min(24dvh, 170px);
+  overflow: auto;
+  gap: 4px;
+}
+.execution-tracks button, #decision-activity button {
+  text-align: left;
+}
 #detail {
   padding: 0 20px 24px;
   overflow-wrap: anywhere;
@@ -578,6 +615,12 @@ aside {
   display: grid;
   gap: 8px;
   pointer-events: none;
+}
+#needs-you {
+  justify-self: start;
+  pointer-events: auto;
+  color: #edbe97;
+  background: #1d2720;
 }
 #flow-progress {
   display: flex;
@@ -597,16 +640,25 @@ aside {
 #flow-progress .progress-running {
   color: var(--green);
 }
-#flow-progress :is(.progress-blocked, .progress-decision) {
+#flow-progress .progress-blocked {
   color: #edbe97;
 }
 #decision-activity {
   pointer-events: auto;
   display: grid;
   gap: 6px;
-  max-width: min(270px, 55vw);
-  max-height: 28vh;
+  max-width: min(340px, calc(100vw - 32px - var(--detail-inset)));
+  max-height: min(28vh, 210px);
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #202822;
   overflow: auto;
+}
+#decision-activity button span {
+  display: block;
+  font-size: 0.9em;
+  color: var(--muted);
 }
 .header-menu {
   position: relative;
@@ -885,6 +937,9 @@ select {
   }
   #detail {
     padding: 0 15px 20px;
+  }
+  #subject-title, #execution {
+    margin-inline: 15px;
   }
 }
 @media (max-height: 520px) {

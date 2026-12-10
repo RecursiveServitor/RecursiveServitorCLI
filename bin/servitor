@@ -18,7 +18,7 @@ Usage: servitor COMMAND [arguments...]
   decision | effect      Inspect decisions or resolve publication effects
   schedule | job         Schedule executors and command continuations
   monitor | stop         Inspect or stop runs
-  run show | run sessions  Inspect a scheduled run or its provider sessions
+  run show | sessions | progress  Inspect a scheduled run, provider sessions or live progress
   queue                  Submit, find and claim work
   telos                  Manage specifications, interviews, work and evidence
   workflow               Define state machines and record transitions
@@ -30,7 +30,7 @@ HELP
   web) shift; exec node "$root/web/server.mjs" "$@" ;;
   run)
     case ${2:-} in
-      show|sessions) shift; exec "$root/run" "$@" ;;
+      show|sessions|progress) shift; exec "$root/run" "$@" ;;
       *) exec "$root/servitor" "$@" ;;
     esac ;;
   workspace)

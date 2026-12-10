@@ -954,9 +954,12 @@ try {
   await intentPage.reload();
   await intentPage.locator('#nodes [data-decision]').getByText("Waiting for you", { exact: true }).waitFor();
   const attachDecision = intentPage.getByRole("button", { name: "Attach decision", exact: true });
-  await intentPage.getByLabel("What do you want to build?").fill("Retain this unrelated brief.");
-  await attachDecision.press("Enter");
+  await intentPage.locator("#brief").fill("Retain this unrelated brief.");
+  const needsYou = intentPage.getByRole("button", { name: "Needs you · 1", exact: true });
+  await needsYou.press("Enter");
+  await intentPage.locator("#decision-activity").getByRole("button", { name: /What should the validator check/ }).press("Enter");
   const response = intentPage.getByLabel("What should the validator check?");
+  assert.equal(await response.inputValue(), "Retain this unrelated brief.");
   await response.fill("Check the exit status.");
   await intentPage.getByRole("button", { name: "Detach decision" }).click();
   assert.equal(await intentPage.getByLabel("What do you want to build?").inputValue(), "Retain this unrelated brief.");
@@ -977,6 +980,72 @@ try {
   await savedBrief.waitFor();
   assert.equal(await savedBrief.inputValue(), "Retain this unrelated brief.");
   await intentPage.close();
+
+  {
+    const executionPage = await ctx.newPage();
+    await executionPage.setViewportSize({ width: 640, height: 420 });
+    const parallelDeliveryKey = "workflow:parallel-delivery";
+    const run = "00000000-0000-0000-0000-000000000001";
+    const attempt = "00000000-0000-0000-0000-000000000002";
+    const start = Math.floor(Date.now() / 1000) - 60;
+    const parallel = Array.from({ length: 10 }, (_, i) => ({
+      key: "workflow:track-" + i, kind: "workflow", title: "Track " + i,
+      started_at: start, stage_started_at: start, state: "testing",
+    }));
+    let holdGraph = false, releaseGraph, emit = false;
+    await executionPage.route("**/api/graph", async (route) => {
+      if (holdGraph) {
+        holdGraph = false;
+        await new Promise((resolve) => { releaseGraph = resolve; });
+      }
+      return route.fulfill({ json: {
+        project: "execution-ui-fixture",
+        nodes: [{ key: parallelDeliveryKey, kind: "workflow", title: "Parallel delivery", state: "executing",
+          delivery_role: "parent", started_at: start, stage_started_at: start },
+          ...parallel, { key: "run:" + run, id: run, kind: "run", title: "codex", state: "provider" }],
+        edges: [...parallel.map(({ key }) => ({ from: parallelDeliveryKey, to: key, relation: "planned" })),
+          { from: parallel[0].key, to: "run:" + run, relation: "scheduled" }],
+      } });
+    });
+    await executionPage.route("**/api/nodes/*", (route) => route.fulfill({ json: { state: "testing" } }));
+    await executionPage.route("**/api/runs/*/progress?*", (route) => {
+      const sent = new URL(route.request().url()).searchParams.get("after") === "1";
+      const providerAttempt = { attempt_id: attempt, provider: "codex", started_at: start };
+      return route.fulfill({ json: {
+        attempt: providerAttempt, attempts: [providerAttempt], cursor: emit ? 1 : 0,
+        events: emit && !sent ? [{ at: start, text: "<em>One progress event</em>" }] : [],
+        more: false, gap: false,
+      } });
+    });
+    await executionPage.goto(intentUrl + "#" + encodeURIComponent(parallelDeliveryKey));
+    const inspector = executionPage.locator("#execution");
+    await inspector.getByRole("button", { name: "Track 9 · testing" }).waitFor();
+    assert.equal(await inspector.getByRole("button").count(), 10);
+    await inspector.getByRole("button", { name: "Track 0 · testing" }).press("Enter");
+    await inspector.getByText("codex · No output received yet").waitFor();
+    await inspector.getByText(/Stage.*Attempt.*Delivery/).waitFor();
+    await executionPage.locator("#brief").fill("Brief while tracks are running");
+    holdGraph = true;
+    await executionPage.evaluate(() => {
+      window.fixtureEdge = document.querySelector("#edges path");
+      window.dispatchEvent(new Event("focus"));
+    });
+    const readDeadline = Date.now() + 4000;
+    while (!releaseGraph && Date.now() < readDeadline)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(releaseGraph);
+    emit = true;
+    await inspector.getByText(/One progress event/).waitFor();
+    const graphRefreshed = executionPage.waitForResponse("**/api/graph");
+    releaseGraph();
+    await graphRefreshed;
+    await executionPage.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await inspector.locator("pre em").count(), 0);
+    assert.equal(await executionPage.evaluate(() =>
+      window.fixtureEdge?.isConnected && document.activeElement?.id === "brief"), true);
+    assert.equal(await executionPage.locator("#brief").inputValue(), "Brief while tracks are running");
+    await executionPage.close();
+  }
 
   const prerequisitePage = await ctx.newPage();
   await prerequisitePage.setViewportSize({ width: 390, height: 520 });

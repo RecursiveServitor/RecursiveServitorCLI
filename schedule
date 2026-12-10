@@ -571,6 +571,7 @@ while :; do
     SERVITOR_RESULT_FILE="$result_file" \
   SERVITOR_RESUME_PROVIDER="$source_provider" \
     SERVITOR_RESUME_HANDLE="$resume_handle" \
+    SERVITOR_PROGRESS="${SERVITOR_RECORDER%/*}/emit-progress" \
     SERVITOR_ATTEMPT_ID="$attempt" SERVITOR_WORKER="$worker" \
     "$worker" < "$input"
   }
