@@ -51,9 +51,22 @@
       ><button id="plus" aria-label="Zoom in">＋</button><i></i
       ><button id="fit" title="Fit selected cluster">Fit</button
       ><button id="auto-layout" title="Arrange the visible graph">Auto-layout</button
-      ><button id="activity" aria-pressed="false">Activity</button>
+      ><details id="visibility">
+        <summary>Visibility</summary>
+        <div id="visibility-options" role="group" aria-label="Visible nodes">
+          <label><input id="show-active" type="checkbox" value="active"> Show active</label>
+          <label><input type="checkbox" value="activity"> Activity</label>
+          <label><input type="checkbox" value="pending"> Pending</label>
+          <label><input type="checkbox" value="blocked"> Blocked</label>
+          <label><input type="checkbox" value="completed"> Completed</label>
+          <label><input type="checkbox" value="cancelled"> Cancelled</label>
+        </div>
+      </details>
     </nav>
-    <section id="decision-activity" aria-label="Decisions waiting for you" hidden></section>
+    <div id="canvas-overview">
+      <section id="flow-progress" aria-label="Workflow progress" hidden></section>
+      <section id="decision-activity" aria-label="Decisions waiting for you" hidden></section>
+    </div>
     <aside id="panel" hidden aria-label="Selected subject">
       <div id="panel-grip" class="resize-grip" role="separator" tabindex="0"
         aria-label="Resize details panel" aria-orientation="vertical"

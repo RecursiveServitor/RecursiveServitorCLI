@@ -171,6 +171,12 @@ try {
   });
   const runNode = page.locator('.node[data-key="run:fixture"]');
   const interviewNode = page.locator('.node[data-kind="interview"]');
+  const visibility = page.locator("#visibility > summary");
+  const activityFilter = page.getByLabel("Activity", { exact: true });
+  const activeFilter = page.getByLabel("Show active", { exact: true });
+  await visibility.click();
+  await activityFilter.check();
+  await visibility.press("Escape");
   await runNode.getByText("queued", { exact: true }).waitFor();
   const actionNode = page.locator('.node[data-key="action:fixture"]');
   const isolated = page.locator('.node[data-key="work:isolated"]');
@@ -207,6 +213,13 @@ try {
   }), [0, 0, 0, 0]);
   runState = "provider";
   await interviewNode.getByText("Interpreter running", { exact: true }).waitFor();
+  assert.equal(await page.locator(".node[data-running]").count(), 1);
+  await runNode.waitFor({ state: "hidden" });
+  assert.equal(await interviewNode.getAttribute("data-running"), "");
+  await visibility.click();
+  await activeFilter.check();
+  await activityFilter.uncheck();
+  await visibility.press("Escape");
   assert.equal(await page.locator(".node[data-running]").count(), 1);
   const outline = runNode.locator(".running-outline");
   assert.equal(
@@ -656,7 +669,9 @@ try {
   const failedNode = page.locator(`[data-key="interview:${failed}"]`);
   await failedNode.waitFor({ state: "hidden" });
   await page.reload();
-  await page.getByRole("button", { name: "Activity" }).click();
+  await visibility.click();
+  await activityFilter.check();
+  await visibility.press("Escape");
   const graph = call("telos", "graph");
   for (const node of graph.nodes.filter((n) => n.archived)) {
     assert.equal(await page.locator(".node").evaluateAll(
@@ -995,8 +1010,86 @@ try {
   });
   assert.equal(new Set(colors).size, colors.length);
   await prerequisitePage.close();
+
+  const progressPage = await ctx.newPage();
+  await progressPage.setViewportSize({ width: 390, height: 480 });
+  const progressStates = [
+    "implementing", "testing", "reviewing", "queued", "waiting_for_artifact",
+    "blocked", "failed", "shipped", "cancelled", "awaiting_operator",
+  ];
+  const progressBatch = { key: "workflow:batch", kind: "workflow", title: "Parallel delivery", state: "executing" };
+  let progressProject = "visibility-fixture";
+  await progressPage.route(graphUrl, (route) => {
+    const nodes = [progressBatch];
+    const edges = [];
+    for (const [i, state] of progressStates.entries()) {
+      const track = { key: "workflow:track-" + i, kind: "workflow", title: "Track " + i, state };
+      const work = { key: "work:track-" + i, kind: "work", title: "Work " + i, state: "open" };
+      track.terminal = i === 7 || i === 8;
+      if (i === 9) track.decision = "fixture-choice";
+      nodes.push(track, work);
+      edges.push(
+        { from: progressBatch.key, to: track.key, relation: "planned" },
+        { from: work.key, to: track.key, relation: "work" },
+      );
+      if (i >= 3 && i !== 7) continue;
+      const dispatch = { key: "activity:track-" + i, kind: "activity", title: "Dispatch " + i, state: "applied" };
+      const run = { key: "run:track-" + i, kind: "run", title: "Executor " + i, state: i < 3 ? "provider" : "finished" };
+      nodes.push(dispatch, run);
+      edges.push(
+        { from: track.key, to: dispatch.key, relation: "dispatch" },
+        { from: dispatch.key, to: run.key, relation: "scheduled" },
+      );
+    }
+    return route.fulfill({ json: { project: progressProject, nodes, edges } });
+  });
+  await progressPage.goto(intentUrl);
+  const progress = progressPage.getByRole("region", { name: "Workflow progress", exact: true });
+  const progressLabels = ["3 Running", "1 Waiting for you", "2 Pending", "2 Blocked", "1 Complete", "1 Cancelled"];
+  await progress.getByText("3 Running", { exact: true }).waitFor();
+  assert.deepEqual(await progress.locator("span").allTextContents(), progressLabels);
+  assert.equal(await progressPage.locator('.node[data-kind="run"]').count(), 0);
+  assert.equal(await progressPage.locator('.node[data-kind="workflow"][data-running]').count(), 3);
+  assert.equal(await progressPage.locator('.node[data-kind="work"][data-running]').count(), 0);
+  await progressPage.getByText("Running · implementing", { exact: true }).waitFor();
+  const menu = progressPage.locator("#visibility > summary");
+  const filter = (name) => progressPage.getByLabel(name, { exact: true });
+  const track = (i) => progressPage.locator('.node[data-key="workflow:track-' + i + '"]');
+  await menu.click();
+  const menuBounds = await progressPage.locator("#visibility-options").boundingBox();
+  assert.ok(menuBounds.y >= 0 && menuBounds.y + menuBounds.height <= 480);
+  await filter("Pending").uncheck();
+  await filter("Blocked").uncheck();
+  await filter("Completed").uncheck();
+  await filter("Cancelled").uncheck();
+  assert.equal(await progressPage.locator('.node[data-kind="workflow"]').count(), 4);
+  await track(9).waitFor();
+  assert.deepEqual(await progress.locator("span").allTextContents(), progressLabels);
+  await filter("Show active").check();
+  assert.equal(await progressPage.locator('.node[data-kind="run"]').count(), 3);
+  assert.equal(await progressPage.locator('.node[data-kind="run"][data-running]').count(), 3);
+  await filter("Activity").check();
+  assert.equal(await progressPage.locator('.node[data-key="run:track-7"]').count(), 0);
+  await filter("Completed").check();
+  await progressPage.locator('.node[data-key="run:track-7"]').waitFor();
+  await menu.press("Escape");
+  assert.equal(await menu.evaluate((summary) => summary === document.activeElement), true);
+  await progressPage.reload();
+  await progress.getByText("3 Running", { exact: true }).waitFor();
+  await menu.click();
+  assert.equal(await filter("Show active").isChecked(), true);
+  assert.equal(await filter("Pending").isChecked(), false);
+  assert.equal(await filter("Blocked").isChecked(), false);
+  await menu.press("Escape");
+  progressProject = "visibility-fixture-other-project";
+  await track(3).waitFor();
+  await menu.click();
+  assert.equal(await filter("Show active").isChecked(), false);
+  assert.equal(await filter("Pending").isChecked(), true);
+  await progressPage.close();
+
   console.log(
-    "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, workflow decisions, prerequisite status and focus, canvas notifications and node colors, and saved automatic layout",
+    "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, workflow decisions, prerequisite status and focus, canvas notifications and node colors, saved automatic layout, and progress and filters across ten parallel tracks",
   );
 } finally {
   await browser?.close();

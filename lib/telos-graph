@@ -55,16 +55,18 @@ for my $w (rows('telos',"SELECT id,revision,current_revision,spec_id,spec_revisi
     edge("telos:spec:$w->{spec_id}:$w->{spec_revision}",$key,'derived work');
     edge("telos:work:$w->{id}:".($w->{revision}-1),$key,'revised') if $w->{revision}>1;
 }
-for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.state,
+for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.state,s.terminal,
     (SELECT substr(ref,1,100) FROM instance_refs WHERE project=i.project AND instance=i.id AND name='title') title,
     (SELECT ref FROM instance_refs WHERE project=i.project AND instance=i.id AND name='delivery_role') delivery_role,
     (SELECT substr(ref,1,120) FROM instance_refs WHERE project=i.project AND instance=i.id AND name='brief') brief
-    FROM instances i WHERE project=$project ORDER BY started_at,id")) {
+    FROM instances i JOIN states s ON (s.project,s.definition,s.revision,s.name)=(i.project,i.definition,i.revision,i.state)
+    WHERE i.project=$project ORDER BY i.started_at,i.id")) {
     my $id=$r->{id};
     my $kind=$r->{definition} eq 'telos-interview'?'interview':'workflow';
     my $state=$r->{definition} eq $TelosDelivery::definition && $r->{state} eq 'defining_work' ? 'queued' : $r->{state};
     $state='waiting' if ($r->{definition} eq 'telos-planned-work' || ($r->{delivery_role}//'') eq 'work') && $state eq 'awaiting_inputs';
     my $key=node("$kind:$id",$kind,$r->{title}//$r->{definition},$state,id=>$id,sequence=>$r->{sequence},
+        terminal=>$r->{terminal} ? JSON::PP::true : JSON::PP::false,
         definition=>$r->{definition},(defined $r->{delivery_role} ? (delivery_role=>$r->{delivery_role}) : ()));
     $instances{$id}=$key;
     if ($kind eq 'interview' || defined $r->{brief}) {

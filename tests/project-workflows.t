@@ -86,6 +86,7 @@ is($decision->{request}{subject},$instance->{refs}{spec},'the request pins its s
 my $graph = one(qw(telos graph));
 my ($node) = grep { ($_->{id}//'') eq $instance->{id} } @{$graph->{nodes}};
 is($node->{decision},$decision->{id},'graph marks the requesting workflow');
+ok(!$node->{terminal},'a custom decision stage is nonterminal on the graph');
 ok(grep($_->{relation} eq 'triggered' && $_->{to} eq $node->{key},@{$graph->{edges}}),'the graph links the publication trigger');
 is(one('step')->{status},'idle','operator wait leaves the controller free');
 ok(reject(qw(workflow transition apply --id),$instance->{id},qw(--expected 0 --operation-id bypass --name accept)),
@@ -104,6 +105,8 @@ ok(reject(@respond),'a competing response cannot advance an ended visit');
 is(one(qw(workflow transition history --id),$instance->{id})->{refs}{answer},"Exact text\n",
     'the accepted text is retained in history');
 is(scalar rows(qw(workflow decision list --open)),0,'a resolved request stops waiting');
+my ($completed_node) = grep { $_->{key} eq $node->{key} } @{one(qw(telos graph))->{nodes}};
+ok($completed_node->{terminal},'the graph exposes the terminal state of a custom workflow');
 one('step');
 is(scalar rows(qw(workflow instance list)),1,'reconciliation does not start a duplicate');
 

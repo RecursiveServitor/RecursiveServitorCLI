@@ -494,6 +494,7 @@ nav {
   position: fixed;
   bottom: 18px;
   left: 18px;
+  z-index: 3;
   background: #202923;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -520,6 +521,7 @@ aside {
   top: 74px;
   right: 14px;
   bottom: 14px;
+  z-index: 3;
   width: var(--detail-width);
   min-width: var(--detail-min-width);
   max-width: var(--detail-max-width);
@@ -561,16 +563,99 @@ aside {
   padding: 0 20px 24px;
   overflow-wrap: anywhere;
 }
-#decision-activity {
+#canvas-overview {
   position: fixed;
-  top: 62px;
+  top: 68px;
   left: 16px;
-  z-index: 4;
+  z-index: 2;
+  display: grid;
+  gap: 8px;
+  pointer-events: none;
+}
+#flow-progress {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: min(510px, calc(100vw - 32px - var(--detail-inset)));
+}
+#flow-progress span {
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #1d2720;
+  color: #d6e0d7;
+  font: 11px/1.5 var(--mono);
+  white-space: nowrap;
+}
+#flow-progress .progress-running {
+  color: var(--green);
+}
+#flow-progress :is(.progress-blocked, .progress-decision) {
+  color: #edbe97;
+}
+#decision-activity {
+  pointer-events: auto;
   display: grid;
   gap: 6px;
   max-width: min(270px, 55vw);
   max-height: 28vh;
   overflow: auto;
+}
+#visibility {
+  position: relative;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+#visibility summary {
+  padding: 7px 8px;
+  color: inherit;
+  border-radius: 8px;
+}
+#visibility summary:hover,
+#visibility[open] summary {
+  background: #324035;
+}
+#visibility-options {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  display: grid;
+  gap: 2px;
+  min-width: max-content;
+  max-height: 45dvh;
+  overflow: auto;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #202923;
+  box-shadow: 0 5px 16px #09110c66;
+  z-index: 4;
+}
+#visibility-options label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 2px;
+  cursor: pointer;
+}
+#visibility-options input {
+  accent-color: var(--green);
+}
+@media (max-width: 700px) {
+  #visibility-options {
+    left: auto;
+    right: 0;
+  }
+}
+@media (max-height: 520px) {
+  #visibility-options {
+    position: fixed;
+    top: 64px;
+    left: 12px;
+    right: auto;
+    bottom: auto;
+  }
 }
 h1,
 h2,

@@ -7,7 +7,9 @@ const canvas = $("canvas"),
   composer = $("composer"),
   banner = $("notice"),
   pendingRetry = $("pending-retry"),
-  retryHome = pendingRetry.parentElement;
+  retryHome = pendingRetry.parentElement,
+  visibilityControl = $("visibility");
+const defaultVisibility = { active: false, activity: false, pending: true, blocked: true, completed: true, cancelled: true };
 let graph = { nodes: [], edges: [] },
   project = "",
   positions = {},
@@ -18,7 +20,7 @@ let graph = { nodes: [], edges: [] },
   detailSig = "",
   selectionStamp = "",
   busy = false,
-  expanded = false,
+  visibility = { ...defaultVisibility },
   composeTarget = null,
   briefAnchor = null;
 let index = new Map(),
@@ -351,47 +353,113 @@ function drawEdges() {
     button.dataset.ports = [...ports].join(" ");
 }
 const nodeResize = new ResizeObserver(drawEdges);
-function runningNodes() {
-  const running = new Set(),
-    highlighted = new Set(),
-    delegated = new Set(),
-    parents = new Map();
+const executionKinds = new Set(["activity", "run", "execution"]);
+const pendingStates = new Set(["awaiting_inputs", "open", "pending", "queued", "waiting",
+  "submitted", "prepared", "scheduled", "launch_requested", "starting", "linked", "claimed",
+  "assessing", "planning", "admitting", "materializing", "executing", "defining_work",
+  "implementing", "testing", "reviewing", "integrating", "publishing"]);
+const activeRunStates = new Set(["provider", "job", "running"]);
+const completedStates = new Set(["accepted", "applied", "done", "finished", "observed",
+  "published", "recorded", "satisfied", "succeeded", "delivered"]);
+function needsOperator(node) {
+  return node.decision || (node.kind === "interview" &&
+    ["awaiting_answer", "awaiting_review"].includes(node.state));
+}
+function executionActivity() {
+  const running = new Set();
+  const waiting = new Set();
+  const traces = [];
+  const delegated = new Set();
+  const parents = new Map();
   for (const { from, to, relation } of graph.edges) {
-    if (!["dispatch", "scheduled", "recorded"].includes(relation)) continue;
+    if (!["dispatch", "scheduled", "recorded", "execution"].includes(relation)) continue;
     if (!parents.has(to)) parents.set(to, []);
     parents.get(to).push(from);
-    if (
-      relation === "scheduled" ||
-      (relation === "recorded" && index.get(to)?.state === "running")
-    )
+    if (relation === "scheduled" || (relation === "recorded" && index.get(to)?.state === "running"))
       delegated.add(from);
   }
   for (const node of graph.nodes) {
-    if (node.archived || delegated.has(node.key)) continue;
-    const active =
-      node.kind === "run"
-        ? ["provider", "job", "running"].includes(node.state)
-        : ["activity", "execution"].includes(node.kind) && node.state === "running";
-    if (!active) continue;
-    const pending = [[node.key, true]],
-      visited = new Set();
-    while (pending.length) {
-      const [k, carryHighlight] = pending.shift();
-      if (visited.has(k)) continue;
-      visited.add(k);
-      running.add(k);
-      const visible = shown.has(k);
-      if (carryHighlight && visible) highlighted.add(k);
-      for (const parent of parents.get(k) ?? [])
-        pending.push([parent, carryHighlight && !visible]);
+    if (node.archived || delegated.has(node.key) || !executionKinds.has(node.kind)) continue;
+    const active = node.kind === "run" ? activeRunStates.has(node.state)
+      : node.state === "running" || node.state === "recovery_running" || node.state === "effect_applying";
+    if (!active && !pendingStates.has(node.state)) continue;
+    const details = new Set();
+    const subjects = new Set();
+    const visited = new Set();
+    const queue = [node.key];
+    for (const key of queue) {
+      const subject = index.get(key);
+      if (visited.has(key) || !subject || subject.archived) continue;
+      visited.add(key);
+      if (executionKinds.has(subject.kind)) {
+        details.add(key);
+        queue.push(...(parents.get(key) ?? []));
+      } else {
+        subjects.add(key);
+      }
     }
+    const workflows = [...subjects].filter((key) => ["workflow", "interview"].includes(index.get(key).kind));
+    const owners = workflows.length ? workflows : [...subjects];
+    const state = active ? running : waiting;
+    for (const key of [...details, ...owners]) state.add(key);
+    if (active) traces.push({ source: node.key, owners });
   }
-  return { running, highlighted };
+  return { running, waiting, traces };
+}
+function nodeCategory(node, running, waiting) {
+  const state = node.recovery_state ?? node.state;
+  if (needsOperator(node)) return "decision";
+  if (node.blocked_by || ["blocked", "failed", "rejected", "recovery_blocked", "preparation_blocked"].includes(state))
+    return "blocked";
+  if (running.has(node.key) || state === "recovery_running" || state === "recovery_checkpoint") return "running";
+  if (["cancelled", "stopped", "superseded"].includes(state)) return "cancelled";
+  if (node.terminal || completedStates.has(state)) return "completed";
+  if (waiting.has(node.key) || pendingStates.has(state) || state === "recovery_queued") return "pending";
+  if (node.kind === "workflow" && node.terminal === false) return "pending";
+  return "";
+}
+function nodeVisible(node, running, waiting) {
+  if (node.archived) return false;
+  const category = nodeCategory(node, running, waiting);
+  if (node.key === selected || category === "decision") return true;
+  if (executionKinds.has(node.kind)) {
+    if (running.has(node.key)) return visibility.active;
+    if (!visibility.activity) return false;
+  }
+  return category === "running" || !category || visibility[category];
+}
+function updateProgress(running, waiting) {
+  const tracks = new Set(graph.nodes.filter((n) =>
+    !n.archived && ["interview", "workflow", "work"].includes(n.kind)).map((n) => n.key));
+  for (const { from, to, relation } of graph.edges) {
+    const parent = index.get(from), child = index.get(to);
+    if (!parent || !child || parent.archived || child.archived) continue;
+    if (["planned", "started"].includes(relation) && parent.kind === "workflow" && child.kind === "workflow")
+      tracks.delete(from);
+    if (relation === "work" && parent.kind === "work" && child.kind === "workflow") tracks.delete(from);
+    if (relation === "implements through" && child.kind === "work") tracks.delete(to);
+  }
+  const counts = new Map();
+  for (const key of tracks) {
+    const category = nodeCategory(index.get(key), running, waiting) || "pending";
+    counts.set(category, (counts.get(category) ?? 0) + 1);
+  }
+  const progress = $("flow-progress");
+  progress.replaceChildren();
+  progress.hidden = !tracks.size;
+  for (const [category, label] of [
+    ["running", "Running"], ["decision", "Waiting for you"], ["pending", "Pending"],
+    ["blocked", "Blocked"], ["completed", "Complete"], ["cancelled", "Cancelled"],
+  ]) {
+    const count = counts.get(category);
+    if (count) progress.append(el("span", count + " " + label, "progress-" + category));
+  }
 }
 function nodeStatus(n, running) {
   let status = readable(n.state);
   if (running.has(n.key))
-    status = n.kind === "interview" ? "Interpreter running" : "Running";
+    status = n.kind === "interview" ? "Interpreter running"
+      : n.kind === "workflow" ? "Running · " + readable(n.state) : "Running";
   else if (n.kind === "interview" && n.state === "awaiting_answer")
     status = "Waiting for your answer";
   const recoveryState = n.recovery_state ?? n.state;
@@ -416,31 +484,14 @@ function draw() {
   index = new Map(graph.nodes.map((n) => [n.key, n]));
   const decisions = graph.nodes.filter((n) => n.decision && !n.archived);
   const waiting = $("decision-activity");
-  waiting.hidden = !expanded || !decisions.length;
+  const activity = executionActivity();
+  waiting.hidden = !visibility.activity || !decisions.length;
   waiting.replaceChildren(...decisions.map((n) => btn(n.title, () => openNode(n.key))));
-  shown = new Set(
-    graph.nodes
-      .filter((n) => !n.archived)
-      .filter(
-        (n) =>
-          expanded ||
-          n.key === selected ||
-          !["activity", "run", "execution"].includes(n.kind) ||
-          ![
-            "applied",
-            "recorded",
-            "superseded",
-            "finished",
-            "succeeded",
-            "cancelled",
-            "failed",
-            "rejected",
-            "stopped",
-          ].includes(n.state),
-      )
-      .map((n) => n.key),
-  );
-  const { running, highlighted } = runningNodes();
+  const { running, traces } = activity;
+  shown = new Set(graph.nodes.filter((node) => nodeVisible(node, running, activity.waiting)).map((node) => node.key));
+  const highlighted = new Set(traces.flatMap(({ source, owners }) =>
+    shown.has(source) ? [source] : owners.filter((key) => shown.has(key))));
+  updateProgress(running, activity.waiting);
   statuses = new Map(graph.nodes.map((n) => [n.key, nodeStatus(n, running)]));
   place();
   const container = $("nodes"),
@@ -528,6 +579,7 @@ function closePanel() {
 }
 async function openNode(k, center = false) {
   if (!index.has(k)) return;
+  visibilityControl.open = false;
   selected = k;
   history.replaceState(null, "", "#" + enc(k));
   panel.hidden = false;
@@ -1432,11 +1484,17 @@ $("minus").onclick = () => zoom(0.8);
 $("plus").onclick = () => zoom(1.25);
 $("fit").onclick = fit;
 $("auto-layout").onclick = autoLayout;
-$("activity").onclick = () => {
-  expanded = !expanded;
-  $("activity").setAttribute("aria-pressed", String(expanded));
+visibilityControl.onchange = (event) => {
+  const input = event.target;
+  if (input.type !== "checkbox" || !Object.hasOwn(defaultVisibility, input.value)) return;
+  visibility[input.value] = input.checked;
+  save(localStorage, "visibility", visibility);
   draw();
 };
+document.addEventListener("pointerdown", (event) => {
+  if (visibilityControl.open && !visibilityControl.contains(event.target))
+    visibilityControl.open = false;
+});
 canvas.onwheel = (e) => {
   e.preventDefault();
   zoom(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY - canvas.offsetTop);
@@ -1570,8 +1628,11 @@ canvas.onkeydown = (e) => {
   }
 };
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !panel.hidden && !composer.contains(e.target))
-    closePanel();
+  if (e.key !== "Escape") return;
+  if (visibilityControl.open) {
+    visibilityControl.open = false;
+    visibilityControl.querySelector("summary").focus();
+  } else if (!panel.hidden && !composer.contains(e.target)) closePanel();
 });
 async function refresh() {
   if (busy) return busy;
@@ -1594,6 +1655,10 @@ async function refresh() {
         project = next.project;
         document.querySelector(".project-label").textContent =
           next.project_name ?? "Project canvas";
+        visibility = { ...defaultVisibility, ...read(localStorage, "visibility", {}) };
+        visibilityControl.open = false;
+        for (const input of visibilityControl.querySelectorAll("input"))
+          input.checked = !!visibility[input.value];
         const saved = read(localStorage, "layout", {});
         positions = saved.positions ?? {};
         view = saved.view ?? {
