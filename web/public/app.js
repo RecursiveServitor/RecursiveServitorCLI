@@ -704,13 +704,13 @@ function connectionItems(n) {
       const k = e.from === n.key ? e.to : e.from;
       const other = index.get(k);
       if (!other) return [];
-      const group = edgeEmphasis(e, n.key);
+      const group = e.relation === "dispatch" ? "dispatch" : edgeEmphasis(e, n.key);
       return [{
         key: k,
         title: other.title,
         relation: e.relation,
         group,
-        status: group !== "context" && (other.blocked_by ? "Blocked" : statuses.get(k)),
+        status: e.relation === "prerequisite" && (other.blocked_by ? "Blocked" : statuses.get(k)),
       }];
     });
 }
@@ -720,13 +720,14 @@ function connections(items, openDrawers) {
     ["prerequisite", "Prerequisites"],
     ["dependent", "Dependents"],
     ["context", "Context"],
+    ["dispatch", "Dispatch history"],
   ]) {
     const related = items.filter((item) => item.group === group);
     if (!related.length) continue;
-    const dependency = group !== "context";
+    const dependency = group === "prerequisite" || group === "dependent";
     const links = dependency ? el("ul", null, "dependency-list") : el("div", null, "neighbors");
     for (const item of related) {
-      const button = btn(dependency ? null : item.relation + " · " + item.title,
+      const button = btn(dependency ? null : group === "dispatch" ? item.title : item.relation + " · " + item.title,
         () => openNode(item.key, true));
       if (dependency) {
         const status = item.status?.replace(/^./, (c) => c.toUpperCase());
@@ -738,7 +739,7 @@ function connections(items, openDrawers) {
         links.append(button);
       }
     }
-    const drawer = fold(dependency ? label + " · " + related.length : label, links);
+    const drawer = fold(dependency || group === "dispatch" ? label + " · " + related.length : label, links);
     drawer.dataset.connectionDrawer = group;
     drawer.open = openDrawers.get(group) ?? group === "prerequisite";
     box.append(drawer);

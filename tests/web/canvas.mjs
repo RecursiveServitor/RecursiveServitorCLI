@@ -955,6 +955,7 @@ try {
       { key: safety, kind: "workflow", title: "refresh-safety", state: "done" },
       { key: review, kind: "workflow", title: "release-evidence", state: "waiting" },
       { key: publish, kind: "workflow", title: "publish", state: "waiting" },
+      { key: "activity:fixture-release", kind: "activity", title: "reviewing", state: "applied" },
       ...(showAudit ? [{ key: "workflow:audit", kind: "workflow", title: "Audit", state: "waiting" }] : []),
     ],
     edges: [
@@ -963,6 +964,7 @@ try {
       { from: safety, to: review, relation: "prerequisite" },
       { from: batch, to: review, relation: "planned" },
       { from: review, to: publish, relation: "prerequisite" },
+      { from: review, to: "activity:fixture-release", relation: "dispatch" },
       ...(showAcceptance ? [{ from: publish, to: batch, relation: "supports acceptance" }] : []),
       ...(linkSafety ? [{ from: azure, to: safety, relation: "prerequisite" }] : []),
       ...(showAudit ? [{ from: publish, to: "workflow:audit", relation: "prerequisite" }] : []),
@@ -1026,15 +1028,26 @@ try {
 
   await context.getByText("Context", { exact: true }).click();
   await context.getByRole("button", { name: /Delivery batch/ }).waitFor();
+  assert.equal(await context.getByText("reviewing", { exact: false }).count(), 0);
+  const dispatchHistory = prerequisitePage.locator('[data-connection-drawer="dispatch"]');
+  const dispatchSummary = dispatchHistory.getByText("Dispatch history · 1", { exact: true });
+  await dispatchSummary.waitFor();
+  assert.equal(await dispatchHistory.evaluate((drawer) => drawer.open), false);
+  await dispatchSummary.click();
+  await dispatchHistory.getByRole("button", { name: "reviewing", exact: true }).waitFor();
   azureState = "done";
   await prereqs.getByRole("button", { name: "azure-cutover Done" }).waitFor();
   assert.equal(await context.evaluate((node) => node.open), true);
   assert.equal(await dependents.evaluate((drawer) => drawer.open), true);
+  assert.equal(await dispatchHistory.evaluate((drawer) => drawer.open), true);
   await prereqs.getByRole("button", { name: "azure-cutover Done" }).press("Enter");
   await prerequisitePage.getByRole("heading", { name: "azure-cutover", exact: true }).waitFor();
   assert.equal(await highlightedEdges.count(), 0);
   assert.equal(await dependentEdges.count(), 1);
   assert.equal(await contextEdges.count(), 1);
+  await dependents.getByText("Dependents · 1", { exact: true }).click();
+  await dependents.getByRole("button", { name: "release-evidence Waiting" }).waitFor();
+  assert.equal(await dependents.getByText("publish", { exact: true }).count(), 0);
   assert.equal(await dimmedEdges.count(), 3);
   assert.equal(await context.evaluate((node) => node.open), false);
   await prerequisitePage.getByRole("button", { name: "Close detail", exact: true }).click();
