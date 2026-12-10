@@ -658,14 +658,14 @@ select {
 .neighbors button {
   margin: 3px;
 }
-.prerequisite-list {
+.dependency-list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
   gap: 5px;
 }
-.prerequisite-list button {
+.dependency-list button {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, auto);
   align-items: baseline;
@@ -673,7 +673,7 @@ select {
   width: 100%;
   text-align: left;
 }
-.prerequisite-status {
+.dependency-status {
   color: var(--muted);
   font-size: 0.85em;
   text-align: right;
@@ -732,6 +732,11 @@ select {
   }
   nav {
     left: 10px;
+    max-width: calc(100vw - 20px);
+    flex-wrap: wrap;
+  }
+  nav button {
+    padding-inline: 8px;
   }
   body:has(aside:not([hidden])) nav {
     display: none;

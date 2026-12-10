@@ -891,7 +891,7 @@ try {
   const safety = "workflow:fixture-safety";
   const batch = "workflow:fixture-batch";
   const publish = "workflow:fixture-publish";
-  let azureState = "failed";
+  let azureState = "failed", showAcceptance = false;
   await prerequisitePage.route("**/api/graph", (route) => route.fulfill({ json: {
     project: "prerequisite-ui-fixture",
     nodes: [
@@ -907,14 +907,22 @@ try {
       { from: safety, to: review, relation: "prerequisite" },
       { from: batch, to: review, relation: "planned" },
       { from: review, to: publish, relation: "prerequisite" },
+      ...(showAcceptance ? [{ from: publish, to: batch, relation: "supports acceptance" }] : []),
     ],
   } }));
   await prerequisitePage.route("**/api/nodes/*", (route) => route.fulfill({ json: { state: "waiting" } }));
   await prerequisitePage.goto(intentUrl + "#" + encodeURIComponent(review));
-  const prereqs = prerequisitePage.getByRole("region", { name: "Prerequisites · 2" });
+  const prereqs = prerequisitePage.locator('[data-connection-drawer="prerequisite"]');
+  await prereqs.getByText("Prerequisites · 2", { exact: true }).waitFor();
+  assert.equal(await prereqs.evaluate((drawer) => drawer.open), true);
   await prereqs.getByRole("button", { name: "azure-cutover Failed" }).waitFor();
   await prereqs.getByRole("button", { name: "refresh-safety Done" }).waitFor();
-  const context = prerequisitePage.locator(".connection-context");
+  const dependents = prerequisitePage.locator('[data-connection-drawer="dependent"]');
+  assert.equal(await dependents.evaluate((drawer) => drawer.open), false);
+  await dependents.getByText("Dependents · 1", { exact: true }).click();
+  await dependents.getByRole("button", { name: "publish Waiting" }).waitFor();
+  assert.equal(await prereqs.getByText("publish", { exact: true }).count(), 0);
+  const context = prerequisitePage.locator('[data-connection-drawer="context"]');
   assert.equal(await context.evaluate((node) => node.open), false);
   assert.equal(await context.getByRole("button", { name: /Delivery batch/ }).count(), 0);
   const highlightedEdges = prerequisitePage.locator('#edges path[data-emphasis="prerequisite"]');
@@ -935,16 +943,40 @@ try {
   azureState = "done";
   await prereqs.getByRole("button", { name: "azure-cutover Done" }).waitFor();
   assert.equal(await context.evaluate((node) => node.open), true);
+  assert.equal(await dependents.evaluate((drawer) => drawer.open), true);
   await prereqs.getByRole("button", { name: "azure-cutover Done" }).press("Enter");
   await prerequisitePage.getByRole("heading", { name: "azure-cutover", exact: true }).waitFor();
   assert.equal(await highlightedEdges.count(), 0);
   assert.equal(await dependentEdges.count(), 1);
   assert.equal(await contextEdges.count(), 1);
   assert.equal(await dimmedEdges.count(), 3);
-  assert.equal(await prerequisitePage.locator(".connection-context").evaluate((node) => node.open), false);
+  assert.equal(await context.evaluate((node) => node.open), false);
   await prerequisitePage.getByRole("button", { name: "Close detail", exact: true }).click();
   assert.equal(await dimmedEdges.count(), 5);
   assert.equal(await prerequisitePage.locator("#edges path[data-emphasis]").count(), 0);
+  const layoutKey = "telos:prerequisite-ui-fixture:layout";
+  await prerequisitePage.evaluate(({ key, review, azure }) => {
+    const saved = JSON.parse(localStorage.getItem(key));
+    saved.positions[review] = { x: -600, y: 120 };
+    saved.positions[azure] = { x: 900, y: -160 };
+    localStorage.setItem(key, JSON.stringify(saved));
+  }, { key: layoutKey, review, azure });
+  showAcceptance = true;
+  await prerequisitePage.reload();
+  const layout = () => prerequisitePage.evaluate((key) => JSON.parse(localStorage.getItem(key)).positions, layoutKey);
+  const autoLayout = prerequisitePage.getByRole("button", { name: "Auto-layout", exact: true });
+  await autoLayout.waitFor();
+  assert.deepEqual((await layout())[review], { x: -600, y: 120 });
+  await autoLayout.press("Enter");
+  const arranged = await layout();
+  for (const [from, to] of [[batch, azure], [azure, review], [safety, review], [review, publish]])
+    assert.ok(arranged[to].x - arranged[from].x >= 208);
+  assert.equal(new Set(Object.values(arranged).map(({ x, y }) => x + ":" + y)).size, 5);
+  await autoLayout.click();
+  assert.deepEqual(await layout(), arranged);
+  await prerequisitePage.reload();
+  await autoLayout.waitFor();
+  assert.deepEqual(await layout(), arranged);
   const colors = await prerequisitePage.evaluate(() => {
     const fixture = document.createElement("div");
     fixture.hidden = true;
@@ -964,7 +996,7 @@ try {
   assert.equal(new Set(colors).size, colors.length);
   await prerequisitePage.close();
   console.log(
-    "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, workflow decisions, prerequisite status and focus, and canvas notifications and node colors",
+    "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, workflow decisions, prerequisite status and focus, canvas notifications and node colors, and saved automatic layout",
   );
 } finally {
   await browser?.close();

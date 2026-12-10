@@ -167,6 +167,9 @@ function fit() {
         if (e.to === k && shown.has(e.from)) keys.add(e.from);
       }
   }
+  fitNodes(keys);
+}
+function fitNodes(keys) {
   if (!keys.size) return;
   const pts = [...keys].map(loc);
   const xs = pts.map((p) => p.x),
@@ -186,6 +189,70 @@ function fit() {
   view = { x: (cw - w * z) / 2 - x * z, y: (ch - h * z) / 2 - y * z, z };
   camera();
   remember();
+}
+function autoLayout() {
+  const keys = [...shown].sort();
+  const links = new Map(keys.map((key) => [key, { incoming: [], outgoing: [] }]));
+  for (const { from, to, relation } of graph.edges) {
+    // Acceptance cites evidence from the Work that produced it.
+    if (!links.has(from) || !links.has(to) || from === to || relation === "supports acceptance") continue;
+    links.get(from).outgoing.push(to);
+    links.get(to).incoming.push(from);
+  }
+  const remaining = new Set(keys);
+  const remainingInputs = new Map(keys.map((key) => [key, links.get(key).incoming.length]));
+  const ready = keys.filter((key) => !remainingInputs.get(key));
+  const ranks = new Map(keys.map((key) => [key, 0]));
+  const columns = [];
+  let head = 0;
+  while (remaining.size) {
+    // A cross-reference can form a cycle in the projection. Keep prerequisite edges forward.
+    const key = head < ready.length ? ready[head++] : [...remaining].find((key) =>
+      !graph.edges.some((e) => isPrerequisite(e, key) && remaining.has(e.from))
+    ) ?? remaining.values().next().value;
+    if (!remaining.delete(key)) continue;
+    const rank = ranks.get(key);
+    (columns[rank] ??= []).push(key);
+    for (const next of links.get(key).outgoing) {
+      if (!remaining.has(next)) continue;
+      ranks.set(next, Math.max(ranks.get(next), rank + 1));
+      const count = remainingInputs.get(next) - 1;
+      remainingInputs.set(next, count);
+      if (count === 0) ready.push(next);
+    }
+  }
+
+  const centers = new Map();
+  // Fit can switch text sizes. Reserve enough space at either zoom level.
+  const overview = world.classList.contains("overview");
+  const buttons = Array.from($("nodes").children);
+  world.classList.remove("overview");
+  const heights = new Map(buttons.map((button) => [button.dataset.key, Math.max(100, button.offsetHeight)]));
+  world.classList.add("overview");
+  for (const button of buttons) {
+    const key = button.dataset.key;
+    heights.set(key, Math.max(heights.get(key), button.offsetHeight));
+  }
+  world.classList.toggle("overview", overview);
+  for (const [column, nodes] of columns.entries()) {
+    const order = new Map();
+    for (const [row, key] of nodes.entries()) {
+      const inputs = links.get(key).incoming.filter((from) => centers.has(from));
+      order.set(key, inputs.length
+        ? inputs.reduce((sum, from) => sum + centers.get(from), 0) / inputs.length
+        : row * 136);
+    }
+    nodes.sort((a, b) => order.get(a) - order.get(b) || a.localeCompare(b));
+    let y = 0;
+    for (const key of nodes) {
+      positions[key] = { x: column * 292, y };
+      const height = heights.get(key) ?? 100;
+      centers.set(key, y + height / 2);
+      y += height + 36;
+    }
+  }
+  draw();
+  fitNodes(shown);
 }
 function place() {
   const todo = new Set([...shown].filter((k) => !Object.hasOwn(positions, k)));
@@ -479,45 +546,44 @@ function connectionItems(n) {
       const k = e.from === n.key ? e.to : e.from;
       const other = index.get(k);
       if (!other) return [];
-      const prerequisite = isPrerequisite(e, n.key);
+      const group = edgeEmphasis(e, n.key);
       return [{
         key: k,
         title: other.title,
-        relation: e.relation === "prerequisite" && !prerequisite ? "Dependent" : e.relation,
-        prerequisite,
-        status: prerequisite && (other.blocked_by ? "Blocked" : statuses.get(k)),
+        relation: e.relation,
+        group,
+        status: group !== "context" && (other.blocked_by ? "Blocked" : statuses.get(k)),
       }];
     });
 }
-function connections(items, contextOpen) {
+function connections(items, openDrawers) {
   const box = el("section");
-  const prerequisites = items.filter((item) => item.prerequisite);
-  if (prerequisites.length) {
-    const list = el("ul", null, "prerequisite-list");
-    for (const item of prerequisites) {
-      const row = el("li");
-      const button = btn(null, () => openNode(item.key, true));
-      const status = item.status?.replace(/^./, (c) => c.toUpperCase());
-      button.append(el("span", item.title), el("span", status, "prerequisite-status"));
-      row.append(button);
-      list.append(row);
+  for (const [group, label] of [
+    ["prerequisite", "Prerequisites"],
+    ["dependent", "Dependents"],
+    ["context", "Context"],
+  ]) {
+    const related = items.filter((item) => item.group === group);
+    if (!related.length) continue;
+    const dependency = group !== "context";
+    const links = dependency ? el("ul", null, "dependency-list") : el("div", null, "neighbors");
+    for (const item of related) {
+      const button = btn(dependency ? null : item.relation + " · " + item.title,
+        () => openNode(item.key, true));
+      if (dependency) {
+        const status = item.status?.replace(/^./, (c) => c.toUpperCase());
+        button.append(el("span", item.title), el("span", status, "dependency-status"));
+        const row = el("li");
+        row.append(button);
+        links.append(row);
+      } else {
+        links.append(button);
+      }
     }
-    const group = el("section");
-    const heading = el("h2", "Prerequisites · " + prerequisites.length);
-    heading.id = "prerequisite-heading";
-    group.setAttribute("aria-labelledby", heading.id);
-    group.append(heading, list);
-    box.append(group);
-  }
-  const context = items.filter((item) => !item.prerequisite);
-  if (context.length) {
-    const links = el("div", null, "neighbors");
-    for (const item of context)
-      links.append(btn(item.relation + " · " + item.title, () => openNode(item.key, true)));
-    const disclosure = fold("Context", links);
-    disclosure.className = "connection-context";
-    disclosure.open = contextOpen;
-    box.append(disclosure);
+    const drawer = fold(dependency ? label + " · " + related.length : label, links);
+    drawer.dataset.connectionDrawer = group;
+    drawer.open = openDrawers.get(group) ?? group === "prerequisite";
+    box.append(drawer);
   }
   return box;
 }
@@ -1058,12 +1124,15 @@ async function refreshDetail() {
     selectionStamp = stamp;
     const sig = signature(s);
     const linksSig = signature(neighbors);
-    const contextOpen = detail.querySelector(".connection-context")?.open ?? false;
+    const openDrawers = new Map(
+      Array.from(detail.querySelectorAll("[data-connection-drawer]"),
+        (drawer) => [drawer.dataset.connectionDrawer, drawer.open]),
+    );
     if (sig === detailSig) {
       if (
         detail.lastElementChild?.dataset.links !== linksSig
       ) {
-        const links = connections(neighbors, contextOpen);
+        const links = connections(neighbors, openDrawers);
         links.dataset.links = linksSig;
         detail.lastElementChild?.replaceWith(links);
       }
@@ -1120,7 +1189,7 @@ async function refreshDetail() {
           );
       }
     }
-    const links = connections(neighbors, contextOpen);
+    const links = connections(neighbors, openDrawers);
     links.dataset.links = linksSig;
     detail.append(links);
   } catch (e) {
@@ -1362,6 +1431,7 @@ $("close").onclick = closePanel;
 $("minus").onclick = () => zoom(0.8);
 $("plus").onclick = () => zoom(1.25);
 $("fit").onclick = fit;
+$("auto-layout").onclick = autoLayout;
 $("activity").onclick = () => {
   expanded = !expanded;
   $("activity").setAttribute("aria-pressed", String(expanded));
