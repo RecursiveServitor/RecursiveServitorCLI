@@ -12,6 +12,8 @@ The project controller runs independently with `servitor run`. The web server ca
 
 ## Operator experience
 
+[Proposal lifecycle and revision history spec](telos-revision-history.md)
+
 A workflow stage with a [decision request](servitor.md#workflow-decisions) marks its node **Waiting for you**. Turn on **Activity** in the **Canvas** menu to list open requests. Drag a waiting node onto the composer or use **Attach decision** from its details. Button choices stay with the request and its subject. Choices that accept text use the composer and keep separate drafts for each request.
 
 Failed workflow nodes offer **Retry** on the canvas and in their details. When Servitor cannot establish the previous outcome, the node shows **Investigating**. Recovery questions appear on that node and use the same decision controls. [Workflow retry and recovery](servitor.md#workflow-retry-and-recovery)
