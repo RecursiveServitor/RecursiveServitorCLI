@@ -17,11 +17,20 @@ The bundled [workflow definition](../workflows/telos-interview-v1.json) is insta
 
 | State | Snapshot and available actions |
 | --- | --- |
-| `assessing` | Servitor dispatches the interpreter with the initial brief, base spec and transcript. |
+| `assessing` | Servitor dispatches the interpreter with the initial brief, base spec and transcript. A failed executor can expose an `archive` action. |
 | `awaiting_answer` | Display `questions` as Markdown. Submit one Markdown answer covering the round. |
 | `awaiting_review` | Display `draft` and retain `draft_revision`. Request changes or approve that revision. |
 | `publishing` | Servitor publishes the approved bytes. A reconciliation error appears in `blocker`. |
 | `published` | `spec_ref` identifies the immutable Telos spec revision. |
+
+## Archive a failed assessment
+
+When the snapshot includes `archive` in its actions, pass the sequence from that snapshot. The failed action and interview history remain available for inspection. Archived interviews are hidden from the canvas.
+
+```sh
+servitor telos interview archive --id lending --expected "$sequence"
+servitor telos interview show --id lending --history
+```
 
 ## Submit an operator decision
 

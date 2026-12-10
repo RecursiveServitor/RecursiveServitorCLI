@@ -1,37 +1,183 @@
 # Unix actualization
 
-The controller can turn explicitly admitted Telos obligations into a bounded planning request, a group of replayable Work items, and a verified integration receipt. Start with one published spec in an existing Git project. Define a stable obligation for each explicit criterion you want the loop to evaluate.
+Configure a Git project to turn admitted Telos obligations into a plan, Work items, and a verified delivery to a local branch. The controller reads the latest published revision of one configured spec. Each revision needs its own obligation definitions.
+
+## First delivery
+
+Use a [configured provider](../README.md#providers) that supports structured results. This walkthrough creates a disposable repository and uses the bundled `codex` provider. For an existing project, run from the checkout that will host the controller, use its published spec ID and revision, and choose a delivery branch you authorize Servitor to advance.
 
 ```sh
-servitor telos obligation define --spec-id SPEC --revision 1 \
-  --id cpu-metrics --scope instrumentation \
-  --criterion 'The CLI reports CPU usage for completed jobs.'
-servitor telos obligation list --spec-id SPEC --revision 1 --source COMMIT
-servitor telos obligation assess --spec-id SPEC --revision 1 \
-  --id cpu-metrics --source COMMIT --status unsatisfied \
-  --evidence report:cpu-metrics-baseline --operation-id baseline-1
+cd "$(mktemp -d)"
+git init -q
+git config user.name 'Servitor example'
+git config user.email 'servitor-example@example.test'
+printf '#!/bin/sh\necho hello\n' > greet
+chmod +x greet
+git add greet
+git commit -qm 'Add greeting command'
+git branch delivery
 ```
 
-An explicit assessment is an Operator assertion. The automatic path writes its own receipt after integrated verification. The projection distinguishes missing evidence, stale evidence, and a current assessment. Reuse an obligation ID on a later spec revision with the same criterion and scope when the contract still applies. Evidence in this pilot is bound to the exact source commit.
+The delivery branch must already exist and stay unchecked out in every worktree during publication. In the following output, check that no worktree has `branch refs/heads/delivery`. Verify that the controller account can create Git commits and that Git supports the merge command used to combine sibling candidates.
 
-## Enable the controller
+```sh
+target=refs/heads/delivery
+source=$(git rev-parse --verify "$target^{commit}")
+git worktree list --porcelain
+git var GIT_AUTHOR_IDENT
+git var GIT_COMMITTER_IDENT
+git merge-tree --write-tree "$source" "$source"
+```
 
-Create `.servitor/actualization.json` in the project used to run Servitor:
+Publish the example spec. If you published a spec through the canvas, take the ID and revision from its publication and start with the obligation definition.
+
+```sh
+publication=$(printf '%s\n' 'When run with --help, greet prints Usage: greet. With no arguments it prints hello.' |
+  servitor telos spec publish --title 'Greeting command help' --body-file -)
+spec_id=$(printf '%s\n' "$publication" | perl -MJSON::PP -0777 -ne 'print decode_json($_)->{id}')
+revision=1
+```
+
+Define the criterion for this revision. The example's baseline script prints `hello` unconditionally, so record that source as unsatisfied. In a real project, use evidence from the configured branch tip. A missing assessment is also a gap and can prompt a verification item.
+
+```sh
+servitor telos obligation define --spec-id "$spec_id" --revision "$revision" \
+  --id greet-help --scope greet --criterion 'greet --help prints Usage: greet.'
+git show "$source:greet"
+servitor telos obligation assess --spec-id "$spec_id" --revision "$revision" \
+  --id greet-help --source "$source" --status unsatisfied \
+  --evidence "git:$source:greet" --operation-id "greet-help-baseline-$source"
+servitor telos obligation list --spec-id "$spec_id" --revision "$revision" --source "$source"
+```
+
+Once the initial obligations and evidence are recorded, create `.servitor/actualization.json` at the root of the controller's Git checkout. This configuration authorizes the controller to advance the delivery branch. It applies to this spec ID across revisions. Use the same checkout when running the canvas and controller so both read that configuration.
+
+```sh
+mkdir -p .servitor
+(
+  set -C
+  cat > .servitor/actualization.json <<CONFIG
+{"spec_id":"$spec_id","target":"$target","provider":"codex","parallel":2}
+CONFIG
+)
+planning=$(servitor step)
+printf '%s\n' "$planning"
+instance=$(printf '%s\n' "$planning" | perl -MJSON::PP -0777 -ne 'print decode_json($_)->{instance}')
+```
+
+The first step in this fresh project reports `planning_requested` and an instance ID. Run `servitor run` in a second terminal in the same checkout and use the original shell for inspection. You can also drive the loop one receipt at a time with repeated `servitor step`. The canvas shows the planned Work, prerequisites, and the final target and commit. Specs outside this configuration can use the canvas's **Implement this revision** action to start a single-Work delivery. See the [canvas guide](telos-interview-web.md#implement-a-published-spec).
+
+## Inspect delivery and accept Work
+
+Use the planning instance ID from the receipt, Workflow list, or canvas. The history includes the integrated commit after a successful delivery. Re-resolve the delivery tip before inspecting obligations because `list` defaults to the current checkout's `HEAD`.
+
+```sh
+servitor workflow instance list
+servitor workflow transition history --id "$instance"
+servitor action list --instance "$instance"
+servitor telos graph
+source=$(git rev-parse --verify "$target^{commit}")
+servitor telos obligation list --spec-id "$spec_id" --revision "$revision" --source "$source"
+servitor telos work list --spec-id "$spec_id" --spec-revision "$revision" --state open
+```
+
+The parent reaches `done` after integrating the verified candidate. A subsequent reconciliation records satisfaction for the implemented obligations at that exact delivery commit. Each Work item has its own acceptance decision and can still be open. Inspect its evidence before accepting the current Work revision. Set `work_id` and `work_revision` from the Work record, choose `evidence_id` from that revision's evidence, and write the acceptance rationale to `rationale.md`.
+
+```sh
+servitor telos evidence list --work-id "$work_id"
+servitor telos work accept --id "$work_id" --expected "$work_revision" \
+  --evidence "$evidence_id" --rationale-file rationale.md
+servitor workspace list
+```
+
+The controller removes eligible task workspaces after Work is accepted or superseded. The workspace list shows any cleanup blocker. See [task workspace cleanup](servitor.md#candidate-submission) for retention and recovery behavior.
+
+## Publish and admit the next revision
+
+Publish the next revision through the canvas or the CLI. This example carries the original criterion forward and adds a new one.
+
+```sh
+printf '%s\n' 'When run with --help, greet prints Usage: greet. With no arguments it prints hello. The repository README documents both forms.' |
+  servitor telos spec publish --id "$spec_id" --expected "$revision" --body-file -
+revision=2
+servitor telos obligation define --spec-id "$spec_id" --revision "$revision" \
+  --id greet-help --scope greet --criterion 'greet --help prints Usage: greet.'
+servitor telos obligation define --spec-id "$spec_id" --revision "$revision" \
+  --id greet-docs --scope README.md --criterion 'The README documents greet and greet --help.'
+source=$(git rev-parse --verify "$target^{commit}")
+servitor telos obligation list --spec-id "$spec_id" --revision "$revision" --source "$source"
+```
+
+Run `define` for every applicable criterion on the new revision, even when reusing an existing obligation ID. A new revision with zero definitions contributes zero gaps to planning. An earlier assessment applies when the obligation ID, criterion, scope, and source commit all match. The projection reports `stale_evidence` when earlier evidence exists but no longer applies, and `missing_evidence` when there is no assessment history for that obligation. If all definitions and initial evidence must be part of the same planning snapshot, stop the controller before publishing and restart it after recording them.
+
+## Diagnose idle or blocked work
+
+`servitor run` reconciles eligible Workflow visits and unfinished actions from durable state. An open Telos Work record needs a workflow or dispatcher to execute it. A stopped controller can leave decisions waiting for reconciliation. Check the same project checkout in each command.
+
+| What you see | What to inspect or do |
+| --- | --- |
+| `step` reports `idle` | Read the latest published revision, list its obligations at the current delivery tip, and list Workflow instances. An empty projection means there are no definitions for that revision. If every obligation is satisfied, there is nothing to plan. A terminal attempt can also leave the controller idle. |
+| `step` reports `waiting` | Read any blocker in the receipt. Run `servitor status` for pause state and outstanding actions, and `servitor action list --instance "$instance"` for visit-specific actions. Use `servitor resume` if the controller is paused and you intend to resume launches and publication. |
+| An action is `preparation_blocked` | Use `servitor action show ACTION_ID` to read the blocker. Correct its cause and let the controller retry that visit. For uncertain executor entry or an outstanding Git effect, use the [controller recovery instructions](servitor.md#integration-and-recovery). |
+| The parent is terminal, such as `blocked`, `rejected`, `observed`, or `cancelled` | Read its transition history and actions for the reason or plan dispositions. The same spec revision, delivery ref, delivery commit and gap snapshot reuse the recorded request identity. Restarting the controller or changing only provider or parallelism leaves that identity intact. A new applicable assessment, a new admitted revision, or a moved target can produce a new request if gaps remain. |
+
+## Planner and integration contract
+
+The configured provider acts as Prioritizer, worker, tester, and reviewer in separate Workflow visits. The Prioritizer returns outcome `ok` with `refs.plan` containing a JSON-encoded string. The following `plan.json` example accounts for four gaps.
 
 ```json
-{"spec_id":"SPEC","target":"refs/heads/delivery","provider":"codex","parallel":2}
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "help",
+      "mode": "implement",
+      "instructions": "Add greet --help.",
+      "criteria": "greet --help prints Usage: greet.",
+      "priority": 2,
+      "obligations": ["greet-help"],
+      "requires": [],
+      "resources": []
+    },
+    {
+      "id": "docs",
+      "mode": "implement",
+      "instructions": "Document both invocation forms.",
+      "criteria": "README shows both forms.",
+      "priority": 1,
+      "obligations": ["greet-docs"],
+      "requires": [],
+      "resources": []
+    },
+    {
+      "id": "check",
+      "mode": "verify",
+      "instructions": "Check both CLI invocation forms together.",
+      "criteria": "The documented examples match greet output.",
+      "priority": 1,
+      "obligations": ["greet-examples"],
+      "requires": ["help","docs"],
+      "resources": []
+    }
+  ],
+  "dispositions": [
+    {
+      "obligation": "greet-locales",
+      "kind": "blocked",
+      "reason": "Supported locales need an operator decision."
+    }
+  ]
+}
 ```
 
-Use a configured provider that can return structured outcomes. The target must be an existing branch that is not checked out. This configuration authorizes the controller to deliver verified changes to that branch. The controller reads the current target commit and admitted obligations, and starts planning when outstanding gaps exist. `servitor step` can drive it one receipt at a time. `servitor run` drives the same loop continuously.
+Encode it in the scheduler’s [structured result format](../README.md#scheduled-dispatch-receipts). The bundled Codex adapter translates its own structured reply into this format.
 
-Use `servitor workflow instance list`, `servitor action list --instance ID`, `servitor telos graph`, and the obligation projection to inspect receipts. The canvas exposes planned Work, prerequisites, and the final target and commit. Unconfigured specs can still use the original **Implement this revision** fixture.
+```sh
+perl -MJSON::PP -0777 -ne 'print encode_json({outcome => "ok", refs => {plan => $_}}), "\n"' plan.json
+```
 
-## Plan and integration contract
+The plan has version `1`, up to 32 items, and a disposition for each gap the items leave uncovered. Item IDs must be unique. Each item lists its obligations, actual predecessors, and any exclusive resource names. Higher integer priorities start first among eligible items. A `verify` item checks its prepared source without an implementation visit. Dispositions are `covered`, `blocked`, or `no_change`, each with a reason. A `covered` disposition also needs a `work` reference to existing open Work for the same spec revision that is eligible for reuse. Dispositions preserve the planning decision. Satisfaction is recorded after integrated verification of the obligations addressed by plan items.
 
-The Prioritizer returns a version 1 JSON object in its structured `plan` reference. Items name their obligations and real predecessors. A separate dispositions array accounts for gaps requiring no new item, including existing Work, an explicit blocker, or a justified no-change decision. Servitor validates the full dependency graph and planning snapshot before activating any planned item. Reconciliation uses stable IDs so a partial materialization can be replayed.
+Servitor validates the plan against the current spec, source and gap evidence before starting Work. Reconciliation uses stable IDs so a partial materialization can be replayed. The configured `parallel` limit defaults to 2 and accepts values from 1 through 99. It bounds active Work slices, including their testing and review, while resource names reserve exclusive use across active slices. A dependent item starts from the retained combination of its predecessors' integrated commits. When a predecessor fails to integrate, its dependents close and unrelated Work can continue.
 
-Independent items run in separate Work-scoped workspaces, bounded by the Project's configured parallelism and exclusive resource names. A dependent item starts from the retained combination of its actual predecessor receipts. An unsuccessful predecessor closes that route while unrelated Work can continue.
-
-The final candidate is assembled from the integrated child receipts, separately tested and reviewed, then fast-forwarded through the existing Git publication gate. Conflicts, target movement, or failed verification leave the obligation available for inspection. Historical candidate and spec identities survive these failures. A planner decision or child completion cannot by itself mark an obligation satisfied.
-
-The checked-in qualification uses real Git, controller, Workflow and Telos state with a deterministic provider fixture. A live self-hosting pilot additionally needs a real admitted improvement and an authorized integration target.
+The final candidate is assembled from integrated child receipts, tested and reviewed in separate visits, and fast-forwarded through the Git publication gate. Conflicts, target movement, or failed verification preserve the candidate history and the obligation for inspection. The [actualization fixture](../tests/actualization.t) exercises real Git, controller, Workflow, and Telos state with a deterministic provider. A live self-hosting pilot needs an admitted improvement and an authorized integration target.

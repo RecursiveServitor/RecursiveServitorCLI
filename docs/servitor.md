@@ -8,6 +8,8 @@ reconciliation step with `servitor step --policy PATH`.
 The commands serialize by project. `pause` holds new launches and Git
 publication while existing outcomes can still be recorded and applied.
 
+Use `servitor run` without `--policy` for the bundled Telos workflows. The controller resumes eligible visits and reconciles unfinished actions from durable state. An open Telos Work record needs a workflow or dispatcher to execute it. For the bundled delivery loop, see [actualization setup and recovery](unix-actualization.md).
+
 ## Policy and executor contract
 
 Supply a local JSON file. The policy is copied into the controller database

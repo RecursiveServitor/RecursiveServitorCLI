@@ -2,7 +2,7 @@
 
 ServitorCLI is the Linux command-line interface for Servitor. Use `servitor` to develop a specification through a Telos interview, define workflows, dispatch executors, and trace the decisions that lead to publication. The bundled providers run Codex and GitHub Copilot.
 
-On Linux, install `at` and `sqlite3`, start `atd`, and make sure the CLI used by your provider is on PATH and configured for unattended use.
+On Linux, install Perl with its standard modules, Git, `at`, and `sqlite3`. Start `atd` for scheduled execution. Put your provider CLI on PATH and configure it for unattended use.
 
 ## Setup
 
@@ -18,6 +18,8 @@ For a runnable multi-role workflow with semantic provider aliases, see the [exam
 ## Telos project canvas
 
 Run `servitor web` from your project directory and open the printed loopback URL. A plain directory works for the canvas and Telos interviews. If the directory belongs to a Git checkout, Servitor uses that checkout to identify the project. The canvas starts with a brief and grows as interviews, spec revisions, work and evidence are recorded. Run `servitor run` separately to process automatic workflow stages. The web command uses Node.js 22+ and checked-in browser assets. There is no package installation or build step. [Canvas guide](docs/telos-interview-web.md)
+
+For a Git project, follow the [actualization walkthrough](docs/unix-actualization.md) to plan from Telos obligations and deliver verified changes to a local branch. Without actualization configured for the spec, the canvas offers **Implement this revision** for a single-Work delivery.
 
 ## Providers
 
@@ -82,8 +84,6 @@ In an interactive `monitor --watch`, use Up/Down to select a run, Left/Right to 
 
 Jobs that write large logs to their own files can opt in to live display. The job receives `SERVITOR_JOB_LIVE_LOG`, a private registration path. Atomically publish two NUL-terminated fields there: the log's `stat -c '%d:%i'` identity and its absolute path. The monitor reads the final 8 KiB directly from that same regular file while the job runs. Invalid or unavailable registrations fall back to normal job output. This does not change the durable result or the continuation input; the runner removes the registration before starting the provider.
 
-The optional `servitor monitor` command also requires Perl with its standard modules.
-
 Run `servitor monitor` in the same Git worktree (or the same submission directory outside Git). It groups queued and running invocations and unresolved outcomes under their root. Completed intermediate generations stay collapsed. Siblings have separate run IDs. Children inherit the root's project even if they change directories.
 
 - `servitor monitor --watch` refreshes every two seconds. From the main checkout it includes all registered worktrees of that repository. From a linked worktree it shows only chains rooted there. Add `--all` to include history.
@@ -97,11 +97,11 @@ New submissions write local metadata to `${XDG_STATE_HOME:-$HOME/.local/state}/s
 A successful `job | schedule --continue` submission prints a separate **Job ID** on stderr. The producer's run timeline also includes a `job_id` event. Share the full job UUID with any executor using the same account and state directory.
 
 ```sh
-servitor schedule --after-job "$job_id" --provider reviewer \
-  --role roles/common.md --role roles/reviewer.md --prompt "Review the build result"
+servitor schedule --after-job "$job_id" --provider codex \
+  --prompt "Review the build result"
 ```
 
-Use `--reuse --after-job "$job_id"` to carry the subscriber's own task forward. Each submission creates one child of the caller with normal generation and countdown rules. The scheduler records the dependency at creation. Its runner starts at `now` by default (or the requested `--at` time) and waits locally without invoking a provider or acquiring a build slot. Once the result exists it loads the current role and attachment files and starts the provider. Late subscribers read the same result immediately at runner startup. A nonzero command exit is delivered as evidence; stopping the producer before publication fails the waiting run. Stopping a subscriber follows its own run tree.
+Use `--reuse --after-job "$job_id"` to carry the subscriber's own task forward. From an executor, each submission creates one child with the caller’s generation and countdown rules. For a root submission from an ordinary shell, pass `--generation 0` to skip the prompt. The scheduler records the dependency at creation. Its runner starts at `now` by default (or the requested `--at` time) and waits locally without invoking a provider or acquiring a build slot. Once the result exists it loads the current role and attachment files and starts the provider. Late subscribers read the same result immediately at runner startup. A nonzero command exit is delivered as evidence; stopping the producer before publication fails the waiting run. Stopping a subscriber follows its own run tree.
 
 Job results, including combined output and exit status, are retained under the ServitorCLI state directory in `job-results/`. Each waiting runner checks once per second. Jobs submitted before this feature have no shareable ID.
 
@@ -174,7 +174,7 @@ servitor queue complete --id "$item_id" --token "$token" --result 'commits/abc12
 
 Each operation prints one JSON object per returned item. Take `item_id` from the first submission’s `id` and `token` from the successful claim. Repeat `--after` for multiple prerequisites. Look up their results with `queue first --id "$prerequisite_id"`. Reusing a work reference creates another queue item.
 
-List and first are read-only and use submission order. A claim takes the first matching pending item whose prerequisites have all completed. Providers are preferences and tags are arbitrary strings. Callers choose the filters. Repeated `--tag` requires every supplied tag on the item. Repeated `--allow-tag` requires every item tag to be in the supplied set. An empty match succeeds with empty stdout.
+List and first are read-only and use submission order. A claim takes the first matching pending item whose prerequisites have all completed. Providers are preferences and tags are arbitrary strings. The `worker-high` and `reviewer` names in these examples become executable provider aliases after the [example delivery team setup](docs/example-team/README.md#provider-setup). Callers choose the filters. Repeated `--tag` requires every supplied tag on the item. Repeated `--allow-tag` requires every item tag to be in the supplied set. An empty match succeeds with empty stdout.
 
 Release a claim with `queue release --id "$item_id" --token "$token"` to restore its original place in line. Use `queue fail --id "$item_id" --token "$token" --reason TEXT` for terminal failure. A failed prerequisite leaves its dependents blocked. Claims persist until explicitly resolved. For recovery, substitute `--override` for `--token "$token"` on release, complete or fail. This acts on the claim current at that instant and immediately invalidates its token.
 
@@ -281,7 +281,7 @@ progress. See `servitor workflow --help` for the full interface.
 foreground. The controller composes Workflow, the queue, Telos, and execution through
 scheduled providers or local executables. See the [Servitor guide](docs/servitor.md) for the policy,
 executor protocol, inspection commands, and recovery behavior.
-See the [Telos interview CLI](docs/telos-interview.md) for non-interactive specification interviews.
+See the [Telos interview CLI](docs/telos-interview.md) for non-interactive specification interviews and the [actualization walkthrough](docs/unix-actualization.md) for obligation-driven delivery.
 
 ### Scheduled dispatch receipts
 
