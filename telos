@@ -20,8 +20,8 @@ Usage: servitor telos COMMAND [options]
   spec publish [--title TITLE | --id SPEC --expected REV] --body-file PATH [--operation-id ID]
   spec list
   spec show --id SPEC [--revision REV]
-  work create --spec-id SPEC --spec-revision REV --instructions-file PATH --criteria-file PATH [--id WORK]
-  work revise --id WORK --expected REV --instructions-file PATH --criteria-file PATH
+  work create --spec-id SPEC --spec-revision REV --instructions-file PATH --criteria-file PATH [--id WORK] [--tag TAG ...]
+  work revise --id WORK --expected REV --instructions-file PATH --criteria-file PATH [--tag TAG ... | --clear-tags]
   work supersede --id WORK --expected REV
   work accept --id WORK --expected REV --rationale-file PATH [--authority REF] --evidence ID [--evidence ID ...]
   work list [--spec-id SPEC [--spec-revision REV]] [--state STATE]
@@ -44,8 +44,8 @@ my %options = (
     'spec receipt' => [qw(operation-id=s)],
     'spec list' => [],
     'spec show' => [qw(id=s revision=s)],
-    'work create' => [qw(id=s spec-id=s spec-revision=s instructions-file=s criteria-file=s)],
-    'work revise' => [qw(id=s expected=s instructions-file=s criteria-file=s)],
+    'work create' => [qw(id=s spec-id=s spec-revision=s instructions-file=s criteria-file=s tag=s@)],
+    'work revise' => [qw(id=s expected=s instructions-file=s criteria-file=s tag=s@ clear-tags)],
     'work supersede' => [qw(id=s expected=s)],
     'work accept' => [qw(id=s expected=s rationale-file=s authority=s evidence=s@)],
     'work list' => [qw(spec-id=s spec-revision=s state=s)],
@@ -142,10 +142,26 @@ sub spec_row {
             WHERE s.project=$project AND $where ORDER BY s.created_at,s.id;";
 }
 
+sub work_tags {
+    my %tags;
+    for my $tag (@{$opt{tag} // []}) {
+        die "Invalid Work tag\n" unless length($tag) && $tag !~ /[\x00\r\n]/;
+        $tags{decode('UTF-8',$tag,FB_CROAK | LEAVE_SRC)} = 1;
+    }
+    die "Use --tag or --clear-tags\n" if $opt{'clear-tags'} && keys %tags;
+    return qsql(JSON::PP->new->ascii->encode([sort keys %tags]));
+}
+
+sub tags_expression {
+    my ($row) = @_;
+    return "coalesce((SELECT tags FROM work_revision_tags t WHERE t.work_id=$row.id AND t.revision=$row.revision),'[]')";
+}
+
 sub work_row {
     my ($where) = @_;
+    my $tags = tags_expression("telos_work");
     return "SELECT id,spec_id,spec_revision,created_at,state,current_revision,revision,
-                   instructions,criteria,revision_created_at,ref
+                   instructions,criteria,revision_created_at,ref,$tags AS tags
             FROM telos_work WHERE project=$project AND $where ORDER BY created_at,id;";
 }
 
@@ -192,16 +208,19 @@ sub create_work {
     my $work = $opt{id} // uuid();
     die "Invalid Work ID\n" unless $work =~ /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/;
     my $id = qsql($work);
+    my $tags = work_tags();
+    my $stored = tags_expression("telos_work");
     return StateDB::guard('unknown_spec_revision', "EXISTS (SELECT 1 FROM specs s
         JOIN spec_revisions r ON r.spec_id=s.id
         WHERE s.project=$project AND s.id=$spec AND r.revision=$rev)")
         . "INSERT INTO work_items(id,spec_id,spec_revision,created_at,current_revision)
            VALUES($id,$spec,$rev,unixepoch(),1) ON CONFLICT(id) DO NOTHING;
            INSERT INTO work_revisions VALUES($id,1,$instructions,$criteria,unixepoch())
-           ON CONFLICT(work_id,revision) DO NOTHING;"
+           ON CONFLICT(work_id,revision) DO NOTHING;
+           INSERT INTO work_revision_tags SELECT $id,1,$tags WHERE changes()=1;"
         . StateDB::guard('work_create_conflict', "EXISTS (SELECT 1 FROM telos_work
            WHERE project=$project AND id=$id AND revision=1 AND spec_id=$spec
-             AND spec_revision=$rev AND instructions=$instructions AND criteria=$criteria)")
+             AND spec_revision=$rev AND instructions=$instructions AND criteria=$criteria AND $stored=$tags)")
         . work_row("id=$id AND revision=1");
 }
 
@@ -223,9 +242,12 @@ sub change_work {
     if ($command eq 'work revise') {
         my $instructions = markdown('instructions-file');
         my $criteria = markdown('criteria-file');
+        my $tags = defined($opt{tag}) || $opt{'clear-tags'} ? work_tags()
+            : "coalesce((SELECT tags FROM work_revision_tags WHERE work_id=$id AND revision=$expected),'[]')";
         $sql .= "UPDATE work_items SET current_revision=current_revision+1 WHERE id=$id;
             INSERT INTO work_revisions SELECT id,current_revision,$instructions,$criteria,unixepoch()
-            FROM work_items WHERE id=$id;";
+            FROM work_items WHERE id=$id;
+            INSERT INTO work_revision_tags SELECT id,current_revision,$tags FROM work_items WHERE id=$id;";
     } elsif ($command eq 'work supersede') {
         $sql .= "UPDATE work_items SET state='superseded' WHERE id=$id;";
     } else {
@@ -329,8 +351,9 @@ sub show_work {
 
 sub resolve_work {
     my ($id, $rev) = parse_ref();
+    my $tags = tags_expression("w");
     return "SELECT w.id,w.revision,w.current_revision,w.state,w.ref,w.instructions,w.criteria,
-                   w.spec_id,w.spec_revision,s.title AS spec_title,r.body AS spec_body
+                   w.spec_id,w.spec_revision,s.title AS spec_title,r.body AS spec_body,$tags AS tags
             FROM telos_work w JOIN spec_revisions r ON r.spec_id=w.spec_id AND r.revision=w.spec_revision
             JOIN specs s ON s.id=w.spec_id WHERE w.project=$project AND w.id=$id AND w.revision=$rev;";
 }
@@ -352,12 +375,13 @@ my %reads = (
 );
 my $write = $writes{$command};
 my $sql = ($write // $reads{$command})->();
-StateDB::init($db, "$FindBin::Bin/lib/telos.sql",3);
+StateDB::init($db, "$FindBin::Bin/lib/telos.sql",4);
 my $rows = $write ? StateDB::transaction($db, $sql) : StateDB::query($db, $sql, 1);
 exit 44 if $ENV{SERVITOR_API_ERRORS} && !@$rows && $command =~ /(?:show|resolve|acceptance)\z/;
 die "No matching Telos record\n" if !@$rows && $command =~ /(?:show|resolve|acceptance)\z/;
 my $json = JSON::PP->new->utf8->canonical;
 for my $row (@$rows) {
+    $row->{tags} = decode_json($row->{tags}) if exists $row->{tags};
     $row->{evidence_ids} = decode_json($row->{evidence_ids}) if exists $row->{evidence_ids};
     print $json->encode($row), "\n";
 }

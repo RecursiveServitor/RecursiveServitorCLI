@@ -37,6 +37,7 @@ Usage: servitor schedule [OPTIONS] --provider NAME (--prompt TEXT | --role PATH 
   --name LABEL      Start a naming sequence at #1. Overrides the default from --role.
   --role PATH       Load role instructions at execution. Repeat in order; with
                     --reuse, replace the entire inherited role list.
+  --pinned-roles PATH  Prepend a verified role bundle supplied by the controller.
   --file PATH       Load text files at execution. With --reuse, replace the inherited file list.
   --at TIME         Choose the start time (default: now + 1 minute).
   --reuse           Inherit provider, roles, files and task input unless overridden.
@@ -60,7 +61,7 @@ HELP
       ;;
     --json) json_receipt=1; shift; continue ;;
     --result-json) structured=1; shift; continue ;;
-    --result-contract|--guard|--launch-key|--provider|--prompt|--generation|--countdown|--after-job|--resume-attempt)
+    --result-contract|--guard|--launch-key|--provider|--prompt|--generation|--countdown|--after-job|--resume-attempt|--pinned-roles)
       [[ $# -ge 2 ]] || fail "Missing value for $1."
       [[ ! -v options[$1] ]] || fail "Duplicate option: $1"
       options[$1]=$2
@@ -102,7 +103,6 @@ if [[ -v options[--after-job] ]]; then
   at_time=${at_time:-now}
 fi
 at_time=${at_time:-now + 1 minute}
-run_name=${run_name:-$role_name}
 scheduler=$(realpath -- "$0")
 provider_dir=${scheduler%/*}/providers
 providers=()
@@ -239,6 +239,21 @@ append_record() {
   base64 -w0
   printf '\n'
 }
+if [[ -v options[--pinned-roles] ]]; then
+  [[ -z $role_path ]] && ((!reuse && !continuation)) ||
+    fail '--pinned-roles requires a fresh input manifest without --role.'
+  role_path=$(perl -I"${scheduler%/*}/lib" -MRoleBinding -MServitorRunner -e '
+    my $binding = ServitorRunner::read_record($ARGV[0]) or die "Missing pinned role bundle\n";
+    open my $output, ">:raw", $ARGV[1] or die "Open role prefix: $!\n";
+    binmode STDOUT, ":encoding(UTF-8)";
+    print RoleBinding::render($binding, $output);
+    close $output or die "Close role prefix: $!\n";
+  ' "${options[--pinned-roles]}" "$SERVITOR_RUN_DIR/role-prefix")
+  filename=${role_path##*/}
+  role_name=${filename%.*}
+  role_name=${role_name:-$filename}
+fi
+run_name=${run_name:-$role_name}
 if (( reuse || continuation )); then
   if [[ -n ${SERVITOR_CALLER_MANIFEST:-} ]]; then
     parent_manifest=$SERVITOR_CALLER_MANIFEST
@@ -264,6 +279,9 @@ if (( reuse || continuation )); then
   fi
 else
   printf 'format 2\n' > "$manifest"
+  if [[ -s "$SERVITOR_RUN_DIR/role-prefix" ]]; then
+    append_record literal < "$SERVITOR_RUN_DIR/role-prefix" >> "$manifest"
+  fi
 fi
 if (( continuation )); then
   { printf '\n\n[Job]\nResource: %s\nCommand:' "$job_resource"; printf ' %q' "${job[@]}"; printf '\nOutput:\n'; } | append_record literal >> "$manifest"

@@ -47,7 +47,8 @@ An explicit `executor` selects the local executable protocol. Optional `tags`
 and `prerequisites` arrays are passed through to the Workflow handoff and
 queue item. A pending prerequisite delays the claim.
 
-Scheduled stages use the action UUID as their launch key. `run show RUN_ID`
+Scheduled stages use their launch ID as the launch key. The first launch
+uses the action UUID. `run show RUN_ID`
 returns the run state and, on structured success, the result, producing attempt
 ID and actual provider. A repeated visit with the same pinned work and a
 candidate produced by an earlier execution of that stage requests continuation
@@ -70,6 +71,58 @@ work definition. A report that requests retry or review changes still
 completes its queue item. For visits with a Telos work revision, Servitor
 records the execution and an evidence reference to the durable result. Telos
 acceptance remains an explicit decision.
+
+### Roles from tags
+
+Attach task tags with repeatable `--tag` options on `telos work create` or `telos work revise`.
+A revision inherits the previous tags when these options are omitted.
+Use `--clear-tags` to remove them. Stage `tags` are the activity's tags.
+
+An optional top-level `role_bindings` policy entry selects an ordered role bundle.
+For example:
+
+```json
+{
+  "role_bindings": {
+    "common": ["roles/common.md"],
+    "rules": [
+      {"scope": "activity", "all": ["reviewer"], "files": ["roles/reviewer.md"]},
+      {"scope": "task", "all": ["backend"], "files": ["roles/worker.md"]}
+    ]
+  }
+}
+```
+
+The first matching activity rule wins. If none matches, the first matching
+task rule applies. A rule requires all its tags. Servitor prepends common
+files and pins the exact bytes during preparation. A missing selected file
+blocks before launch. The scheduled prompt starts with the pinned role text
+and stable project-relative labels. Stage instructions, the work request,
+and run-specific metadata follow. Local executors receive ordered entries
+in `roles` with `path`, `sha256` and `base64` fields.
+
+Use `servitor action show ACTION_ID` to inspect `data.role_binding` and its
+digest. Resume preserves the pin. A later visit resolves its own roles, and
+provider session reuse requires a matching role bundle and provider.
+
+### Reassign a pinned activity
+
+Use the current `data.launch_id` from the action record. For a scheduled run
+already in flight, pause the controller and stop the outgoing run first.
+A claimed activity awaiting launch or one with a failed scheduled run can be reassigned
+directly. A local executor can be reassigned before launch or after a durable
+executor error. An uncertain local outcome remains blocked for inspection.
+
+```sh
+servitor action reassign ACTION_ID --expected-launch LAUNCH_ID --provider copilot
+```
+
+For a local activity, use `--executor PATH` instead of `--provider`. Omit
+both to keep the current adapter or executable. Resume the controller if
+paused. The original activity and Work stay in place. The controller fences
+the outgoing launch, transfers the queue claim to the new launch, and
+supplies the same pinned role bundle. Repeating the request with the same
+expected launch and inputs returns the same replacement launch ID.
 
 ## Integration and recovery
 

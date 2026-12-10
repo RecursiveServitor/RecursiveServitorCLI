@@ -100,6 +100,7 @@ sub run_once {
     unless ($result) {
         $result = {outcome => 'executor_error', refs => {}, wait_status => $exit, log => "$dir/log"};
     }
+    $result->{role_bundle_digest} = $request->{role_binding}{digest} if $request->{role_binding};
     publish($dir, 'result.json', $result);
 }
 

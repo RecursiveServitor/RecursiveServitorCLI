@@ -19,6 +19,7 @@ Usage: servitor queue ACTION [options]
   complete --id ITEM_ID (--token TOKEN | --override) --result TEXT
   fail     --id ITEM_ID (--token TOKEN | --override) --reason TEXT
   release  --id ITEM_ID (--token TOKEN | --override)
+  reassign --id ITEM_ID --token TOKEN --new-token TOKEN
 
 Filters combine with AND:
   --id ID              Match the full queue item ID.
@@ -48,6 +49,7 @@ my %options = (
     complete => [qw(id=s token=s override result=s)],
     fail => [qw(id=s token=s override reason=s)],
     release => [qw(id=s token=s override)],
+    reassign => [qw(id=s token=s new-token=s)],
 );
 $options{$_} = [qw(id=s key=s provider=s tag=s@ allow-tag=s@ untagged state=s ready!)]
     for qw(list first claim);
@@ -202,6 +204,13 @@ if ($action eq 'list' || $action eq 'first') {
     my $claimed = "w.project=$project AND w.token=$token";
     $claimed .= ' AND w.id=' . required('id') if defined $opt{id};
     $sql .= items($claimed, '', 1);
+} elsif ($action eq 'reassign') {
+    die "Replacement claim token must be nonempty and different\n"
+        unless length($opt{'new-token'} // '') && ($opt{token} // '') ne $opt{'new-token'};
+    my ($id,$old,$new) = map { required($_) } qw(id token new-token);
+    my $claim = "w.project=$project AND w.id=$id AND w.state='claimed'";
+    $sql = "UPDATE work_items SET token=$new WHERE project=$project AND id=$id AND state='claimed' AND token=$old;"
+        . items("$claim AND w.token=$new", '', 1);
 } else {
     my $id = required('id');
     die "Supply either --token or --override\n" unless (defined($opt{token}) != !!$opt{override});

@@ -1,6 +1,6 @@
 # Role instructions from task and activity tags
 
-**Status** · Proposed
+**Status** · Implemented. See the [operator guide](../servitor.md#roles-from-tags).
 
 Servitor resolves role instructions from durable task and activity tags when it prepares an activity. It pins the ordered instructions before any executor can start. Resume and reassignment use that same bundle, including when a different provider or a fresh session runs the work.
 
@@ -41,7 +41,7 @@ Activity precedence lets review reuse the task context while receiving reviewer 
 
 1. **Resolve on preparation.** Use the exact Work revision and activity tags associated with the dispatch. Use the policy snapshot already pinned to the Workflow instance. Read the selected files relative to the project checkout used by the controller, before switching to a task workspace. Paths must resolve to regular, readable files inside that checkout. A missing, unreadable, or invalid selected file produces an inspectable preparation blocker before launch. The operator can correct the file and retry preparation while there is no pinned bundle.
 2. **Persist before launch.** Record the task revision, activity or visit identity, both tag sets, selected rule, policy digest, and the ordered files with their project-relative paths and content digests. Retain the exact selected bytes alongside the manifest in durable activity storage. Derive a bundle digest from the ordered paths and digests, including an explicit representation for an empty bundle. Commit the binding with preparation. If the controller crashes, recover the committed bundle or prepare again if no binding was committed. A committed bundle whose bytes are missing or fail verification blocks dispatch. Source files can no longer substitute for those bytes.
-3. **Deliver through the existing execution path.** For scheduled providers, pass the immutable copies through ordered `--role` arguments. Preserve the final role as the scheduler's primary role. For local executors, expose the same ordered roles in the structured request, including their contents. Preserve the stage prompt and current structured Work, visit, and outcome contract in both paths. Adapters only materialize the supplied bundle. They never select a role from a provider name or reconstruct it from session history.
+3. **Deliver through the existing execution path.** For scheduled providers, pass the immutable bundle through the scheduler’s pinned-role input. Preserve the final role as the scheduler's primary role. For local executors, expose the same ordered roles in the structured request, including their contents. Preserve the stage prompt and current structured Work, visit, and outcome contract in both paths. Adapters only materialize the supplied bundle. They never select a role from a provider name or reconstruct it from session history.
 4. **Expose the receipt.** Activity inspection shows both tag sets, the selected rule or common-only result, the relative paths and digests, and the bundle digest. Execution receipts link to that digest so an agent can verify which instructions were sent. The task revision owns its tags and the activity owns the resolved bundle. Queue claims, provider attempts, session handles, and checkout paths belong to execution.
 
 ## Stable prompt assembly
@@ -68,7 +68,7 @@ Verify the prefix at the scheduler-to-provider boundary. Provider-added messages
 | New Workflow visit or new activity | Resolve its own bundle once at preparation, using that visit's tags and pinned policy. It can select a different role on the same Work. |
 | Change instructions for work already dispatched | Record an explicit successor activity or visit. Preserve the old binding and its evidence. Use the normal cancellation or settlement rules for any active attempt. |
 
-Reassignment follows the same continuation semantics as resume. Fence the outgoing attempt before the incoming attempt can publish. Issue a new ownership token and carry forward the same activity identity, role bundle, durable inputs, and any prior evidence or checkpoints. Only the current owner can publish or settle the activity. The receiving executor can continue without the former executor's session. Changes to live files, task tags, or policy on disk do not silently alter a pinned activity.
+Reassignment follows the same continuation semantics as resume. The operator stops an in-flight scheduled run before reassignment. A local activity can be reassigned before executor entry or after a durable executor error. Fence the outgoing attempt before the incoming attempt can publish. Issue a new ownership token and carry forward the same activity identity, role bundle, durable inputs, and any prior evidence or checkpoints. Only the current owner can publish or settle the activity. The receiving executor can continue without the former executor's session. Changes to live files, task tags, or policy on disk do not silently alter a pinned activity.
 
 ## Compatibility and rollout
 

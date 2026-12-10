@@ -21,6 +21,7 @@ use TelosInterview ();
 use TelosDelivery ();
 use Actualization ();
 use ProviderCommand;
+use RoleBinding ();
 
 my $help = <<'HELP';
 Usage: servitor COMMAND [options]
@@ -37,6 +38,7 @@ Usage: servitor COMMAND [options]
   action show ID
   action history ID
   action archive --instance ID --expected SEQ
+  action reassign ID --expected-launch UUID [--provider NAME | --executor PATH]
   event list [--after CURSOR]
 Read commands accept --json. Writes and inspection both emit JSON lines.
 HELP
@@ -53,13 +55,15 @@ my %options = (
     step => [qw(policy=s)], run => [qw(policy=s interval=i)], pause => [], resume => [],
     status => [qw(json)], 'workspace list' => [qw(json)], 'action list' => [qw(instance=s state=s json)],
     'action archive' => [qw(instance=s expected=s)],
+    'action reassign' => [qw(expected-launch=s provider=s executor=s)],
     'action show' => [qw(json)], 'action history' => [qw(json)], 'event list' => [qw(after=s json)],
 );
 my %opt;
 die $help unless exists $options{$command}
     && GetOptionsFromArray(\@ARGV, \%opt, @{$options{$command}});
-my $arg = shift @ARGV if $command eq 'action show' || $command eq 'action history';
-die $help if @ARGV || (($command eq 'action show' || $command eq 'action history') && !defined $arg);
+my $takes_action = $command =~ /\Aaction (?:show|history|reassign)\z/;
+my $arg = shift @ARGV if $takes_action;
+die $help if @ARGV || ($takes_action && !defined $arg);
 
 umask 0077;
 STDOUT->autoflush(1);
@@ -112,6 +116,13 @@ sub actions {
     return $rows;
 }
 
+sub action_receipt {
+    my ($action) = @_;
+    $action->{data}{role_binding} = RoleBinding::receipt($action->{data}{role_binding})
+        if $action->{data}{role_binding};
+    return $action;
+}
+
 sub paused {
     return rows("SELECT paused FROM control WHERE project=$project;")->[0]{paused} // 0;
 }
@@ -160,6 +171,10 @@ sub policy {
     die "Invalid Servitor policy\n" unless ref($config) eq 'HASH' && ref($config->{states}) eq 'HASH'
         && defined $config->{definition};
     return unless $config->{definition} eq $instance->{definition};
+    if (exists $config->{role_bindings}) {
+        RoleBinding::validate($config->{role_bindings});
+        $config->{role_root} = abs_path(Runs::project());
+    }
     for my $stage (values %{$config->{states}}) {
         die "Each stage requires outcomes and a provider, executor, publish_ref, or effect\n"
             unless ref($stage) eq 'HASH' && ref($stage->{outcomes}) eq 'HASH'
@@ -183,16 +198,22 @@ sub policy {
             $effect->{digest}=$digest;
         }
         if (defined $stage->{executor}) {
-            $stage->{executor} = abs_path($stage->{executor}) // die "Cannot resolve executor\n";
-            die "Executor is not executable\n" unless -f $stage->{executor} && -x _;
-            my (undef, $hash) = capture('sha256sum', '--', $stage->{executor});
-            $hash =~ /([0-9a-f]{64})/ or die "Cannot hash executor\n";
-            $stage->{executor_digest} = $1;
+            @{$stage}{qw(executor executor_digest)} = pin_executor($stage->{executor});
         }
     }
     die "Configure workspaces in .servitor/workspace.json\n" if exists $config->{workspace};
     $config->{cwd} = abs_path('.');
     return $config;
+}
+
+sub pin_executor {
+    my ($path) = @_;
+    $path = abs_path($path) // die "Cannot resolve executor\n";
+    die "Executor is not executable\n" unless -f $path && -x _;
+    my ($ok, $hash) = capture('sha256sum', '--', $path);
+    my ($digest) = $hash =~ /^([0-9a-f]{64})/;
+    die "Cannot hash executor\n" unless $ok && defined $digest;
+    return ($path, $digest);
 }
 
 sub git_value {
@@ -259,9 +280,13 @@ sub prepare {
     };
     $data->{tags} = $stage->{tags} // [];
     $data->{prerequisites} = $stage->{prerequisites} // [];
-    if (!defined($stage->{executor}) && !defined($stage->{publish_ref}) && !defined($stage->{effect})) {
+    my $scheduled = !defined($stage->{executor}) && !defined($stage->{publish_ref}) && !defined($stage->{effect});
+    if (exists($config->{role_bindings}) && !defined($stage->{publish_ref}) && !defined($stage->{effect})) {
+        $data->{role_binding} = RoleBinding::pin($config->{role_bindings}, $config->{role_root}, $data);
+    }
+    $data->{prompt} = $stage->{prompt} if defined($stage->{prompt}) && ($scheduled || $data->{role_binding});
+    if ($scheduled) {
         $data->{scheduled} = 1;
-        $data->{prompt} = $stage->{prompt} if defined $stage->{prompt};
         if ($stage->{include_history}) {
             $data->{initial_refs} = $instance->{refs};
             $data->{history} = $history;
@@ -286,6 +311,11 @@ sub prepare {
                 next unless $p->{visit} eq $data->{visit} && $p->{attempt_id}
                     && ($p->{refs}{work} // '') eq ($refs{work} // '')
                     && ($p->{result}{refs}{candidate} // '') eq $refs{candidate};
+                if ($data->{role_binding} || $p->{role_binding}) {
+                    next unless $data->{role_binding} && $p->{role_binding}
+                        && $data->{role_binding}{digest} eq $p->{role_binding}{digest}
+                        && ($p->{actual_provider} // $p->{provider}) eq $data->{provider};
+                }
                 $data->{source_attempt} = $p->{attempt_id};
                 last;
             }
@@ -345,7 +375,7 @@ sub prepare {
 
 sub claim_is_current {
     my ($action) = @_;
-    return component('queue','first','--id',$action->{data}{queue_id},'--claim-token',$action->{id})->[0];
+    return component('queue','first','--id',$action->{data}{queue_id},'--claim-token',$action->{data}{launch_id})->[0];
 }
 
 sub reserve_publication {
@@ -504,11 +534,84 @@ sub cleanup_workspace {
     return;
 }
 
+sub reassign_action {
+    my $from = $opt{'expected-launch'} // die "Supply --expected-launch\n";
+    my $action = actions('id=' . sql_text($arg))->[0] or die "Unknown action\n";
+    my $d = $action->{data};
+    die "Only role-bound dispatches support reassignment\n" unless $d->{role_binding};
+    die "Choose --provider or --executor\n" if defined($opt{provider}) && defined($opt{executor});
+    die "Choose a provider for a scheduled activity or an executor for a local activity\n"
+        if ($d->{scheduled} ? defined($opt{executor}) : defined($opt{provider}));
+    my $requested = $opt{provider} // $opt{executor};
+    for my $record (@{$d->{reassignments} // []}, $d->{replacement} // ()) {
+        next unless $record->{from} eq $from;
+        die "Launch already reassigned with different inputs\n" unless ($record->{requested} // '') eq ($requested // '');
+        return {action=>$action->{id}, launch_id=>$record->{to}, role_bundle_digest=>$d->{role_binding}{digest}};
+    }
+    die "Reassignment requires the current dispatch and launch ID\n"
+        unless $action->{state} =~ /\A(?:launch_requested|running)\z/ && $d->{launch_id} eq $from
+            && claim_is_current($action);
+    my $instance = component('workflow','instance','show','--id',$action->{instance})->[0];
+    die "Workflow visit is no longer current\n" unless $instance->{sequence} == $action->{sequence};
+    RoleBinding::verified_files($d->{role_binding});
+
+    if ($d->{scheduled}) {
+        my $run;
+        if (-f $Runs::db && @{Runs::query(1,"SELECT 1 FROM sqlite_master WHERE name='runs'")}) {
+            $run = Runs::query(1,"SELECT state FROM runs WHERE id=" . sql_text($from))->[0];
+        }
+        die "Pause and stop the outgoing run before reassigning it\n"
+            if $run && $run->{state} !~ /\A(?:stopped|rejected|failed)\z/;
+    } else {
+        my $dir = "$directory/launches/$from";
+        my $observation = ServitorRunner::observe($dir);
+        die "Local executor must be unlaunched or have a durable error result before reassignment\n"
+            unless ($action->{state} eq 'launch_requested' && !-e "$dir/request.json")
+                || ($observation->{state} eq 'finished' && $observation->{result}{outcome} eq 'executor_error');
+    }
+
+    my $replacement = {from=>$from, to=>uuid(), requested=>$requested};
+    if (defined $opt{provider}) {
+        my $provider = $opt{provider};
+        die "Unknown reassignment provider\n"
+            unless $provider =~ /\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\z/ && -x "$FindBin::Bin/providers/$provider"
+                && -f _;
+        $replacement->{provider} = $provider;
+    } elsif (defined $opt{executor}) {
+        @{$replacement}{qw(executor executor_digest)} = pin_executor($opt{executor});
+    }
+    $d->{replacement} = $replacement;
+    record($action,'reassigning','reassignment_requested',$from);
+    return {action=>$action->{id}, launch_id=>$replacement->{to}, role_bundle_digest=>$d->{role_binding}{digest}};
+}
+
+sub transfer_dispatch {
+    my ($action,$run_dir) = @_;
+    my $d = $action->{data};
+    my $replacement = $d->{replacement};
+    return unless TaskWorkspace::drain($run_dir);
+    component('queue','reassign','--id',$d->{queue_id},'--token',$replacement->{from},'--new-token',$replacement->{to});
+    if ($replacement->{provider} && $replacement->{provider} ne $d->{provider}) {
+        $d->{provider} = $replacement->{provider};
+        delete $d->{source_attempt};
+    }
+    if ($replacement->{executor}) {
+        @{$d}{qw(executor executor_digest)} = @{$replacement}{qw(executor executor_digest)};
+    }
+    $d->{launch_id} = $replacement->{to};
+    $d->{workspace_gate} = "$directory/launches/$d->{launch_id}" if $d->{task};
+    delete @{$d}{qw(replacement request spawned_at run_id result result_path actual_provider attempt_id)};
+    push @{$d->{reassignments}}, $replacement;
+    return record($action,'launch_requested','dispatch_reassigned',$d->{launch_id});
+}
+
 sub advance {
     my ($action,$instance,$lock) = @_;
     my ($state,$d,$id) = @{$action}{qw(state data id)};
     my $current = $instance->{sequence} == $action->{sequence} && $state ne 'discarding';
-    my $run_dir = "$directory/launches/$id";
+    my $launch = $d->{launch_id} // $id;
+    my $run_dir = "$directory/launches/$launch";
+    return transfer_dispatch($action,$run_dir) if $state eq 'reassigning';
     if ($current && ($state eq 'prepared' || $state eq 'launch_requested')
         && ($instance->{definition} eq $Actualization::parent || $instance->{definition} eq $Actualization::child)) {
         die "Project no longer authorizes this actualization request\n"
@@ -562,7 +665,7 @@ sub advance {
                     component('queue','withdraw','--id',$item->{id},'--key',$d->{submission_key},'--reason','Workflow visit superseded');
                     return record($action,'discarding','stale_queue_closed');
                 } elsif ($item->{state} eq 'claimed' && claim_is_current($action)) {
-                    component('queue','fail','--id',$item->{id},'--token',$id,'--reason','Workflow visit superseded');
+                    component('queue','fail','--id',$item->{id},'--token',$launch,'--reason','Workflow visit superseded');
                     return record($action,'discarding','stale_queue_closed');
                 }
             }
@@ -640,7 +743,7 @@ sub advance {
     }
     if ($state eq 'linked') {
         return if paused();
-        my $claim = component('queue','claim','--id',$d->{queue_id},'--token',$id)->[0];
+        my $claim = component('queue','claim','--id',$d->{queue_id},'--token',$launch)->[0];
         return unless $claim || component('queue','first','--id',$d->{queue_id})->[0]{state} ne 'pending';
         die "Queue item is unavailable for claim\n" unless $claim;
         my $next = $d->{work} ? 'claimed' : 'launch_requested';
@@ -673,14 +776,21 @@ sub advance {
             make_path($run_dir);
             my $request = {map { $_ => $d->{$_} } qw(instance sequence visit definition revision refs work cwd launch_id queue_id tags prerequisites outcomes contracts task)};
             $request->{$_} = $d->{$_} for grep { exists $d->{$_} } qw(initial_refs history);
+            my @roles;
+            if (my $binding = $d->{role_binding}) {
+                RoleBinding::verified_files($binding);
+                $request->{role_binding} = RoleBinding::receipt($binding);
+                ServitorRunner::publish($run_dir,'roles.json',$binding);
+                @roles = ('--pinned-roles',"$run_dir/roles.json");
+            }
             ServitorRunner::publish($run_dir,'request.json',$request);
             my @contract = $d->{result_contract} ? ('--result-contract',$utf8->encode($d->{result_contract})) : ();
             my @resume = $d->{source_attempt} ? ('--resume-attempt',$d->{source_attempt}) : ();
             my $before = abs_path('.');
             chdir $d->{cwd} or die "Dispatch checkout: $!\n";
-            local $ENV{SERVITOR_WORKSPACE_GATE} = $run_dir if $d->{task};
-            local $ENV{SERVITOR_CONTROL_PROJECT} = $scope if $d->{task};
-            my $receipt = eval { component('schedule','--json','--launch-key',$id,'--result-json',@contract,
+            local $ENV{SERVITOR_WORKSPACE_GATE} = $run_dir if $d->{task} || $d->{role_binding};
+            local $ENV{SERVITOR_CONTROL_PROJECT} = $scope if $d->{task} || $d->{role_binding};
+            my $receipt = eval { component('schedule','--json','--launch-key',$launch,'--result-json',@contract,@roles,
                 '--provider',$d->{provider},'--at','now','--guard',"$FindBin::Bin/lib/servitor-launch-guard",@resume,
                 (defined $ENV{SERVITOR_GENERATION} ? () : ('--generation',0)),
                 '--countdown',0,'--file',"$run_dir/request.json",
@@ -688,28 +798,31 @@ sub advance {
             my $error = $@;
             chdir $before or die "Restore checkout: $!\n";
             die $error if $error;
-            die "Unexpected schedule receipt\n" unless $receipt->{run_id} eq $id;
-            $d->{run_id} = $id;
+            die "Unexpected schedule receipt\n" unless $receipt->{run_id} eq $launch;
+            $d->{run_id} = $launch;
             return record($action,'running','launch_dispatched');
         }
-        my $run = component('run','show',$id)->[0];
+        my $run = component('run','show',$launch)->[0];
         if ($run->{state} eq 'finished') {
-            die "Scheduled run $id finished without a structured result\n" unless $run->{result};
+            die "Scheduled run $launch finished without a structured result\n" unless $run->{result};
             $d->{result} = $run->{result};
             $d->{attempt_id} = $run->{attempt_id};
             $d->{actual_provider} = $run->{provider};
         } elsif ($run->{state} =~ /^(failed|rejected|stopped)$/) {
-            $d->{result} = {outcome=>'executor_error', refs=>{failure=>$id}};
+            return if $d->{role_binding} && paused();
+            $d->{result} = {outcome=>'executor_error', refs=>{failure=>$launch}};
         } else {
-            die "Scheduled run $id has an uncertain launch or runner\n" if $run->{state} eq 'submitting' || $run->{runner_lost};
+            die "Scheduled run $launch has an uncertain launch or runner\n" if $run->{state} eq 'submitting' || $run->{runner_lost};
             return;
         }
+        $d->{result}{role_bundle_digest} = $d->{role_binding}{digest} if $d->{role_binding};
         ServitorRunner::publish($run_dir,'result.json',$d->{result});
         return record($action,'result_recorded','executor_result');
     }
     if ($state eq 'launch_requested' || $state eq 'running') {
         my $observation = ServitorRunner::observe($run_dir);
         if ($observation->{state} eq 'finished') {
+            return if $d->{role_binding} && paused() && $observation->{result}{outcome} eq 'executor_error';
             $d->{result} = $observation->{result};
             return record($action,'result_recorded','executor_result');
         }
@@ -723,7 +836,15 @@ sub advance {
         my (undef,$digest) = capture('sha256sum','--',$d->{executor});
         die "Pinned executor changed on disk\n" unless $digest =~ /([a-f0-9]{64})/ && $1 eq $d->{executor_digest};
         return if $state eq 'running' && ($d->{spawned_at} // 0) > time - 2;
-        ServitorRunner::launch($run_dir,$d->{request} //= { map { $_ => $d->{$_} } (qw(instance sequence visit definition revision refs work executor cwd launch_id queue_id),($d->{task} ? qw(workspace_gate task control_project) : ())) },$lock);
+        my $request = $d->{request} // { map { $_ => $d->{$_} } (qw(instance sequence visit definition revision refs work executor cwd launch_id queue_id),($d->{task} ? qw(workspace_gate task control_project) : ())) };
+        if (my $binding = $d->{role_binding}) {
+            $request->{role_binding} = RoleBinding::receipt($binding);
+            $request->{roles} = RoleBinding::verified_files($binding);
+            $request->{prompt} = $d->{prompt} if defined $d->{prompt};
+        } else {
+            $d->{request} //= $request;
+        }
+        ServitorRunner::launch($run_dir,$request,$lock);
         $d->{spawned_at} = time;
         return record($action,'running','launch_dispatched');
     }
@@ -743,7 +864,7 @@ sub advance {
             my $item = component('queue','first','--id',$d->{queue_id})->[0];
             die "Queue item is missing\n" unless $item;
             unless ($item->{state} eq 'completed' && $item->{result} eq $result) {
-                component('queue','complete','--id',$d->{queue_id},'--token',$id,'--result',$result);
+                component('queue','complete','--id',$d->{queue_id},'--token',$launch,'--result',$result);
             }
             return record($action,$d->{work} ? 'queue_resolved' : 'delivered','queue_result');
         }
@@ -752,7 +873,7 @@ sub advance {
     if ($state eq 'queue_resolved') {
         my $status = $d->{result}{outcome} eq 'executor_error' ? 'failed' : 'succeeded';
         component('telos','execution','update','--id',$id,'--queue-id',$d->{queue_id},
-            '--run-id',($d->{run_id} // $id),'--provider',($d->{actual_provider} // $d->{provider}),'--status',$status);
+            '--run-id',($d->{run_id} // $launch),'--provider',($d->{actual_provider} // $d->{provider}),'--status',$status);
         return record($action,'execution_resolved','telos_execution_result');
     }
     if ($state eq 'execution_resolved') {
@@ -830,7 +951,7 @@ sub step {
         my $result = advance_one($action,$lock);
         return $result if $result;
     }
-    my $all = actions('1');
+    my $all = rows("SELECT instance,sequence,state FROM actions WHERE project=$project");
     my $reconciled = eval {
         my $cfg = Actualization::configuration();
         $cfg ? Actualization::reconcile($cfg,component('workflow','instance','list')) : undef;
@@ -867,7 +988,7 @@ sub step {
 }
 
 if ($command eq 'status') {
-    line({paused => paused(), actions => actions("state NOT IN ('applied','superseded','recorded')")});
+    line({paused => paused(), actions => [map { action_receipt($_) } @{actions("state NOT IN ('applied','superseded','recorded')")}]});
 } elsif ($command eq 'decision list') {
     if (-f $db && @{rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'")}) {
         my @filters = ("d.project=$project");
@@ -888,15 +1009,16 @@ if ($command eq 'status') {
     my @where = ('1');
     push @where,'instance=' . sql_text($opt{instance}) if defined $opt{instance};
     push @where,'state=' . sql_text($opt{state}) if defined $opt{state};
-    line($_) for @{actions(join(' AND ',@where))};
+    line(action_receipt($_)) for @{actions(join(' AND ',@where))};
 } elsif ($command eq 'action show') {
     my $action = actions('id=' . sql_text($arg))->[0] or die "Unknown action\n";
-    my $path = $action->{data}{result_path} // "$directory/launches/$action->{id}/result.json";
+    my $launch = $action->{data}{launch_id} // $action->{id};
+    my $path = $action->{data}{result_path} // "$directory/launches/$launch/result.json";
     if (-f $path) {
         $action->{result_path} = $path;
         $action->{data}{result} //= ServitorRunner::read_record($path);
     }
-    line($action);
+    line(action_receipt($action));
 } elsif ($command eq 'action history' || $command eq 'event list') {
     my $cursor = $opt{after} // 0;
     die "Invalid event cursor\n" unless $cursor =~ /\A[0-9]{1,18}\z/;
@@ -905,11 +1027,12 @@ if ($command eq 'status') {
 } else {
     StateDB::init($db,"$FindBin::Bin/lib/servitor.sql",3);
     make_path($directory);
-    if ($command eq 'pause' || $command eq 'resume' || $command =~ /^effect / || $command eq 'action archive') {
+    if ($command eq 'pause' || $command eq 'resume' || $command =~ /^effect / || $command eq 'action archive' || $command eq 'action reassign') {
         open my $lock, '>>', "$directory/controller.lock" or die "Controller lock: $!\n";
         flock($lock,LOCK_EX | LOCK_NB) or do { print STDERR "Controller step in progress\n"; exit 75 };
         if ($command =~ /^effect /) { line(resolve_effect()); exit }
         if ($command eq 'action archive') { line(archive_interview()); exit }
+        if ($command eq 'action reassign') { line(reassign_action()); exit }
         my $pause = $command eq 'pause' ? 1 : 0;
         save("INSERT INTO control VALUES($project,$pause)
               ON CONFLICT(project) DO UPDATE SET paused=excluded.paused;");

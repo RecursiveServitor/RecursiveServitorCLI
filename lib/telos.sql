@@ -102,4 +102,11 @@ CREATE TABLE IF NOT EXISTS spec_publications (
     PRIMARY KEY (project, operation_id),
     FOREIGN KEY (spec_id, revision) REFERENCES spec_revisions(spec_id, revision)
 );
-PRAGMA user_version=3;
+CREATE TABLE IF NOT EXISTS work_revision_tags (
+    work_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    tags TEXT NOT NULL,
+    PRIMARY KEY (work_id, revision),
+    FOREIGN KEY (work_id, revision) REFERENCES work_revisions(work_id, revision)
+);
+PRAGMA user_version=4;

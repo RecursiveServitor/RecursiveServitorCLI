@@ -108,9 +108,17 @@ sub clean_directory {
             && $dir =~ m{/servitor\.[[:alnum:]]+\z}) {
         problem("Cannot verify run directory for $r->{id}\n"); return;
     }
-    for my $name (qw(prompt footer job input output manifest evidence)) {
+    my $contents;
+    unless (opendir($contents, $dir)) {
+        problem("Cannot list run directory $dir: $!\n"); return;
+    }
+    my %known = map { $_ => 1 } qw(prompt footer job input output output.stderr manifest evidence
+        evidence.live structured source-attempt guard result-contract);
+    for my $name (readdir $contents) {
+        next unless $known{$name} || $name =~ /\Aresult-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.json\z/;
         unlink "$dir/$name" or $!{ENOENT} or problem("Cannot remove $dir/$name: $!\n");
     }
+    closedir $contents;
     rmdir $dir or $!{ENOENT} or problem("Cannot remove $dir: $!\n");
 }
 sub remove_queued {
