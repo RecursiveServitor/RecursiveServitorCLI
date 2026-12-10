@@ -39,7 +39,15 @@ sub observe {
     my $result = read_record("$dir/result.json");
     return {state => 'finished', result => $result} if $result;
     my $start = read_record("$dir/started.json");
-    return {state => 'pending'} unless $start;
+    unless ($start) {
+        if (open my $lock, '<', "$dir/launch.lock") {
+            return {state => 'running'} unless flock($lock, LOCK_EX | LOCK_NB);
+            $result = read_record("$dir/result.json");
+            return {state => 'finished', result => $result} if $result;
+            $start = read_record("$dir/started.json");
+        }
+        return {state => 'pending'} unless $start;
+    }
     return {state => 'running'} if Runs::identity($start->{pid}) eq $start->{identity};
     # Recheck after the process identity lookup to avoid mistaking a normal exit for a lost one.
     $result = read_record("$dir/result.json");
@@ -69,9 +77,6 @@ sub dispatch_is_current {
 
 sub run_once {
     my ($dir, $request) = @_;
-    open my $lock, '>>', "$dir/launch.lock" or die "Launch lock: $!\n";
-    return unless flock($lock, LOCK_EX | LOCK_NB);
-    return if -f "$dir/started.json" || -f "$dir/result.json";
     my $writer;
     if ($request->{workspace_gate}) {
         $ENV{SERVITOR_WORKSPACE_GATE} = $dir;
@@ -105,18 +110,22 @@ sub run_once {
 }
 
 sub launch {
-    my ($dir, $request, $controller_lock) = @_;
+    my ($dir, $request, @controller_locks) = @_;
     make_path($dir);
     # The caller serializes launch requests; the detached wrapper fences executor entry.
     my $stored = read_record("$dir/request.json");
     die "Launch identity conflict\n" if $stored && $json->encode($stored) ne $json->encode($request);
     publish($dir, 'request.json', $request) unless $stored;
-    return if -f "$dir/started.json";
+    open my $lock, '>>', "$dir/launch.lock" or die "Launch lock: $!\n";
+    return unless flock($lock, LOCK_EX | LOCK_NB);
+    return if -f "$dir/started.json" || -f "$dir/result.json";
 
     my $pid = fork();
     die "Fork runner: $!\n" unless defined $pid;
     if (!$pid) {
-        close $controller_lock or _exit(1);
+        for my $controller_lock (grep { defined } @controller_locks) {
+            close $controller_lock or _exit(1);
+        }
         $SIG{TERM} = $SIG{INT} = 'DEFAULT';
         setsid() != -1 or _exit(1);
         open STDIN, '<', '/dev/null' or _exit(1);

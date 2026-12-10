@@ -145,6 +145,8 @@ GNU Affero General Public License, version 3 or later (AGPL-3.0-or-later). See [
 
 ## Stopping a branch
 
+Use `servitor drain` to pause a project controller, reconcile its in-flight results, and stop it. [Controller drain guide](docs/servitor.md#drain-and-stop-the-controller)
+
 Run `servitor stop --run-id ID` with the ID from the receipt or a unique prefix from the monitor. Use the root ID for the entire chain. The command records the stop in SQLite before cleaning up. Future submissions and queued starts in that branch are refused, including retries and fallback. Finished work and files are retained.
 
 On Linux, stop uses Perl and pidfds to terminate a recorded runner and its attached process tree. Independently detached processes and remote work may need separate cleanup. The monitor shows `stopping` while cleanup is pending. If submission is still in progress, its queue receipt triggers cleanup when it arrives. If the submitter has exited, stop checks the queue for the run ID. It removes recorded runner temporary files after process cleanup succeeds. If cleanup is interrupted or fails, repeat `stop` with the same ID. A queue entry whose ownership cannot be verified is fenced from starting work. The stop fence also applies to previously queued scripts that use this checkout's recorder.

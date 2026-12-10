@@ -12,6 +12,7 @@ Usage: servitor COMMAND [arguments...]
   run                    Run the project controller
   step | status          Advance or inspect the controller
   pause | resume         Pause or resume dispatch
+  drain                  Pause, record in-flight results, and stop the controller
   action | event         Inspect controller actions and events
   actualization retry    Retry a failed planning attempt
   decision | effect      Inspect decisions or resolve publication effects
@@ -35,7 +36,7 @@ HELP
   workspace)
     case ${2:-} in list) exec "$root/servitor" "$@" ;; esac
     shift; exec "$root/workspace" "$@" ;;
-  step|status|pause|resume|action|event|decision|effect|actualization|project) exec "$root/servitor" "$@" ;;
+  step|status|pause|resume|drain|action|event|decision|effect|actualization|project) exec "$root/servitor" "$@" ;;
   schedule|job|monitor|stop|queue|telos|workflow)
     command=$1
     shift

@@ -1,6 +1,10 @@
 CREATE TABLE IF NOT EXISTS control (
     project TEXT PRIMARY KEY NOT NULL, paused INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS controller_drain (
+    project TEXT PRIMARY KEY NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('requested','completed'))
+);
 CREATE TABLE IF NOT EXISTS instance_policy (
     project TEXT NOT NULL, instance TEXT NOT NULL, policy TEXT NOT NULL,
     PRIMARY KEY (project,instance)
@@ -63,4 +67,4 @@ CREATE TABLE IF NOT EXISTS workflow_brief_starts (
     inputs TEXT NOT NULL,
     PRIMARY KEY(project,instance)
 );
-PRAGMA user_version=4;
+PRAGMA user_version=5;

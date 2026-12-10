@@ -10,6 +10,14 @@ publication while existing outcomes can still be recorded and applied.
 
 Use `servitor run` without `--policy` for the bundled Telos workflows. The controller resumes eligible visits and reconciles unfinished actions from durable state. An open Telos Work record needs a workflow or dispatcher to execute it. For the bundled delivery loop, see [actualization setup and recovery](actualization.md).
 
+## Drain and stop the controller
+
+Run `servitor drain` from the project checkout. It pauses new dispatches and publication, waits for jobs the controller already handed off, and reconciles their results before the controller exits. A job already queued with the scheduler counts as in flight. Jobs scheduled independently of this controller have their own lifecycle.
+
+Drain requires the controller process to have been started with a version that supports it. If that controller has already stopped, the drain command reconciles its outstanding work itself. The pause survives shutdown. Run `servitor resume` before restarting `servitor run` to continue dispatching.
+
+Press Ctrl+C to stop waiting without discarding the drain request. A running controller continues draining. Run `servitor drain` again to continue waiting or take over reconciliation. Use `servitor resume` to cancel the drain and reopen dispatch. An ambiguous scheduler submission can keep the drain pending until the run settles.
+
 ## Policy and executor contract
 
 Supply a local JSON file. The policy is copied into the controller database

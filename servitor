@@ -6,6 +6,7 @@ use lib "$FindBin::Bin/lib";
 use Cwd qw(abs_path);
 use Digest::SHA qw(sha256_hex);
 use Encode qw(encode_utf8 decode_utf8);
+use Errno qw(EAGAIN EWOULDBLOCK);
 use Fcntl qw(:flock);
 use File::Path qw(make_path);
 use IO::Handle;
@@ -34,6 +35,7 @@ Usage: servitor COMMAND [options]
   run [--policy PATH] [--interval SECONDS]
   run {show|sessions} RUN_ID
   pause | resume
+  drain
   status
   project brief --file PATH
   project subscriptions
@@ -61,7 +63,7 @@ my %options = (
     'decision list' => [qw(subject=s work=s json)],
     'effect abandon' => [qw(id=s target=s candidate=s authority=s reason=s)],
     'effect confirm' => [qw(id=s target=s candidate=s release=s authority=s reason=s)],
-    step => [qw(policy=s)], run => [qw(policy=s interval=i)], pause => [], resume => [],
+    step => [qw(policy=s)], run => [qw(policy=s interval=i)], pause => [], resume => [], drain => [],
     status => [qw(json)], 'workspace list' => [qw(json)], 'action list' => [qw(instance=s state=s json)],
     'action retry' => [qw(id=s expected=s attempt=s operation-id=s)],
     'action archive' => [qw(instance=s expected=s)],
@@ -86,6 +88,8 @@ my $db = "$Runs::dir/servitor.sqlite3";
 my $json = JSON::PP->new->canonical;
 my $utf8 = JSON::PP->new->canonical->utf8;
 my $directory = "$Runs::dir/servitor/" . sha256_hex($scope);
+my $run_lock;
+our $draining;
 
 sub sql_text { return Runs::quote_sql(utf8::is_utf8($_[0]) ? encode_utf8($_[0]) : $_[0]); }
 sub payload { return sql_text($json->encode($_[0])); }
@@ -138,6 +142,48 @@ sub action_receipt {
 
 sub paused {
     return rows("SELECT paused FROM control WHERE project=$project;")->[0]{paused} // 0;
+}
+
+sub drain_state {
+    return '' unless @{rows("SELECT 1 FROM sqlite_master WHERE name='controller_drain';")};
+    return rows("SELECT state FROM controller_drain WHERE project=$project;")->[0]{state} // '';
+}
+
+sub set_paused {
+    my ($pause,$extra) = @_;
+    save("INSERT INTO control VALUES($project,$pause)
+          ON CONFLICT(project) DO UPDATE SET paused=excluded.paused; " . ($extra // ''));
+}
+
+sub project_lock {
+    my ($name) = @_;
+    open my $fh, '>>', "$directory/$name.lock" or die "Controller lock: $!\n";
+    return $fh;
+}
+
+sub try_lock {
+    my ($fh) = @_;
+    return 1 if flock($fh, LOCK_EX | LOCK_NB);
+    return 0 if $! == EAGAIN || $! == EWOULDBLOCK;
+    die "Controller lock: $!\n";
+}
+
+sub scheduled_run_exists {
+    my ($launch) = @_;
+    return $launch && -f $Runs::db && @{Runs::query(1,"SELECT 1 FROM sqlite_master WHERE name='runs'")}
+        && @{Runs::query(1,"SELECT 1 FROM runs WHERE id=" . sql_text($launch))};
+}
+
+sub action_run_ids {
+    my ($d,$launch) = @_;
+    my %seen;
+    return grep { defined($_) && !$seen{$_}++ && scheduled_run_exists($_) }
+        ($d->{run_id}, $d->{scheduled} ? $launch : undef, $d->{recovery} && $d->{recovery}{id});
+}
+
+sub run_live {
+    my ($run) = @_;
+    return !$run->{runner_lost} && $run->{state} !~ /\A(?:finished|failed|rejected|stopped)\z/;
 }
 
 sub events {
@@ -1201,6 +1247,8 @@ sub advance {
     }
 
     if ($current && $state eq 'recovery_queued') {
+        return record($action,'recovery_running','recovery_receipt_reconciled')
+            if $draining && scheduled_run_exists($d->{recovery}{id});
         return if paused();
         my $receipt = eval { recovery_dispatch($action) };
         if (my $error = $@) {
@@ -1242,6 +1290,13 @@ sub advance {
         $current = 0 unless component('telos','work','show','--id',$d->{task})->[0]{state} eq 'open';
     }
     unless ($current) {
+        if ($draining) {
+            for my $run_id (action_run_ids($d,$launch)) {
+                my $run = component('run','show',$run_id)->[0];
+                return if run_live($run);
+            }
+            return if ServitorRunner::observe($run_dir)->{state} eq 'running';
+        }
         if ($d->{task} && (task_row($d->{task})->{owner} // '') eq $id) {
             return finish_workspace_use($action,$run_dir,'discarding');
         }
@@ -1379,6 +1434,10 @@ sub advance {
     }
     if ($d->{scheduled} && ($state eq 'launch_requested' || $state eq 'running')) {
         if ($state eq 'launch_requested') {
+            if ($draining && scheduled_run_exists($launch)) {
+                $d->{run_id} = $launch;
+                return record($action,'running','launch_receipt_reconciled');
+            }
             return if paused();
             die "Queue claim was lost before launch\n" unless claim_is_current($action);
             make_path($run_dir);
@@ -1424,7 +1483,7 @@ sub advance {
             }
             $d->{result} = $run->{result};
         } elsif ($run->{state} =~ /^(failed|rejected|stopped)$/) {
-            return if $d->{role_binding} && paused();
+            return if $d->{role_binding} && paused() && !$draining;
             my $reason = $run->{detail} // 'Executor failed';
             my $attempts = component('run','sessions',$launch);
             if (!@$attempts) {
@@ -1453,7 +1512,7 @@ sub advance {
     if ($state eq 'launch_requested' || $state eq 'running') {
         my $observation = ServitorRunner::observe($run_dir);
         if ($observation->{state} eq 'finished') {
-            return if $d->{role_binding} && paused() && $observation->{result}{outcome} eq 'executor_error';
+            return if $d->{role_binding} && paused() && !$draining && $observation->{result}{outcome} eq 'executor_error';
             unless (matches_outcome($d,$observation->{result})) {
                 my $failure = $observation->{result}{outcome} eq 'executor_error' ? $observation->{result} : undef;
                 return recovery_failure($action,'Executor failed or returned an invalid result',1,$failure);
@@ -1466,6 +1525,8 @@ sub advance {
             return record($action,'running','launch_receipt') if $state eq 'launch_requested';
             return;
         }
+        return recovery_failure($action,'Local runner ended without a durable result',0)
+            if $draining && $state eq 'running';
         return if paused();
         die "Queue claim was lost before launch\n" unless claim_is_current($action);
         my (undef,$digest) = capture('sha256sum','--',$d->{executor});
@@ -1479,7 +1540,7 @@ sub advance {
         } else {
             $d->{request} //= $request;
         }
-        ServitorRunner::launch($run_dir,$request,$lock);
+        ServitorRunner::launch($run_dir,$request,$lock,$run_lock);
         $d->{spawned_at} = time;
         return record($action,'running','launch_dispatched');
     }
@@ -1592,10 +1653,46 @@ sub advance_one {
     return $result;
 }
 
+sub drain_step {
+    my ($lock) = @_;
+    local $draining = 1;
+    my @in_flight;
+    for my $action (@{actions("state NOT IN ('applied','recorded')")}) {
+        my ($state,$d) = @{$action}{qw(state data)};
+        my $launch = $d->{launch_id} // $action->{id};
+        # A scheduler receipt can exist before the controller recorded it.
+        my $recovery_dispatched = $state eq 'recovery_queued' && scheduled_run_exists($d->{recovery}{id});
+        if ($state eq 'launch_requested') {
+            next if $d->{scheduled} ? !scheduled_run_exists($launch)
+                : ServitorRunner::observe("$directory/launches/$launch")->{state} eq 'pending';
+        } elsif (!$recovery_dispatched &&
+            $state !~ /\A(?:running|recovery_running|recovery_checkpoint|failure_checkpoint|result_recorded|queue_resolved|execution_resolved|delivered|transition_requested|discarding)\z/) {
+            # An action may have been parked or superseded while a dispatched runner was still alive.
+            next unless $state =~ /\A(?:superseded|failed|recovery_queued|recovery_blocked|recovery_decision)\z/;
+            my $live = grep { run_live(component('run','show',$_)->[0]) } action_run_ids($d,$launch);
+            next unless $live || ServitorRunner::observe("$directory/launches/$launch")->{state} eq 'running';
+            push @in_flight, $action->{id};
+            next;
+        }
+        push @in_flight, $action->{id};
+        next if ($action->{retry_at} // 0) > time;
+        my $result = advance_one($action,$lock);
+        return $result if $result;
+    }
+    return {status=>'draining', actions=>\@in_flight} if @in_flight;
+    save("UPDATE controller_drain SET state='completed' WHERE project=$project;");
+    return {status=>'drained', paused=>1};
+}
+
 sub step {
+    my ($drain_only) = @_;
     while (waitpid(-1,WNOHANG) > 0) {}
-    open my $lock, '>>', "$directory/controller.lock" or die "Controller lock: $!\n";
-    return {status => 'busy'} unless flock($lock,LOCK_EX | LOCK_NB);
+    my $lock = project_lock('controller');
+    return {status => 'busy'} unless try_lock($lock);
+    my $drain = drain_state();
+    return {status=>'drained', paused=>1} if $drain eq 'completed';
+    return drain_step($lock) if $drain eq 'requested';
+    return {status=>'cancelled'} if $drain_only;
     my $active = actions("state NOT IN ('applied','superseded','recorded') AND (retry_at IS NULL OR retry_at<=unixepoch())");
     for my $action (grep { !defined $_->{retry_at} } @$active) {
         my $result = advance_one($action,$lock);
@@ -1643,8 +1740,39 @@ sub step {
         ? 'waiting' : 'idle'};
 }
 
+sub drain_controller {
+    my $caller = project_lock('drain');
+    die "A drain command is already waiting for this project\n" unless try_lock($caller);
+    my $stop = 0;
+    local $SIG{TERM} = local $SIG{INT} = sub { $stop = 1 };
+    my $step_lock = project_lock('controller');
+    until (try_lock($step_lock)) { return 130 if $stop; sleep 1 }
+    return 130 if $stop;
+    set_paused(1,"INSERT INTO controller_drain VALUES($project,'requested')
+        ON CONFLICT(project) DO UPDATE SET state='requested';");
+    close $step_lock or die "Release controller lock: $!\n";
+    line({status=>'draining',paused=>1});
+    my $ownership = project_lock('controller-run');
+    while (!$stop) {
+        my $state = drain_state();
+        die "Drain cancelled by servitor resume\n" unless $state;
+        if ($run_lock || try_lock($ownership)) {
+            $run_lock = $ownership;
+            if ($state eq 'completed') {
+                line({status=>'drained',paused=>1});
+                return 0;
+            }
+            my $result = step(1);
+            next unless $result->{status} || $result->{event} eq 'blocked';
+            line($result) if !$result->{status} && $result->{event} eq 'blocked';
+        }
+        sleep 1 unless $stop;
+    }
+    return 130;
+}
+
 if ($command eq 'status') {
-    line({paused => paused(), actions => [map { action_receipt($_) } @{actions("state NOT IN ('applied','superseded','recorded')")}]});
+    line({paused => paused(), draining => drain_state() eq 'requested' ? 1 : 0, actions => [map { action_receipt($_) } @{actions("state NOT IN ('applied','superseded','recorded')")}]});
 } elsif ($command eq 'project subscriptions') {
     line($_) for ProjectWorkflows::receipts();
 } elsif ($command eq 'decision list') {
@@ -1683,8 +1811,9 @@ if ($command eq 'status') {
     my $where = $command eq 'action history' ? 'action=' . sql_text($arg) : "sequence>$cursor";
     line($_) for @{events($where)};
 } else {
-    StateDB::init($db,"$FindBin::Bin/lib/servitor.sql",4);
+    StateDB::init($db,"$FindBin::Bin/lib/servitor.sql",5);
     make_path($directory);
+    exit drain_controller() if $command eq 'drain';
     if ($command eq 'pause' || $command eq 'resume' || $command =~ /^effect / || $command eq 'action archive'
         || $command eq 'action retry' || $command eq 'action reassign' || $command eq 'actualization retry' || $command eq 'project brief') {
         open my $lock, '>>', "$directory/controller.lock" or die "Controller lock: $!\n";
@@ -1700,12 +1829,13 @@ if ($command eq 'status') {
         }
         if ($command eq 'project brief') { line(start_project_brief()); exit }
         my $pause = $command eq 'pause' ? 1 : 0;
-        save("INSERT INTO control VALUES($project,$pause)
-              ON CONFLICT(project) DO UPDATE SET paused=excluded.paused;");
+        set_paused($pause, $pause ? '' : "DELETE FROM controller_drain WHERE project=$project;");
         line({paused => $pause});
     } elsif ($command eq 'step') {
         line(step());
     } else {
+        $run_lock = project_lock('controller-run');
+        die "A controller is already running for this project\n" unless try_lock($run_lock);
         my $interval = $opt{interval} // 1;
         die "Interval must be positive\n" if $interval < 1;
         my $stop = 0;
@@ -1717,6 +1847,7 @@ if ($command eq 'status') {
                 sleep $interval unless $stop;
                 next;
             }
+            if (($result->{status} // '') eq 'drained') { line($result); last }
             line($result) if !$result->{status} || $result->{blocker};
             sleep $interval if !$stop && ($result->{status} || $result->{event} eq 'blocked');
         }
