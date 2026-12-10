@@ -1,0 +1,44 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use File::Temp;
+use JSON::PP;
+use TelosDelivery;
+use TelosInterview;
+
+my $request = decode_json(do { local $/; <STDIN> });
+my $refs = $request->{refs};
+my $target = TelosDelivery::target($request->{instance});
+my $base = $refs->{base_commit} // '';
+die "Invalid implementation base\n" unless $base =~ /\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z/;
+
+sub branch_tip {
+    open my $git,'-|','git','rev-parse','--verify','--quiet',$target or die "git: $!";
+    my $tip = <$git> // '';
+    chomp $tip;
+    return close($git) ? $tip : undef;
+}
+
+unless (defined branch_tip()) {
+    # Create once. The empty expected value prevents replacing any existing ref.
+    system('git','update-ref','--no-deref',$target,$base,'');
+}
+die "Implementation branch does not match the pinned base\n" unless (branch_tip() // '') eq $base;
+
+sub text_file {
+    my ($text) = @_;
+    my $file = File::Temp->new;
+    binmode $file, ':encoding(UTF-8)' or die $!;
+    print {$file} $text or die $!;
+    $file->flush or die $!;
+    return $file;
+}
+
+my $instructions = text_file("Implement the pinned specification as a single deliverable. Use the spec body provided with this Work item and keep changes scoped to it.\n");
+my $criteria = text_file("The behavior and constraints in the pinned specification are implemented. Relevant automated tests cover the changed behavior and the project's verification passes. The reviewed candidate contains the implementation and its tests.\n");
+my ($work) = TelosInterview::rows('telos','work','create','--id',$refs->{work_id},
+    '--spec-id',$refs->{spec_id},'--spec-revision',$refs->{spec_revision},
+    '--instructions-file',$instructions->filename,'--criteria-file',$criteria->filename);
+print encode_json({outcome=>'ok',refs=>{work=>$work->{ref}}}),"\n";

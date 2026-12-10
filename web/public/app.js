@@ -701,6 +701,12 @@ function renderInterview(n, s) {
 }
 function subjectDetail(n, s) {
   const box = el("div");
+  if (s.definition === "telos-implementation") {
+    box.append(el("p", readable(n.state), "meta"));
+    box.append(el("h2", "Delivery branch"), el("code", s.refs.delivery_branch.replace(/^refs\/heads\//, "")));
+    box.append(el("p", "Base commit " + s.refs.base_commit.slice(0, 12), "meta"));
+    return box;
+  }
   box.append(el("p", readable(n.state), "meta"));
   if (n.kind === "work") {
     box.append(
@@ -808,10 +814,20 @@ async function refreshDetail() {
     );
     if (["interview", "brief", "draft"].includes(n.kind)) renderInterview(n, s);
     else if (n.kind === "spec") {
+      const implement = btn("Implement this revision", () => submit({
+        url: "implementations",
+        body: { operation_id: crypto.randomUUID(), spec_id: n.id, spec_revision: n.revision },
+      }), "primary");
+      implement.id = "implement-revision";
+      implement.dataset.spec = n.id;
+      implement.dataset.revision = n.revision;
+      updateImplementationButton(implement);
+      const actions = el("div", null, "buttons");
+      actions.append(implement, btn("Revise specification", () => reviseSpec(n)));
       detail.append(
         el("p", "Revision " + s.revision, "meta"),
+        actions,
         markdown(s.body),
-        btn("Revise specification", () => reviseSpec(n)),
       );
     } else detail.append(subjectDetail(n, s));
     if (s.id && ["draft", "interview"].includes(n.kind)) {
@@ -849,6 +865,18 @@ function updateApprovalButton(button = $("approve-draft")) {
   button.textContent = acknowledged ? "Approval sent" : busy ? "Approving…"
     : matches ? "Approval awaiting confirmation" : "Approve this draft";
 }
+function updateImplementationButton(button = $("implement-revision")) {
+  if (!button) return;
+  const pending = submitting ?? read(sessionStorage, "pending", null);
+  const matches = pending?.url === "implementations" &&
+    pending.body.spec_id === button.dataset.spec &&
+    String(pending.body.spec_revision) === button.dataset.revision;
+  button.disabled = !!pending;
+  button.setAttribute("aria-busy", String(matches && !!submitting));
+  button.textContent = matches
+    ? submitting ? "Queuing implementation…" : "Implementation awaiting confirmation"
+    : "Implement this revision";
+}
 function retryBar() {
   const pending = read(sessionStorage, "pending", null);
   if (!pending) return;
@@ -859,6 +887,7 @@ function releaseSubmission(item) {
   if (submitting !== item) return;
   submitting = null;
   updateApprovalButton();
+  updateImplementationButton();
   updateComposer();
 }
 async function submit(item) {
@@ -873,9 +902,10 @@ async function submit(item) {
   const selectionAtSubmit = selected;
   save(sessionStorage, "pending", item);
   updateApprovalButton();
+  updateImplementationButton();
   updateComposer();
   try {
-    await request(item.url, item.body);
+    const receipt = await request(item.url, item.body);
     if (item.url.endsWith("/approve")) {
       acknowledgedApprovals.add(signature([projectAtSubmit, item.url, item.body.expected]));
       updateApprovalButton();
@@ -905,15 +935,17 @@ async function submit(item) {
         else $("brief").value = "";
       }
     }
-    notice("");
+    notice(item.url === "implementations" ? "Implementation queued." : "");
     // The write is acknowledged. A slow read should never hold the submit lock.
     releaseSubmission(item);
     await refresh();
     if (item.url === "interviews" && project === projectAtSubmit && selected === selectionAtSubmit)
       await openNode("interview:" + item.id);
+    if (item.url === "implementations" && project === projectAtSubmit && selected === selectionAtSubmit)
+      await openNode("workflow:" + receipt.id);
   } catch (e) {
     if (project !== projectAtSubmit) return;
-    if ([400, 404, 409, 413].includes(e.status)) {
+    if ([400, 404, 409, 413, 422].includes(e.status)) {
       save(sessionStorage, "pending", null);
       notice(e.message);
       if (busy) await busy;

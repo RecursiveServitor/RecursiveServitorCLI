@@ -40,7 +40,7 @@ function transition(id, seq, name, refs) {
     path,
   );
 }
-let browser, server;
+let browser, server, deliveryServer;
 try {
   const broken = join(dir, "broken-project");
   mkdirSync(join(broken, ".git"), { recursive: true });
@@ -621,14 +621,55 @@ try {
   assert.equal(independent.base, undefined);
   assert.equal(await newBrief.inputValue(), "");
   assert.deepEqual(errors, []);
+
+  const repo = join(dir, "delivery-repo");
+  mkdirSync(repo);
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  execFileSync("git", [
+    "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+    "commit", "-qm", "base", "--allow-empty",
+  ], { cwd: repo });
+  const specFile = join(dir, "delivery-spec");
+  writeFileSync(specFile, "Write a greeting.\n");
+  const deliverySpec = JSON.parse(execFileSync(cli, [
+    "telos", "spec", "publish", "--title", "Greeting", "--body-file", specFile,
+  ], { cwd: repo, env, encoding: "utf8" }));
+  deliveryServer = spawn(cli, ["web", "--port", "0"], {
+    cwd: repo, env, stdio: ["ignore", "pipe", "inherit"],
+  });
+  const deliveryLines = createInterface({ input: deliveryServer.stdout });
+  const [deliveryUrl] = await once(deliveryLines, "line");
+  deliveryLines.close();
+  const deliveryPage = await ctx.newPage();
+  deliveryPage.setDefaultTimeout(12000);
+  const deliveryKey = "telos:spec:" + deliverySpec.id + ":1";
+  await deliveryPage.goto(deliveryUrl + "#" + encodeURIComponent(deliveryKey));
+  await deliveryPage.route("**/api/implementations", async (route) => {
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    await route.abort("failed");
+  }, { times: 1 });
+  await deliveryPage.getByRole("button", { name: "Implement this revision" }).click();
+  const pendingImplementation = deliveryPage.getByRole("button", {
+    name: "Implementation awaiting confirmation",
+  });
+  await pendingImplementation.waitFor();
+  assert.ok(await pendingImplementation.isDisabled());
+  await deliveryPage.reload();
+  await deliveryPage.getByRole("button", { name: "Retry", exact: true }).click();
+  await deliveryPage.locator('#nodes [data-kind="workflow"]').getByText("queued", { exact: true }).waitFor();
+  await deliveryPage.locator("#panel").getByRole("heading", { name: "Delivery branch" }).waitFor();
+  assert.equal(await deliveryPage.locator('#nodes [data-kind="workflow"]').count(), 1);
+  await deliveryPage.close();
   console.log(
-    "PASS: new brief, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence and failed interview archival",
+    "PASS: new brief, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, and implementation queue replay",
   );
 } finally {
   await browser?.close();
-  if (server && server.exitCode === null) {
-    const exit = once(server, "exit");
-    server.kill();
+  for (const process of [server, deliveryServer]) {
+    if (!process || process.exitCode !== null) continue;
+    const exit = once(process, "exit");
+    process.kill();
     await exit;
   }
   rmSync(dir, { recursive: true, force: true });

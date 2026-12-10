@@ -43,6 +43,9 @@ Use same-origin JSON requests under `/api`. IDs are opaque and URL-encoded as pa
 | POST /api/interviews/{id}/archive | expected | telos interview archive |
 | GET /api/specs | — | telos spec list, projected to id, title and current_revision |
 | GET /api/specs/{id}/revisions/{revision} | — | telos spec show --id ID --revision REV |
+| POST /api/implementations | spec_id, spec_revision, operation_id | telos implement |
+
+Use **Implement this revision** in a spec's details panel to queue a delivery from that exact revision. The checkout needs an existing Git commit. The controller creates one Work item, then dispatches implementation, testing, and review through Codex. The resulting candidate is integrated into the local delivery branch shown on the request. The workflow retains its own completion status and evidence, and Work acceptance remains a separate decision.
 
 An assessment whose executor failed can be archived from its detail panel. The controller retires the failed action while retaining its result and the interview history. Archived interviews stay off the canvas, including in Activity. Inspect them through a saved detail URL or `servitor telos interview show --id ID --history`. To archive from the CLI, use `servitor telos interview archive --id ID --expected SEQ`.
 

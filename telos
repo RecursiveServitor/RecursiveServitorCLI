@@ -14,11 +14,12 @@ my $help = <<'HELP';
 Usage: servitor telos COMMAND [options]
   graph [--node KEY]     Read the project canvas or one subject.
   interview {start|show|answer|request-changes|approve|archive} [options] (see interview --help)
+  implement --spec-id SPEC --spec-revision REV --operation-id UUID
   spec receipt --operation-id ID
   spec publish [--title TITLE | --id SPEC --expected REV] --body-file PATH [--operation-id ID]
   spec list
   spec show --id SPEC [--revision REV]
-  work create --spec-id SPEC --spec-revision REV --instructions-file PATH --criteria-file PATH
+  work create --spec-id SPEC --spec-revision REV --instructions-file PATH --criteria-file PATH [--id WORK]
   work revise --id WORK --expected REV --instructions-file PATH --criteria-file PATH
   work supersede --id WORK --expected REV
   work accept --id WORK --expected REV --rationale-file PATH [--authority REF] --evidence ID [--evidence ID ...]
@@ -42,7 +43,7 @@ my %options = (
     'spec receipt' => [qw(operation-id=s)],
     'spec list' => [],
     'spec show' => [qw(id=s revision=s)],
-    'work create' => [qw(spec-id=s spec-revision=s instructions-file=s criteria-file=s)],
+    'work create' => [qw(id=s spec-id=s spec-revision=s instructions-file=s criteria-file=s)],
     'work revise' => [qw(id=s expected=s instructions-file=s criteria-file=s)],
     'work supersede' => [qw(id=s expected=s)],
     'work accept' => [qw(id=s expected=s rationale-file=s authority=s evidence=s@)],
@@ -63,6 +64,10 @@ if (@ARGV && $ARGV[0] eq 'graph') {
 if (@ARGV && $ARGV[0] eq 'interview') {
     shift @ARGV;
     exec $^X, "$FindBin::Bin/lib/telos-interview", @ARGV or die $!;
+}
+if (@ARGV && $ARGV[0] eq 'implement') {
+    shift @ARGV;
+    exec $^X, "$FindBin::Bin/lib/telos-implement", @ARGV or die $!;
 }
 if (@ARGV && ($ARGV[0] eq '-h' || $ARGV[0] eq '--help' || $ARGV[-1] eq '--help')) {
     print $help;
@@ -179,14 +184,20 @@ sub create_work {
     my $rev = number('spec-revision', 1);
     my $instructions = markdown('instructions-file');
     my $criteria = markdown('criteria-file');
-    my $id = qsql(uuid());
+    my $work = $opt{id} // uuid();
+    die "Invalid Work ID\n" unless $work =~ /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/;
+    my $id = qsql($work);
     return StateDB::guard('unknown_spec_revision', "EXISTS (SELECT 1 FROM specs s
         JOIN spec_revisions r ON r.spec_id=s.id
         WHERE s.project=$project AND s.id=$spec AND r.revision=$rev)")
         . "INSERT INTO work_items(id,spec_id,spec_revision,created_at,current_revision)
-           VALUES($id,$spec,$rev,unixepoch(),1);
-           INSERT INTO work_revisions VALUES($id,1,$instructions,$criteria,unixepoch());"
-        . work_row("id=$id AND revision=current_revision");
+           VALUES($id,$spec,$rev,unixepoch(),1) ON CONFLICT(id) DO NOTHING;
+           INSERT INTO work_revisions VALUES($id,1,$instructions,$criteria,unixepoch())
+           ON CONFLICT(work_id,revision) DO NOTHING;"
+        . StateDB::guard('work_create_conflict', "EXISTS (SELECT 1 FROM telos_work
+           WHERE project=$project AND id=$id AND revision=1 AND spec_id=$spec
+             AND spec_revision=$rev AND instructions=$instructions AND criteria=$criteria)")
+        . work_row("id=$id AND revision=1");
 }
 
 sub acceptance_row {

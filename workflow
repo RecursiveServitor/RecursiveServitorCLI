@@ -16,7 +16,7 @@ Usage: servitor workflow COMMAND [options]
   definition list
   definition show --id ID [--revision REV]
   instance start --id ID --definition ID --revision REV [--ref NAME=VALUE ...]
-  instance list [--active]
+  instance list [--active] [--id ID]
   instance show --id ID
   transition list --id INSTANCE
   transition reserve --id INSTANCE --expected SEQ --operation-id ID [--name NAME]
@@ -42,7 +42,7 @@ my %options = (
     'definition list' => [],
     'definition show' => [qw(id=s revision=s)],
     'instance start' => [qw(id=s definition=s revision=s ref=s@ refs-file=s)],
-    'instance list' => [qw(active)],
+    'instance list' => [qw(active id=s)],
     'instance show' => [qw(id=s)],
     'transition list' => [qw(id=s)],
     'transition history' => [qw(id=s)],
@@ -455,7 +455,12 @@ my %reads = (
     'definition list' => sub { definition_rows(latest_definition()) },
     'definition show' => sub { definition_rows('d.id=' . value('id') . ' AND ' .
         (defined $opt{revision} ? 'd.revision=' . number('revision', 1) : latest_definition())) },
-    'instance list' => sub { instance_rows($opt{active} ? 's.terminal=0' : '1') },
+    'instance list' => sub {
+        my @filters = ('1');
+        push @filters, 's.terminal=0' if $opt{active};
+        push @filters, 'i.id=' . value('id') if defined $opt{id};
+        instance_rows(join ' AND ', @filters);
+    },
     'instance show' => sub { instance_rows('i.id=' . value('id')) },
     'transition list' => \&available_transitions,
     'transition history' => sub { transition_rows('t.instance=' . value('id')) },

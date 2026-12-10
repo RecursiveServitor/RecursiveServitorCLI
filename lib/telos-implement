@@ -1,0 +1,67 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use utf8;
+use FindBin;
+use lib $FindBin::Bin;
+use Fcntl qw(:flock);
+use File::Path qw(make_path);
+use Getopt::Long qw(GetOptions :config no_auto_abbrev no_ignore_case);
+use JSON::PP;
+use ProjectScope;
+use Runs;
+use TelosDelivery;
+use TelosInterview;
+
+my $usage = "Usage: servitor telos implement --spec-id SPEC --spec-revision REV --operation-id UUID\n";
+my ($spec,$rev,$operation,$help);
+GetOptions('spec-id=s'=>\$spec,'spec-revision=s'=>\$rev,'operation-id=s'=>\$operation,'help'=>\$help)
+    && !@ARGV or die $usage;
+if ($help) { print $usage; exit }
+die $usage unless defined($spec) && length($spec) && defined($rev) && $rev =~ /\A[1-9][0-9]{0,17}\z/
+    && defined($operation);
+my $id = "implementation-$operation";
+TelosDelivery::operation_id($id);
+
+sub current_commit {
+    if (ProjectScope::key() =~ /\Agit:/) {
+        open my $git,'-|','git','rev-parse','--verify','HEAD^{commit}' or die "git: $!";
+        my $commit = <$git> // '';
+        chomp $commit;
+        return $commit if close($git) && $commit =~ /\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z/;
+    }
+    exit 65 if $ENV{SERVITOR_API_ERRORS};
+    die "Implementation requires a Git checkout with an existing commit\n";
+}
+
+# Serialize the first receipt so a concurrent retry cannot pin a different HEAD.
+umask 0077;
+make_path($Runs::dir);
+open my $lock,'>>',"$Runs::dir/implementation-start.lock" or die "Implementation lock: $!";
+flock($lock,LOCK_EX) or die "Implementation lock: $!";
+my ($prior) = TelosInterview::rows('workflow','instance','list','--id',$id);
+my $refs;
+if ($prior) {
+    $refs = $prior->{refs};
+    unless ($prior->{definition} eq $TelosDelivery::definition
+        && $prior->{revision} == $TelosDelivery::revision
+        && ($refs->{spec_id} // '') eq $spec && ($refs->{spec_revision} // '') eq $rev) {
+        exit 49 if $ENV{SERVITOR_API_ERRORS};
+        die "Implementation operation already belongs to another spec revision\n";
+    }
+} else {
+    my $base = current_commit();
+    my ($revision) = TelosInterview::rows('telos','spec','show','--id',$spec,'--revision',$rev);
+    open my $uuid,'<','/proc/sys/kernel/random/uuid' or die "uuid: $!";
+    chomp(my $work = <$uuid>);
+    $refs = {
+        title=>"Implement $revision->{title} · r$rev",
+        spec=>"telos:spec:$spec:$rev", spec_id=>$spec, spec_revision=>$rev,
+        base_commit=>$base, work_id=>$work, delivery_branch=>TelosDelivery::target($id),
+    };
+}
+TelosDelivery::install();
+my $file = TelosInterview::refs_file($refs);
+my ($receipt) = TelosInterview::rows('workflow','instance','start','--id',$id,
+    '--definition',$TelosDelivery::definition,'--revision',$TelosDelivery::revision,'--refs-file',$file->filename);
+print encode_json($receipt),"\n";

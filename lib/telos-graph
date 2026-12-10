@@ -7,6 +7,7 @@ use Runs;
 use ProjectScope;
 use StateDB;
 use TelosInterview;
+use TelosDelivery;
 use JSON::PP;
 use File::Basename qw(basename);
 use Digest::SHA qw(sha256_hex);
@@ -52,7 +53,8 @@ for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.sta
     FROM instances i WHERE project=$project ORDER BY started_at,id")) {
     my $id=$r->{id};
     my $kind=$r->{definition} eq 'telos-interview'?'interview':'workflow';
-    my $key=node("$kind:$id",$kind,$r->{title}//$r->{definition},$r->{state},id=>$id,sequence=>$r->{sequence});
+    my $state=$r->{definition} eq $TelosDelivery::definition && $r->{state} eq 'defining_work' ? 'queued' : $r->{state};
+    my $key=node("$kind:$id",$kind,$r->{title}//$r->{definition},$state,id=>$id,sequence=>$r->{sequence});
     $instances{$id}=$key;
     if ($kind eq 'interview') {
         node("brief:$id",'brief',$r->{brief}//$r->{title},'submitted',id=>$id);
@@ -61,6 +63,11 @@ for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.sta
 }
 for my $r (rows('workflow',"SELECT instance,name,ref FROM instance_refs WHERE project=$project AND (ref LIKE 'telos:spec:%' OR ref LIKE 'telos:work:%')")) {
     edge($r->{ref},$instances{$r->{instance}},$r->{name});
+}
+for my $r (rows('workflow',"SELECT r.instance,r.ref FROM transition_refs r
+    JOIN transitions t USING(project,instance,sequence) JOIN instances i ON i.project=r.project AND i.id=r.instance
+    WHERE r.project=$project AND i.definition=" . Runs::quote_sql($TelosDelivery::definition) . " AND t.name='pin_work' AND r.name='work'")) {
+    edge($instances{$r->{instance}},$r->{ref},'implements through');
 }
 for my $r (rows('workflow',"SELECT t.instance,t.sequence,t.name,substr(r.ref,1,100) summary FROM transitions t JOIN transition_refs r USING(project,instance,sequence) WHERE t.project=$project AND ((t.name='propose' AND r.name='draft') OR (t.name='publish' AND r.name='release')) ORDER BY t.sequence")) {
     my ($id,$seq)=@$r{qw(instance sequence)};

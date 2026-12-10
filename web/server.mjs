@@ -69,6 +69,7 @@ function call(args, input = "") {
             "conflict",
             "The decision conflicts with the recorded visit.",
           ],
+          65: [422, "git_required", "Implementation requires a Git checkout with an existing commit."],
           75: [503, "busy", "Project storage is busy. Retry this request."],
           78: [
             503,
@@ -154,7 +155,7 @@ async function api(req, url) {
         "--revision",
         number(Number(rev), 1),
       );
-  } else if (req.method === "POST" && resource === "interviews") {
+  } else if (req.method === "POST" && (resource === "interviews" || resource === "implementations")) {
     if (req.headers.origin !== "http://" + req.headers.host)
       throw new ApiError(403, "origin", "Unexpected request origin.");
     if (req.headers["content-type"]?.split(";")[0] !== "application/json")
@@ -166,6 +167,22 @@ async function api(req, url) {
         "This server now serves a different project.",
       );
     const b = await body(req);
+    if (resource === "implementations") {
+      if (parts.length !== 1) throw new ApiError(404, "not_found", "Unknown route.");
+      const operation = string(b.operation_id, "operation id");
+      if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(operation))
+        throw invalid("Expected a UUID operation id");
+      try {
+        return await one("telos", "implement",
+          "--spec-id", string(b.spec_id, "spec id"),
+          "--spec-revision", number(b.spec_revision, 1),
+          "--operation-id", operation);
+      } catch (error) {
+        if (error.status === 409)
+          throw new ApiError(409, "implementation_conflict", "This implementation request is already pinned to another spec revision.");
+        throw error;
+      }
+    }
     if (parts.length === 1) {
       if (
         (b.title !== undefined) === (b.spec_id !== undefined) ||

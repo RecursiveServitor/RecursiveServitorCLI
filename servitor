@@ -18,6 +18,7 @@ use ServitorRunner;
 use StateDB;
 use TaskWorkspace;
 use TelosInterview ();
+use TelosDelivery ();
 use ProviderCommand;
 
 my $help = <<'HELP';
@@ -149,7 +150,7 @@ sub policy {
     my $id = sql_text($instance->{id});
     my $saved = rows("SELECT policy FROM instance_policy WHERE project=$project AND instance=$id;")->[0];
     return $json->decode($saved->{policy}) if $saved;
-    my $config = TelosInterview::policy($instance);
+    my $config = TelosInterview::policy($instance) // TelosDelivery::policy($instance);
     unless ($config) {
         return unless defined $opt{policy};
         my $path = abs_path($opt{policy}) // die "Cannot resolve policy path\n";
@@ -316,9 +317,12 @@ sub prepare {
         my $existing = rows("SELECT 1 FROM task_workspaces WHERE project=$project AND task=$tid")->[0];
         unless ($existing) {
             my $cfg = TaskWorkspace::configuration();
-            my $source = defined $cfg->{source_ref} ? $refs{$cfg->{source_ref}} // die "Missing workspace source reference\n" : $cfg->{source};
+            my $source = $instance->{definition} eq $TelosDelivery::definition ? $instance->{refs}{base_commit}
+                : defined $cfg->{source_ref} ? $refs{$cfg->{source_ref}} // die "Missing workspace source reference\n"
+                : $cfg->{source};
             $cfg->{source} = $source;
-            my $resume = defined($cfg->{revision_ref}) ? $refs{$cfg->{revision_ref}} // die "Missing workspace checkpoint reference\n" : undef;
+            my $resume = $instance->{definition} ne $TelosDelivery::definition && defined($cfg->{revision_ref})
+                ? $refs{$cfg->{revision_ref}} // die "Missing workspace checkpoint reference\n" : undef;
             $workspace_sql = "INSERT INTO task_workspaces(project,task,config,revision) VALUES($project,$tid," . payload($cfg) . "," . sql_text($resume) . ");";
         }
     }
@@ -446,6 +450,14 @@ sub finish_workspace_use {
         my $reported = $d->{result}{refs}{candidate};
         die "Reported candidate disagrees with workspace checkpoint\n" if defined($reported) && $reported ne $receipt->{revision};
         $d->{result}{refs}{candidate} = $receipt->{revision};
+    }
+    if ($next eq 'result_recorded' && $d->{definition} eq $TelosDelivery::definition
+        && ($d->{visit} eq 'testing' || $d->{visit} eq 'reviewing')
+        && $d->{result}{outcome} ne 'executor_error') {
+        my $candidate_tree = git_value('rev-parse','--verify',$d->{refs}{candidate} . '^{tree}');
+        my $actual_tree = git_value('rev-parse','--verify',$receipt->{revision} . '^{tree}');
+        die "Verification changed the submitted candidate; restore its tree and repeat the visit\n"
+            unless defined($candidate_tree) && ($actual_tree // '') eq $candidate_tree;
     }
     $d->{workspace_revision} = $receipt->{revision};
     $d->{result}{refs}{workspace_revision} = $receipt->{revision} if $d->{result};

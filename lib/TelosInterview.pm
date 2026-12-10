@@ -58,7 +58,11 @@ sub refs_file {
 }
 
 sub install {
-    my $path = "$root/workflows/telos-interview-v1.json";
+    install_definition($definition,$revision,"$root/workflows/telos-interview-v1.json");
+}
+
+sub install_definition {
+    my ($definition,$revision,$path) = @_;
     my @defs = rows('workflow','definition','list');
     unless (grep { $_->{id} eq $definition } @defs) {
         # A concurrent start can win the publication. Compare the pinned revision below.
@@ -72,7 +76,7 @@ sub install {
     $expected->{transitions} = [sort { $a->{from} cmp $b->{from} || $a->{name} cmp $b->{name} } @{$expected->{transitions}}];
     my $json = JSON::PP->new->canonical;
     for my $key (keys %$expected) {
-        die "Installed interview definition differs from bundled revision $revision\n"
+        die "Installed $definition definition differs from bundled revision $revision\n"
             unless $json->encode([$stored->{$key}]) eq $json->encode([$expected->{$key}]);
     }
 }

@@ -1,0 +1,23 @@
+{
+  "initial": "defining_work",
+  "states": ["defining_work", "implementing", "testing", "reviewing", "integrating", "blocked", "done", "cancelled"],
+  "terminal": ["done", "cancelled"],
+  "transitions": [
+    {"from":"defining_work","name":"pin_work","to":"implementing","requires":["work"]},
+    {"from":"implementing","name":"submit_candidate","to":"testing","requires":["candidate"]},
+    {"from":"testing","name":"tests_passed","to":"reviewing","requires":["candidate","report"]},
+    {"from":"testing","name":"tests_failed","to":"implementing","requires":["candidate","report"]},
+    {"from":"reviewing","name":"approve","to":"integrating","requires":["candidate","verdict"]},
+    {"from":"reviewing","name":"request_changes","to":"implementing","requires":["candidate","findings"]},
+    {"from":"integrating","name":"record_integration","to":"done","requires":["candidate","integrated_commit","verification"]},
+    {"from":"implementing","name":"execution_failed","to":"blocked","requires":["failure"]},
+    {"from":"testing","name":"execution_failed","to":"blocked","requires":["failure"]},
+    {"from":"reviewing","name":"execution_failed","to":"blocked","requires":["failure"]},
+    {"from":"blocked","name":"cancel","to":"cancelled","requires":["reason"]},
+    {"from":"defining_work","name":"cancel","to":"cancelled","requires":["reason"]},
+    {"from":"implementing","name":"cancel","to":"cancelled","requires":["reason"]},
+    {"from":"testing","name":"cancel","to":"cancelled","requires":["reason"]},
+    {"from":"reviewing","name":"cancel","to":"cancelled","requires":["reason"]},
+    {"from":"integrating","name":"cancel","to":"cancelled","requires":["reason"]}
+  ]
+}
