@@ -954,7 +954,7 @@ try {
       { key: azure, kind: "workflow", title: "azure-cutover", state: azureState },
       { key: safety, kind: "workflow", title: "refresh-safety", state: "done" },
       { key: review, kind: "workflow", title: "release-evidence", state: "waiting" },
-      { key: publish, kind: "workflow", title: "publish", state: "waiting" },
+      { key: publish, kind: "workflow", title: "publish", state: "done" },
       { key: "activity:fixture-release", kind: "activity", title: "reviewing", state: "applied" },
       ...(showAudit ? [{ key: "workflow:audit", kind: "workflow", title: "Audit", state: "waiting" }] : []),
     ],
@@ -964,9 +964,10 @@ try {
       { from: safety, to: review, relation: "prerequisite" },
       { from: batch, to: review, relation: "planned" },
       { from: review, to: publish, relation: "prerequisite" },
+      { from: azure, to: publish, relation: "prerequisite" },
       { from: review, to: "activity:fixture-release", relation: "dispatch" },
       ...(showAcceptance ? [{ from: publish, to: batch, relation: "supports acceptance" }] : []),
-      ...(linkSafety ? [{ from: azure, to: safety, relation: "prerequisite" }] : []),
+      ...(linkSafety ? [{ from: batch, to: safety, relation: "prerequisite" }] : []),
       ...(showAudit ? [{ from: publish, to: "workflow:audit", relation: "prerequisite" }] : []),
     ],
   } }));
@@ -1008,7 +1009,7 @@ try {
   const dependents = prerequisitePage.locator('[data-connection-drawer="dependent"]');
   assert.equal(await dependents.evaluate((drawer) => drawer.open), false);
   await dependents.getByText("Dependents · 1", { exact: true }).click();
-  await dependents.getByRole("button", { name: "publish Waiting" }).waitFor();
+  await dependents.getByRole("button", { name: "publish Done" }).waitFor();
   assert.equal(await prereqs.getByText("publish", { exact: true }).count(), 0);
   const context = prerequisitePage.locator('[data-connection-drawer="context"]');
   assert.equal(await context.evaluate((node) => node.open), false);
@@ -1045,9 +1046,17 @@ try {
   assert.equal(await highlightedEdges.count(), 0);
   assert.equal(await dependentEdges.count(), 1);
   assert.equal(await contextEdges.count(), 1);
-  await dependents.getByText("Dependents · 1", { exact: true }).click();
+  await dependents.getByText("Dependents · 2", { exact: true }).click();
   await dependents.getByRole("button", { name: "release-evidence Waiting" }).waitFor();
-  assert.equal(await dependents.getByText("publish", { exact: true }).count(), 0);
+  await dependents.getByRole("button", { name: "publish Done" }).waitFor();
+  await openCanvas(prerequisitePage);
+  const pendingTrackFilter = prerequisitePage.getByLabel("Pending", { exact: true });
+  await pendingTrackFilter.uncheck();
+  assert.equal(await prerequisitePage.locator('.node[data-key="workflow:fixture-release"]').count(), 0);
+  assert.equal(await prerequisitePage.locator('.node[data-key="workflow:fixture-publish"]').count(), 1);
+  assert.equal(await dependentEdges.count(), 1);
+  await pendingTrackFilter.check();
+  await prerequisitePage.locator("#canvas-menu > summary").press("Escape");
   assert.equal(await dimmedEdges.count(), 3);
   assert.equal(await context.evaluate((node) => node.open), false);
   await prerequisitePage.getByRole("button", { name: "Close detail", exact: true }).click();
@@ -1086,7 +1095,7 @@ try {
   assert.deepEqual(await layout(), arranged);
   await arrange.click();
   const linked = await layout();
-  assert.ok(linked[safety].x - linked[azure].x >= 208);
+  assert.ok(linked[safety].x - linked[batch].x >= 208);
   assert.equal(await autoLayout.getAttribute("aria-pressed"), "false");
   await autoLayout.click();
   linkSafety = false;

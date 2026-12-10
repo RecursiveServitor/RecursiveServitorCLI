@@ -33,6 +33,7 @@ let graph = { nodes: [], edges: [] },
   briefAnchor = null;
 let index = new Map(),
   shown = new Set(),
+  canvasEdges = [],
   statuses = new Map(),
   drag = null,
   pointers = new Map(),
@@ -241,7 +242,7 @@ function fit() {
   if (selected && shown.has(selected)) {
     keys = new Set([selected]);
     for (const k of keys)
-      for (const e of graph.edges) {
+      for (const e of canvasEdges) {
         if (e.from === k && shown.has(e.to)) keys.add(e.to);
         if (e.to === k && shown.has(e.from)) keys.add(e.from);
       }
@@ -273,7 +274,7 @@ function fittedView(keys) {
 function autoLayout() {
   const keys = [...shown].sort();
   const links = new Map(keys.map((key) => [key, { incoming: [], outgoing: [] }]));
-  for (const { from, to, relation } of graph.edges) {
+  for (const { from, to, relation } of canvasEdges) {
     // Acceptance cites evidence from the Work that produced it.
     if (!links.has(from) || !links.has(to) || from === to || relation === "supports acceptance") continue;
     links.get(from).outgoing.push(to);
@@ -288,7 +289,7 @@ function autoLayout() {
   while (remaining.size) {
     // A cross-reference can form a cycle in the projection. Keep prerequisite edges forward.
     const key = head < ready.length ? ready[head++] : [...remaining].find((key) =>
-      !graph.edges.some((e) => isPrerequisite(e, key) && remaining.has(e.from))
+      !canvasEdges.some((e) => isPrerequisite(e, key) && remaining.has(e.from))
     ) ?? remaining.values().next().value;
     if (!remaining.delete(key)) continue;
     const rank = ranks.get(key);
@@ -370,6 +371,34 @@ function edgeEmphasis(edge, node) {
   if (edge.relation !== "prerequisite") return "context";
   return isPrerequisite(edge, node) ? "prerequisite" : "dependent";
 }
+function visibleCanvasEdges() {
+  const edges = graph.edges.filter(({ from, to }) => shown.has(from) && shown.has(to));
+  const outgoing = new Map();
+  for (const { from, to, relation } of edges) {
+    if (relation !== "prerequisite") continue;
+    if (!outgoing.has(from)) outgoing.set(from, new Set());
+    outgoing.get(from).add(to);
+  }
+  return edges.filter(({ from, to, relation }) => {
+    if (relation !== "prerequisite" || from === to) return true;
+    const children = outgoing.get(from);
+    if (children.size < 2) return true;
+
+    // Test against the remaining edges so each removal preserves reachability.
+    children.delete(to);
+    const visited = new Set([from]);
+    const pending = [...children];
+    while (pending.length) {
+      const key = pending.pop();
+      if (key === to) return false;
+      if (visited.has(key)) continue;
+      visited.add(key);
+      for (const next of outgoing.get(key) ?? []) pending.push(next);
+    }
+    children.add(to);
+    return true;
+  });
+}
 function drawEdges() {
   const svg = $("edges"),
     ns = "http://www.w3.org/2000/svg";
@@ -391,7 +420,7 @@ function drawEdges() {
   );
   const otherEdges = document.createDocumentFragment();
   const selectedEdges = document.createDocumentFragment();
-  for (const e of graph.edges) {
+  for (const e of canvasEdges) {
     const a = bounds.get(e.from),
       b = bounds.get(e.to);
     if (!a || !b) continue;
@@ -580,10 +609,10 @@ function draw(arrange) {
   waiting.replaceChildren(...decisions.map((n) => btn(n.title, () => openNode(n.key))));
   const { running, traces } = activity;
   shown = visibleNodes(running, activity.waiting);
+  canvasEdges = visibleCanvasEdges();
   const topology = signature([
     [...shown].sort(),
-    graph.edges.filter(({ from, to }) => shown.has(from) && shown.has(to))
-      .map(({ from, to, relation }) => JSON.stringify([from, to, relation])).sort(),
+    canvasEdges.map(({ from, to, relation }) => JSON.stringify([from, to, relation])).sort(),
   ]);
   if (arrange === "update" && automaticLayout && topology !== renderedTopology && !briefAnchor)
     layoutPending = true;
@@ -1736,7 +1765,7 @@ canvas.onkeydown = (e) => {
           : e.key === "ArrowDown"
             ? [0, 1]
             : [0, -1];
-  const options = graph.edges
+  const options = canvasEdges
     .filter((t) => t.from === k || t.to === k)
     .map((t) => (t.from === k ? t.to : t.from))
     .filter((other) => shown.has(other))
