@@ -1,0 +1,55 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use ExecutionResult;
+use StructuredResult;
+use Encode qw(encode_utf8);
+use JSON::PP qw(decode_json);
+
+my $json = JSON::PP->new->canonical->utf8;
+
+my ($operation,$path) = @ARGV;
+if ($operation eq 'schema' || $operation eq 'normalize') {
+    my $contract = ExecutionResult::read_contract($path);
+    if ($operation eq 'schema') {
+        print $json->encode(StructuredResult::schema($contract)), "\n";
+    } else {
+        local $/;
+        my $wire = decode_json(<STDIN> // '');
+        print $json->encode(StructuredResult::decode_result($contract,$wire)), "\n";
+    }
+    exit;
+}
+die "Unknown result operation\n" unless $operation eq 'copilot-jsonl';
+open my $input,'<:raw',$path or die "Open Copilot output: $!\n";
+my $raw = do { local $/; <$input> // '' };
+close $input or die "Close Copilot output: $!\n";
+my $result = eval {
+    my ($answer,$last);
+    for my $line (grep /\S/, split /\n/, $raw) {
+        my $event = decode_json($line);
+        die "Invalid Copilot event\n" unless ref($event) eq 'HASH';
+        $last = $event;
+        next unless ($event->{type}//'') eq 'assistant.message' && ref($event->{data}) eq 'HASH';
+        $answer = @{$event->{data}{toolRequests} // []} ? undef : $event->{data}{content};
+    }
+    die "Copilot did not emit a successful result event\n" unless $last
+        && ($last->{type}//'') eq 'result' && ($last->{exitCode}//-1) eq '0';
+    die "Copilot did not emit a final answer\n" unless defined($answer) && !ref($answer);
+    $answer = $1 if $answer =~ /\A\s*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```\s*\z/s;
+    my $result = decode_json(encode_utf8($answer));
+    die "Invalid Copilot answer\n" unless ExecutionResult::valid_result($result);
+    $result;
+};
+open my $output,'>:raw',$path or die "Write Copilot result: $!\n";
+if ($result) {
+    my $body = $json->encode($result) . "\n";
+    print {$output} $body or die "Write Copilot result: $!\n";
+    print $body;
+} else {
+    print $raw;
+    print STDERR $@ || "Invalid Copilot answer\n";
+}
+close $output or die "Close Copilot result: $!\n";

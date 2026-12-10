@@ -1,4 +1,4 @@
-package CodexResult;
+package StructuredResult;
 use strict;
 use warnings;
 use ExecutionResult;
@@ -25,14 +25,15 @@ sub schema {
 
 sub decode_result {
     my ($contract, $wire) = @_;
+    die "Invalid structured result\n" unless ref($wire) eq 'HASH';
     my $branch = $wire->{result};
-    die "Expected a single Codex outcome\n" unless ref($branch) eq 'HASH' && keys(%$branch) == 1;
+    die "Expected a single structured outcome\n" unless ref($branch) eq 'HASH' && keys(%$branch) == 1;
     my ($outcome) = keys %$branch;
     my $fields = $branch->{$outcome};
-    die "Unexpected Codex outcome\n" unless exists $contract->{$outcome} && ref($fields) eq 'HASH';
+    die "Unexpected structured outcome\n" unless exists $contract->{$outcome} && ref($fields) eq 'HASH';
     my $refs = $fields->{refs};
     my $extra = $fields->{extra_refs};
-    die "Invalid Codex references\n" unless ref($refs) eq 'HASH' && ref($extra) eq 'ARRAY';
+    die "Invalid structured references\n" unless ref($refs) eq 'HASH' && ref($extra) eq 'ARRAY';
     for my $key (@{$contract->{$outcome}}) {
         die "Missing required ref $key\n" unless exists $refs->{$key};
     }
@@ -43,7 +44,7 @@ sub decode_result {
         $refs->{$key} = $entry->{value};
     }
     my $result = {outcome=>$outcome, refs=>$refs};
-    die "Invalid Codex result\n" unless ExecutionResult::valid_result($result);
+    die "Invalid structured result\n" unless ExecutionResult::valid_result($result);
     return $result;
 }
 1;

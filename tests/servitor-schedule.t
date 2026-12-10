@@ -3,7 +3,7 @@ use strict;
 use warnings;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
-use CodexResult;
+use StructuredResult;
 use File::Temp qw(tempdir);
 use JSON::PP;
 use Test::More;
@@ -140,6 +140,6 @@ for my $case (
     ['duplicate extra ref', {refs=>{candidate=>'a'},extra_refs=>[({key=>'reason',value=>'b'}) x 2]}],
 ) {
     my ($label,$fields) = @$case;
-    ok(!eval { CodexResult::decode_result({done=>['candidate']},{result=>{done=>$fields}}) }, $label);
+    ok(!eval { StructuredResult::decode_result({done=>['candidate']},{result=>{done=>$fields}}) }, $label);
 }
 done_testing();

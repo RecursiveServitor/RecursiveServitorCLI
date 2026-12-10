@@ -55,7 +55,7 @@ candidate produced by an earlier execution of that stage requests continuation
 of that attempt. Both fresh and resumed sessions receive the full current
 request, including outcome mappings, required references, and review findings.
 
-For a scheduled visit, Servitor passes the scheduler a provider-neutral result contract mapping each outcome to its required executor-supplied refs. Providers receive its file path in `SERVITOR_RESULT_CONTRACT`. The Codex adapter generates an `--output-schema` for the current visit on fresh and resumed turns. Each outcome has its own required refs and permits extra key/value references. The adapter converts this representation back to the standard outcome and refs object. Other providers can continue returning that object directly. A plain `schedule --result-json` with no contract retains its original behavior.
+For a scheduled visit, Servitor passes the scheduler a provider-neutral result contract mapping each outcome to its required executor-supplied refs. Providers receive its file path in `SERVITOR_RESULT_CONTRACT`. The Codex adapter supplies an `--output-schema`, and the Copilot adapter supplies the same schema through the SDK's `responseSchema`. Each outcome has its own required refs and permits extra key/value references. Both adapters convert the accepted answer back to the standard outcome and refs object in `$SERVITOR_RESULT_FILE`. Other providers can continue returning that object directly. For `schedule --result-json` without a contract, Copilot extracts the final assistant answer from the CLI's JSONL stream and validates the generic result shape.
 
 Local adapters read one JSON request from stdin and write one JSON result to stdout.
 Use stderr for logs. The request includes the visit, sequence, launch ID,

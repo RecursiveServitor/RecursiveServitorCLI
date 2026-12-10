@@ -123,8 +123,10 @@ PROVIDER
 chmod 0700, 'at','codex' or die $!;
 symlink 'codex','copilot' or die $!;
 make_path('.servitor/providers');
-put('.servitor/providers/reviewer', "#!/bin/sh\nexec \"\$SERVITOR_BUILTIN_PROVIDERS/copilot\" \"\$@\"\n");
-chmod 0700, '.servitor/providers/reviewer' or die $!;
+for my $provider (qw(reviewer copilot)) {
+    put(".servitor/providers/$provider", "#!/bin/sh\nexec copilot \"\$@\"\n");
+    chmod 0700, ".servitor/providers/$provider" or die $!;
+}
 put('md',"Work instructions\n");
 my $spec = one(qw(telos spec publish --title Task --body-file md));
 sub work {

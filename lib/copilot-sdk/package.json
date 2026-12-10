@@ -1,0 +1,7 @@
+{
+  "name": "servitor-copilot-adapter",
+  "private": true,
+  "dependencies": {
+    "@microsoft/copilot-sdk": "2.0.11"
+  }
+}

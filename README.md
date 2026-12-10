@@ -114,6 +114,14 @@ If no fallback is configured or the fallback also fails, the runner prints a rec
 
 ## Copilot permissions
 
+Install the pinned Copilot SDK into the ServitorCLI checkout once to use the bundled adapter for workflow stages with a result contract.
+
+```sh
+npm ci --prefix lib/copilot-sdk
+```
+
+The SDK uses your installed, authenticated Copilot CLI. The SDK requires Node 20.19+ on Node 20, or Node 22.12+. To choose the model and reasoning for a contracted Copilot run, export `COPILOT_MODEL` and `SERVITOR_COPILOT_REASONING_EFFORT` before scheduling. Plain-text runs and `schedule --result-json` without a contract use the CLI directly.
+
 Scheduled Copilot sessions run unattended. To approve all tools for jobs submitted from your current shell, export the setting before you schedule them:
 
 ```sh
@@ -125,8 +133,7 @@ For a single job, prefix the `servitor schedule` command with `COPILOT_ALLOW_ALL
 
 To grant Copilot access to an additional directory, set
 `SERVITOR_COPILOT_ADD_DIR` to its absolute path before scheduling.
-The provider passes it as `--add-dir`; Copilot also trusts that directory's
-`.github/skills` and `.github/agents`. The setting is inherited by descendants.
+The adapter passes it as `--add-dir` to the CLI or as an additional session directory to the SDK. The setting is inherited by descendants.
 
 For narrower permissions, open Copilot interactively in the target project and choose **don't ask again in this repo** when approving a tool. Copilot saves location-specific approvals in `~/.copilot/permissions-config.json` by default. To allow a command for one Copilot invocation, use `--allow-tool` with its shell command pattern.
 

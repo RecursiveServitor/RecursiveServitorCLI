@@ -23,9 +23,11 @@ SH
 cat > copilot <<'SH'
 #!/bin/sh
 cat >/dev/null
+test "$1" = --output-format && test "$2" = json || exit 2
 echo diagnostic >&2
 echo invocation >> "$FIXTURE/calls"
-echo '{"outcome":"ok","refs":{"candidate":"C"}}'
+printf '%s\n' '{"type":"assistant.message","data":{"content":"{\"outcome\":\"ok\",\"refs\":{\"candidate\":\"C\"}}"}}'
+printf '%s\n' '{"type":"result","exitCode":0}'
 SH
 chmod +x at copilot
 submit() {
@@ -45,7 +47,7 @@ if submit different >receipt 2>log; then exit 1; fi
 grep -q 'different inputs' log
 echo 'ok 3 - conflicting launch-key reuse fails'
 "$cli" run show "$key" | perl -MJSON::PP -ne 'my $r=decode_json($_); die unless $r->{state} eq "finished" && $r->{attempt_id} && $r->{provider} eq "copilot" && $r->{result}{refs}{candidate} eq "C"'
-echo 'ok 4 - text adapter stdout supplies the durable result independently of stderr'
+echo 'ok 4 - the adapter takes the durable result from the assistant JSONL event'
 
 if "$cli" schedule --launch-key "$key" --json --result-json --result-contract '{"ok":["candidate"]}' \
   --provider copilot --prompt task --generation 0 --countdown 0 >receipt 2>log; then exit 1; fi
@@ -74,23 +76,25 @@ cat > copilot <<'SH'
 #!/bin/sh
 set -eu
 cat >/dev/null
-if [ "${1:-}" != --silent ]; then
-  echo 'Copilot session metadata'
-fi
+test "$1" = --output-format && test "$2" = json
+printf '%s\n' '{"type":"session.start","data":{}}'
 case "$SERVITOR_RUN_ID" in
   57fba8b1-685a-4388-aa66-97c001ee4815)
-    printf '%s\n' '```json' '{"outcome":"ok","refs":{"candidate":"C"}}' '```'
+    printf '%s\n' '{"type":"assistant.message","data":{"content":"Starting work","toolRequests":[{"name":"read"}]}}'
+    printf '%s\n' '{"type":"assistant.message","data":{"content":"```json\n{\"outcome\":\"ok\",\"refs\":{\"candidate\":\"C\"}}\n```"}}'
     ;;
   *)
-    echo 'Rejected payload body'
+    printf '%s\n' '{"type":"assistant.message","data":{"content":"{\"outcome\":\"ok\",\"refs\":{\"candidate\":\"old\"}}"}}'
+    printf '%s\n' '{"type":"assistant.message","data":{"content":"Rejected payload body","toolRequests":[{"name":"read"}]}}'
     echo 'Provider diagnostic' >&2
     ;;
 esac
+printf '%s\n' '{"type":"result","exitCode":0}'
 SH
 key=57fba8b1-685a-4388-aa66-97c001ee4815
 submit task >receipt 2>log
 "$cli" run show "$key" | perl -MJSON::PP -ne 'my $r=decode_json($_); die unless $r->{state} eq "finished" && $r->{result}{refs}{candidate} eq "C"'
-echo 'ok 7 - Copilot suppresses session metadata and unwraps a single JSON answer'
+echo 'ok 7 - Copilot extracts the final answer and unwraps its JSON fence'
 
 key=bc1e5522-d0b1-4ad3-8717-ee818dc50e4d
 submit task >receipt 2>log

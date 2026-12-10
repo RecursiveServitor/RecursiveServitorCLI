@@ -3,7 +3,7 @@ use strict;
 use warnings;
 use FindBin;
 use lib $FindBin::Bin;
-use CodexResult;
+use StructuredResult;
 use Cwd qw(getcwd);
 use Digest::SHA qw(sha256_hex);
 use Encode qw(encode_utf8);
@@ -28,7 +28,7 @@ if (my $path = $result_file) {
     if (my $contract_file = $ENV{SERVITOR_RESULT_CONTRACT}) {
         $contract = ExecutionResult::read_contract($contract_file);
         $schema = File::Temp->new;
-        print {$schema} JSON::PP->new->canonical->utf8->encode(CodexResult::schema($contract)) or die $!;
+        print {$schema} JSON::PP->new->canonical->utf8->encode(StructuredResult::schema($contract)) or die $!;
         $schema->flush or die $!;
         $wire = File::Temp->new;
         $path = $wire->filename;
@@ -117,7 +117,7 @@ if ($resume) {
     die "Codex exited without confirming the requested session\n" if $closed && !$resumed;
 }
 if ($closed && $contract) {
-    my $result = CodexResult::decode_result($contract, ExecutionResult::read_json($wire->filename));
+    my $result = StructuredResult::decode_result($contract, ExecutionResult::read_json($wire->filename));
     open my $fh, '>:raw', $result_file or die "Write result: $!\n";
     print {$fh} JSON::PP::encode_json($result) or die $!;
     close $fh or die $!;
