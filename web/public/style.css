@@ -117,6 +117,13 @@ header button {
   stroke: #647b66;
   stroke-width: 1.4;
 }
+#edges path[data-emphasis="dimmed"] {
+  opacity: 0.25;
+}
+#edges path[data-emphasis="prerequisite"] {
+  stroke: var(--green);
+  stroke-width: 2.4;
+}
 .node {
   position: absolute;
   text-align: left;
@@ -559,6 +566,26 @@ select {
 }
 .neighbors button {
   margin: 3px;
+}
+.prerequisite-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+}
+.prerequisite-list button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  align-items: baseline;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+}
+.prerequisite-status {
+  color: var(--muted);
+  font-size: 0.85em;
+  text-align: right;
 }
 @media (width > 700px) {
   body:has(#panel:not([hidden])) {

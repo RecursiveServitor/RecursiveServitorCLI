@@ -20,6 +20,7 @@ let graph = { nodes: [], edges: [] },
   briefAnchor = null;
 let index = new Map(),
   shown = new Set(),
+  statuses = new Map(),
   drag = null,
   pointers = new Map(),
   pinch = null,
@@ -191,6 +192,9 @@ function place() {
   }
 }
 const portSides = ["left", "right", "top", "bottom"];
+function isPrerequisite(edge, node) {
+  return edge.relation === "prerequisite" && edge.to === node;
+}
 function drawEdges() {
   const svg = $("edges"),
     ns = "http://www.w3.org/2000/svg";
@@ -210,7 +214,9 @@ function drawEdges() {
       ];
     }),
   );
-  svg.replaceChildren();
+  const focused = graph.edges.some((e) => isPrerequisite(e, selected) && bounds.has(e.from) && bounds.has(e.to));
+  const otherEdges = document.createDocumentFragment();
+  const prerequisiteEdges = document.createDocumentFragment();
   for (const e of graph.edges) {
     const a = bounds.get(e.from),
       b = bounds.get(e.to);
@@ -240,8 +246,11 @@ function drawEdges() {
     const title = document.createElementNS(ns, "title");
     title.textContent = e.relation;
     line.append(title);
-    svg.append(line);
+    const emphasized = focused && isPrerequisite(e, selected);
+    if (focused) line.dataset.emphasis = emphasized ? "prerequisite" : "dimmed";
+    (emphasized ? prerequisiteEdges : otherEdges).append(line);
   }
+  svg.replaceChildren(otherEdges, prerequisiteEdges);
   for (const { button, ports } of bounds.values())
     button.dataset.ports = [...ports].join(" ");
 }
@@ -283,6 +292,20 @@ function runningNodes() {
   }
   return { running, highlighted };
 }
+function nodeStatus(n, running) {
+  let status = readable(n.state);
+  if (running.has(n.key))
+    status = n.kind === "interview" ? "Interpreter running" : "Running";
+  else if (n.kind === "interview" && n.state === "awaiting_answer")
+    status = "Waiting for your answer";
+  const recoveryState = n.recovery_state ?? n.state;
+  if (["recovery_queued", "recovery_running", "recovery_checkpoint"].includes(recoveryState)) status = "Investigating";
+  else if (recoveryState === "recovery_blocked") status = "Outcome unknown";
+  else if (recoveryState === "failed") status = "Failed";
+  if (n.blocked_by) status = "Blocked by " + n.blocked_by.title;
+  if (n.decision) status = "Waiting for you";
+  return status;
+}
 function addRunningOutline(button) {
   const ns = "http://www.w3.org/2000/svg";
   const outline = document.createElementNS(ns, "svg");
@@ -322,6 +345,7 @@ function draw() {
       .map((n) => n.key),
   );
   const { running, highlighted } = runningNodes();
+  statuses = new Map(graph.nodes.map((n) => [n.key, nodeStatus(n, running)]));
   place();
   const container = $("nodes"),
     existing = new Map([...container.children].map((n) => [n.dataset.key, n]));
@@ -359,17 +383,7 @@ function draw() {
     if (active && !b.lastElementChild.classList.contains("running-outline"))
       addRunningOutline(b);
     b.toggleAttribute("data-running", active);
-    let status = readable(n.state);
-    if (running.has(k))
-      status = n.kind === "interview" ? "Interpreter running" : "Running";
-    else if (n.kind === "interview" && n.state === "awaiting_answer")
-      status = "Waiting for your answer";
-    const recoveryState = n.recovery_state ?? n.state;
-    if (["recovery_queued", "recovery_running", "recovery_checkpoint"].includes(recoveryState)) status = "Investigating";
-    else if (recoveryState === "recovery_blocked") status = "Outcome unknown";
-    else if (recoveryState === "failed") status = "Failed";
-    if (n.blocked_by) status = "Blocked by " + n.blocked_by.title;
-    if (n.decision) status = "Waiting for you";
+    const status = statuses.get(k);
     b.toggleAttribute("data-decision", !!n.decision);
     b.children[2].textContent =
       (n.revision ? "r" + n.revision + " · " : "") + status;
@@ -429,19 +443,54 @@ async function openNode(k, center = false) {
   if (center) focusNode(k);
   await refreshDetail();
 }
-function connections(n) {
-  const box = el("div", null, "neighbors");
-  for (const e of graph.edges.filter(
-    (e) => e.from === n.key || e.to === n.key,
-  )) {
-    const k = e.from === n.key ? e.to : e.from,
-      other = index.get(k);
-    if (other)
-      box.append(
-        btn(e.relation + " · " + other.title, () => openNode(k, true)),
-      );
+function connectionItems(n) {
+  return graph.edges
+    .filter((e) => e.from === n.key || e.to === n.key)
+    .flatMap((e) => {
+      const k = e.from === n.key ? e.to : e.from;
+      const other = index.get(k);
+      if (!other) return [];
+      const prerequisite = isPrerequisite(e, n.key);
+      return [{
+        key: k,
+        title: other.title,
+        relation: e.relation === "prerequisite" && !prerequisite ? "Dependent" : e.relation,
+        prerequisite,
+        status: prerequisite && (other.blocked_by ? "Blocked" : statuses.get(k)),
+      }];
+    });
+}
+function connections(items, contextOpen) {
+  const box = el("section");
+  const prerequisites = items.filter((item) => item.prerequisite);
+  if (prerequisites.length) {
+    const list = el("ul", null, "prerequisite-list");
+    for (const item of prerequisites) {
+      const row = el("li");
+      const button = btn(null, () => openNode(item.key, true));
+      const status = item.status?.replace(/^./, (c) => c.toUpperCase());
+      button.append(el("span", item.title), el("span", status, "prerequisite-status"));
+      row.append(button);
+      list.append(row);
+    }
+    const group = el("section");
+    const heading = el("h2", "Prerequisites · " + prerequisites.length);
+    heading.id = "prerequisite-heading";
+    group.setAttribute("aria-labelledby", heading.id);
+    group.append(heading, list);
+    box.append(group);
   }
-  return fold("Connections", box);
+  const context = items.filter((item) => !item.prerequisite);
+  if (context.length) {
+    const links = el("div", null, "neighbors");
+    for (const item of context)
+      links.append(btn(item.relation + " · " + item.title, () => openNode(item.key, true)));
+    const disclosure = fold("Context", links);
+    disclosure.className = "connection-context";
+    disclosure.open = contextOpen;
+    box.append(disclosure);
+  }
+  return box;
 }
 function isReply(target) {
   return target?.action === "answer" || target?.action === "request-changes";
@@ -965,10 +1014,7 @@ async function refreshDetail() {
   if (!n) return;
   const token = ++detailToken;
   try {
-    const neighborsNow = graph.edges.filter(
-      (e) => e.from === n.key || e.to === n.key,
-    );
-    const stamp = signature([n, neighborsNow]);
+    const stamp = signature([n, connectionItems(n)]);
     if (
       stamp === selectionStamp &&
       current &&
@@ -979,17 +1025,16 @@ async function refreshDetail() {
       return;
     const s = await request("nodes/" + enc(n.key));
     if (token !== detailToken || selected !== n.key) return;
-    const neighbors = graph.edges.filter(
-      (e) => e.from === n.key || e.to === n.key,
-    );
+    const neighbors = connectionItems(n);
     selectionStamp = stamp;
     const sig = signature(s);
     const linksSig = signature(neighbors);
+    const contextOpen = detail.querySelector(".connection-context")?.open ?? false;
     if (sig === detailSig) {
       if (
         detail.lastElementChild?.dataset.links !== linksSig
       ) {
-        const links = connections(n);
+        const links = connections(neighbors, contextOpen);
         links.dataset.links = linksSig;
         detail.lastElementChild?.replaceWith(links);
       }
@@ -1046,7 +1091,7 @@ async function refreshDetail() {
           );
       }
     }
-    const links = connections(n);
+    const links = connections(neighbors, contextOpen);
     links.dataset.links = linksSig;
     detail.append(links);
   } catch (e) {

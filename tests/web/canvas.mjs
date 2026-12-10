@@ -869,8 +869,59 @@ try {
   await savedBrief.waitFor();
   assert.equal(await savedBrief.inputValue(), "Retain this unrelated brief.");
   await intentPage.close();
+
+  const prerequisitePage = await ctx.newPage();
+  await prerequisitePage.setViewportSize({ width: 390, height: 520 });
+  prerequisitePage.setDefaultTimeout(12000);
+  const review = "workflow:fixture-release";
+  const azure = "workflow:fixture-azure";
+  const safety = "workflow:fixture-safety";
+  const batch = "workflow:fixture-batch";
+  let azureState = "failed";
+  await prerequisitePage.route("**/api/graph", (route) => route.fulfill({ json: {
+    project: "prerequisite-ui-fixture",
+    nodes: [
+      { key: batch, kind: "workflow", title: "Delivery batch", state: "executing" },
+      { key: azure, kind: "workflow", title: "azure-cutover", state: azureState },
+      { key: safety, kind: "workflow", title: "refresh-safety", state: "done" },
+      { key: review, kind: "workflow", title: "release-evidence", state: "waiting" },
+    ],
+    edges: [
+      { from: batch, to: azure, relation: "planned" },
+      { from: azure, to: review, relation: "prerequisite" },
+      { from: safety, to: review, relation: "prerequisite" },
+      { from: batch, to: review, relation: "planned" },
+    ],
+  } }));
+  await prerequisitePage.route("**/api/nodes/*", (route) => route.fulfill({ json: { state: "waiting" } }));
+  await prerequisitePage.goto(intentUrl + "#" + encodeURIComponent(review));
+  const prereqs = prerequisitePage.getByRole("region", { name: "Prerequisites · 2" });
+  await prereqs.getByRole("button", { name: "azure-cutover Failed" }).waitFor();
+  await prereqs.getByRole("button", { name: "refresh-safety Done" }).waitFor();
+  const context = prerequisitePage.locator(".connection-context");
+  assert.equal(await context.evaluate((node) => node.open), false);
+  assert.equal(await context.getByRole("button", { name: /Delivery batch/ }).count(), 0);
+  const highlightedEdges = prerequisitePage.locator('#edges path[data-emphasis="prerequisite"]');
+  const dimmedEdges = prerequisitePage.locator('#edges path[data-emphasis="dimmed"]');
+  assert.deepEqual(await highlightedEdges.allTextContents(), ["prerequisite", "prerequisite"]);
+  assert.deepEqual(await dimmedEdges.allTextContents(), ["planned", "planned"]);
+  assert.equal(await dimmedEdges.first().evaluate((node) => getComputedStyle(node).opacity), "0.25");
+  assert.ok(await highlightedEdges.first().evaluate((node) =>
+    parseFloat(getComputedStyle(node).strokeWidth) > 1.4));
+
+  await context.getByText("Context", { exact: true }).click();
+  await context.getByRole("button", { name: /Delivery batch/ }).waitFor();
+  azureState = "done";
+  await prereqs.getByRole("button", { name: "azure-cutover Done" }).waitFor();
+  assert.equal(await context.evaluate((node) => node.open), true);
+  await prereqs.getByRole("button", { name: "azure-cutover Done" }).press("Enter");
+  await prerequisitePage.getByRole("heading", { name: "azure-cutover", exact: true }).waitFor();
+  assert.equal(await highlightedEdges.count(), 0);
+  assert.equal(await dimmedEdges.count(), 0);
+  assert.equal(await prerequisitePage.locator(".connection-context").evaluate((node) => node.open), false);
+  await prerequisitePage.close();
   console.log(
-    "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, and workflow decisions",
+    "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, workflow decisions, and prerequisite status and focus",
   );
 } finally {
   await browser?.close();
