@@ -27,7 +27,7 @@ sub policy {
     if ($instance->{revision} == $delivery_revision) {
         $prompt .= <<'PROMPT';
 
-For propose, also return refs.obligations as a JSON-encoded object with version 1 and a nonempty obligations array. Each entry has id (a stable ASCII identifier), scope, and criterion (an observable, testable requirement). Derive these from the agreed intent and show all criteria for this revision, including retained ones. Preserve the IDs of retained criteria from refs.base_obligations. Ask for clarification when meaningful criteria are missing. Do not prescribe Work decomposition or queue jobs.
+For propose, also return refs.obligations as a JSON-encoded object with version 1 and a nonempty obligations array. Each entry has id (a stable ASCII identifier), scope, and criterion (an observable, testable requirement). Derive these from the agreed intent and show all criteria for this revision, including retained ones. Preserve the IDs of retained criteria from refs.base_obligations. Phrase delivered behavior so it can be verified on a candidate commit before publication. Leave target advancement and delivery receipts to the controller. Ask for clarification when meaningful criteria are missing. Do not prescribe Work decomposition or queue jobs.
 PROMPT
     }
     return {

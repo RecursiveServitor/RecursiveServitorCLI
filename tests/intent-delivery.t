@@ -76,6 +76,7 @@ my ($path)=map { $ARGV[$_+1] } grep { $ARGV[$_] eq '--output-last-message' } 0..
 my ($visit,$refs,$work)=@$req{qw(visit refs work)};
 my ($outcome,$result)=('ok',{});
 if ($visit eq 'assessing') {
+    die "Interview conflates criteria with publication" unless $input =~ /Leave target advancement and delivery receipts to the controller/;
     if (!$req->{sequence}) {
         $outcome='ask';
         $result->{questions}='What outputs should the command produce?';
@@ -89,6 +90,7 @@ if ($visit eq 'assessing') {
         }]});
     }
 } elsif ($visit eq 'planning') {
+    die "Planner lacks the prepublication boundary" unless $input =~ /criteria so they can be checked against a candidate before publication/;
     my $gaps=decode_json($refs->{gaps});
     die "Approved gap missing" unless @$gaps == 1 && $gaps->[0]{obligation} eq 'outputs'
         && $gaps->[0]{criterion} =~ /combined result/;
@@ -111,6 +113,7 @@ if ($visit eq 'assessing') {
     print {$file} "$kind\n";
     close $file or die $!;
 } elsif ($visit eq 'testing' || $visit eq 'reviewing') {
+    die "Verifier lacks the prepublication boundary" unless $input =~ /delivery branch still points to its previous commit at this stage/;
     my $candidate=$refs->{candidate};
     my @names=$req->{definition} eq 'telos-actualization' ? qw(alpha beta gamma) : ($work->{instructions});
     for my $name (@names) { system('git','cat-file','-e',"$candidate:$name.txt")==0 or die "Missing $name in candidate" }
