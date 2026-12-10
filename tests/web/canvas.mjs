@@ -40,6 +40,18 @@ function transition(id, seq, name, refs) {
     path,
   );
 }
+async function openCanvas(page) {
+  const menu = page.locator("#canvas-menu");
+  if (!(await menu.evaluate((element) => element.open))) await menu.locator("summary").click();
+}
+async function openNotices(page) {
+  const menu = page.locator("#notices");
+  if (!(await menu.evaluate((element) => element.open))) await menu.locator("summary").click();
+}
+async function retrySubmission(page) {
+  await openNotices(page);
+  await page.getByRole("button", { name: "Retry submission", exact: true }).click();
+}
 let browser, server, deliveryServer, intentServer;
 try {
   const broken = join(dir, "broken-project");
@@ -171,7 +183,7 @@ try {
   });
   const runNode = page.locator('.node[data-key="run:fixture"]');
   const interviewNode = page.locator('.node[data-kind="interview"]');
-  const visibility = page.locator("#visibility > summary");
+  const visibility = page.locator("#canvas-menu > summary");
   const activityFilter = page.getByLabel("Activity", { exact: true });
   const activeFilter = page.getByLabel("Show active", { exact: true });
   await visibility.click();
@@ -315,7 +327,7 @@ try {
     { times: 1 },
   );
   await page.getByRole("button", { name: "Submit answer" }).click();
-  await page
+  await page.locator("#notice")
     .getByText("Submission awaiting acknowledgement.", { exact: false })
     .waitFor();
   await page.reload();
@@ -332,7 +344,7 @@ try {
   await page.route("**/api/interviews", async (route) => {
     await route.fulfill({ status: 400, json: { message: "Synthetic brief request" } });
   }, { times: 1 });
-  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await retrySubmission(page);
   try {
     await idleBrief.waitFor();
     assert.equal(await idleBrief.inputValue(), "Unsent new brief.");
@@ -346,7 +358,7 @@ try {
   } finally {
     releaseGraph();
   }
-  await page.getByText("Synthetic brief request", { exact: true }).waitFor();
+  await page.locator("#notice").getByText("Synthetic brief request", { exact: true }).waitFor();
   await page.locator('[data-kind="interview"]').first().press("Enter");
   const first = "# Renewal\nRetain logging.\nExtend by seven days.";
   transition(id, 2, "propose", { draft: first });
@@ -397,10 +409,11 @@ try {
   await awaitingApproval.waitFor();
   assert.ok(await awaitingApproval.isDisabled());
   assert.equal(approvals.length, 1);
-  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await retrySubmission(page);
   await page.waitForFunction(() =>
     document.querySelector("#detail").textContent.includes("publishing"),
   );
+  await page.locator("#notice").getByText("Submission confirmed.", { exact: true }).waitFor();
   assert.deepEqual(approvals, [approvals[0], approvals[0]]);
   await page.unroute("**/approve");
   await page.setViewportSize(viewport);
@@ -421,6 +434,7 @@ try {
   await page.getByRole("button", { name: "Close detail" }).click();
   await composer.getByRole("button", { name: "New brief" }).click();
   await composer.getByRole("textbox", { name: "What do you want to build?" }).fill("Clarify holiday extensions.");
+  await openCanvas(page);
   await page.getByRole("button", { name: "Fit", exact: true }).click();
   const specKey = decodeURIComponent(pinnedSpec.slice(1));
   const spec = page.locator(`.node[data-key=${JSON.stringify(specKey)}]`);
@@ -536,6 +550,7 @@ try {
   );
   await page.getByRole("button", { name: "Close detail" }).click();
   await page.locator(".node[data-kind=evidence]").waitFor();
+  await openCanvas(page);
   await page.getByRole("button", { name: "Fit", exact: true }).click();
   await page.locator(".node[data-kind=evidence]").click();
   const evidenceReference = page.getByText("artifact:review", { exact: true }).first();
@@ -550,6 +565,7 @@ try {
   await page.locator(".node[data-kind=evidence]").waitFor();
   await visibility.press("Escape");
   await page.getByRole("button", { name: "Close detail" }).click();
+  await openCanvas(page);
   await page.getByRole("button", { name: "Fit", exact: true }).click();
   const task = page.locator(".node[data-kind=work]").first();
   const left = () => task.evaluate((el) => el.style.left);
@@ -580,6 +596,8 @@ try {
   await task.waitFor();
   await page.keyboard.press("Tab");
   assert.equal(await visibility.evaluate((summary) => summary === document.activeElement), true);
+  await page.keyboard.press("Tab");
+  assert.equal(await page.locator("#notices > summary").evaluate((summary) => summary === document.activeElement), true);
   for (let i = 0; i < 3; i++) {
     await page.keyboard.press("Tab");
     assert.ok(await page.evaluate(() => {
@@ -644,7 +662,7 @@ try {
   });
   const retry = page.locator("#detail").getByRole("button", { name: "Retry", exact: true });
   await retry.click();
-  await page.getByText("Submission awaiting acknowledgement.").waitFor();
+  await page.locator("#notice").getByText("Submission awaiting acknowledgement.").waitFor();
   const banner = page.locator("#notice");
   assert.deepEqual(await banner.evaluate((node) => {
     const style = document.body.style;
@@ -656,9 +674,13 @@ try {
     return [top, resized];
   }), [72, 72]);
   await banner.waitFor({ state: "hidden" });
-  await page.locator("header").getByRole("button", { name: "Retry", exact: true }).click();
-  await page.getByText("Retry queued.", { exact: true }).waitFor();
-  assert.equal(await page.locator("header").getByRole("button", { name: "Retry", exact: true }).count(), 0);
+  await openNotices(page);
+  const recent = page.getByRole("list", { name: "Recent notices" });
+  await recent.getByText("Submission awaiting acknowledgement.", { exact: false }).first().waitFor();
+  await retrySubmission(page);
+  await banner.getByText("Retry queued.", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Retry submission", exact: true }).count(), 0);
+  assert.equal(await page.locator("#retry-count").isVisible(), false);
   assert.equal(retryRequests, 2);
   assert.equal(await page.locator("#brief").inputValue(), retainedDraft);
   assert.equal(call("action", "show", retryReceipt.action).data.launch_id, retryReceipt.attempt);
@@ -666,6 +688,11 @@ try {
   await page.unroute("**/api/graph");
   await page.unroute(retryUrl);
   await banner.waitFor({ state: "hidden" });
+  await page.reload();
+  await openNotices(page);
+  await recent.getByText("Retry queued.", { exact: false }).waitFor();
+  await recent.getByText("Synthetic brief request", { exact: false }).waitFor();
+  await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.locator("#brief").fill("");
   for (let i = 0; i < 30; i++) {
@@ -747,7 +774,7 @@ try {
   await pendingImplementation.waitFor();
   assert.ok(await pendingImplementation.isDisabled());
   await deliveryPage.reload();
-  await deliveryPage.getByRole("button", { name: "Retry", exact: true }).click();
+  await retrySubmission(deliveryPage);
   await deliveryPage.locator('#nodes [data-kind="workflow"]').getByText("queued", { exact: true }).waitFor();
   await deliveryPage.locator("#panel").getByRole("heading", { name: "Delivery branch" }).waitFor();
   assert.equal(await deliveryPage.locator('#nodes [data-kind="workflow"]').count(), 1);
@@ -824,7 +851,7 @@ try {
   const policy = readFileSync(policyFile, "utf8");
   writeFileSync(policyFile, JSON.stringify({ ...JSON.parse(policy), target: "refs/heads/other" }));
   await retryPlanning.click();
-  await intentPage.getByText("Project no longer authorizes this delivery", { exact: true }).waitFor();
+  await intentPage.locator("#notice").getByText("Project no longer authorizes this delivery", { exact: true }).waitFor();
   assert.equal(planningCount(), 1);
   writeFileSync(policyFile, policy);
 
@@ -841,7 +868,7 @@ try {
   assert.ok(await pendingPlanning.isDisabled());
   assert.equal(planningCount(), 2);
   await intentPage.reload();
-  await intentPage.getByRole("button", { name: "Retry", exact: true }).click();
+  await retrySubmission(intentPage);
   await intentPage.waitForFunction(
     (id) => decodeURIComponent(location.hash) === "#workflow:" + id, replacement,
   );
@@ -899,9 +926,9 @@ try {
     await route.abort("failed");
   }, { times: 1 });
   await intentPage.locator("#composer-send").click();
-  await intentPage.getByRole("button", { name: "Retry", exact: true }).waitFor();
+  await intentPage.locator("#retry-count").waitFor();
   await intentPage.reload();
-  await intentPage.getByRole("button", { name: "Retry", exact: true }).click();
+  await retrySubmission(intentPage);
   await intentPage.locator("#panel").getByRole("heading", { name: "Waiting for you" }).waitFor({ state: "hidden" });
   assert.equal(intentCall("workflow", "transition", "history", "--id", checkId).refs.answer, "Check the exit status.");
   const savedBrief = intentPage.getByLabel("What do you want to build?");
@@ -943,6 +970,15 @@ try {
   await prerequisitePage.goto(intentUrl + "#" + encodeURIComponent(review));
   const prereqs = prerequisitePage.locator('[data-connection-drawer="prerequisite"]');
   await prereqs.getByText("Prerequisites · 2", { exact: true }).waitFor();
+  await prerequisitePage.setViewportSize({ width: 1280, height: 720 });
+  await openCanvas(prerequisitePage);
+  const bounds = await prerequisitePage.locator("#canvas-menu .menu-content").boundingBox();
+  const desktopComposer = await prerequisitePage.locator("#composer").boundingBox();
+  const zoom = await prerequisitePage.getByRole("navigation", { name: "Canvas zoom" }).boundingBox();
+  assert.ok(bounds.y + bounds.height <= desktopComposer.y);
+  assert.ok(zoom.y + zoom.height <= desktopComposer.y || zoom.x + zoom.width <= desktopComposer.x);
+  await prerequisitePage.keyboard.press("Escape");
+  await prerequisitePage.setViewportSize({ width: 390, height: 520 });
   assert.equal(await prereqs.evaluate((drawer) => drawer.open), true);
   await prereqs.getByRole("button", { name: "azure-cutover Failed" }).waitFor();
   await prereqs.getByRole("button", { name: "refresh-safety Done" }).waitFor();
@@ -994,6 +1030,7 @@ try {
   await prerequisitePage.reload();
   const layout = () => prerequisitePage.evaluate((key) => JSON.parse(localStorage.getItem(key)).positions, layoutKey);
   const autoLayout = prerequisitePage.getByRole("button", { name: "Auto-layout", exact: true });
+  await openCanvas(prerequisitePage);
   await autoLayout.waitFor();
   assert.deepEqual((await layout())[review], { x: -600, y: 120 });
   const arrange = prerequisitePage.getByRole("button", { name: "Arrange now", exact: true });
@@ -1006,6 +1043,7 @@ try {
   await autoLayout.click();
   assert.equal(await autoLayout.getAttribute("aria-pressed"), "false");
   await prerequisitePage.reload();
+  await openCanvas(prerequisitePage);
   await autoLayout.waitFor();
   assert.equal(await autoLayout.getAttribute("aria-pressed"), "false");
   assert.deepEqual(await layout(), arranged);
@@ -1055,8 +1093,16 @@ try {
   const progressBatch = { key: "workflow:batch", kind: "workflow", title: "Parallel delivery", state: "executing" };
   let progressProject = "visibility-fixture";
   await progressPage.route(graphUrl, (route) => {
-    const nodes = [progressBatch, { key: "evidence:result", kind: "evidence", title: "Result", state: "recorded" }];
-    const edges = [{ from: "run:track-7", to: "evidence:result", relation: "produced" }];
+    const nodes = [
+      progressBatch,
+      { key: "spec:current", kind: "spec", title: "Current spec", state: "published" },
+      { key: "spec:previous", kind: "spec", title: "Previous spec", state: "superseded" },
+      { key: "evidence:result", kind: "evidence", title: "Result", state: "recorded" },
+    ];
+    const edges = [
+      { from: "spec:current", to: progressBatch.key, relation: "triggered" },
+      { from: "run:track-7", to: "evidence:result", relation: "produced" },
+    ];
     for (const [i, state] of progressStates.entries()) {
       const track = { key: "workflow:track-" + i, kind: "workflow", title: "Track " + i, state };
       const work = { key: "work:track-" + i, kind: "work", title: "Work " + i, state: "open" };
@@ -1089,15 +1135,15 @@ try {
   assert.equal(await progressPage.locator('.node[data-kind="workflow"][data-running]').count(), 3);
   assert.equal(await progressPage.locator('.node[data-kind="work"][data-running]').count(), 0);
   await progressPage.getByText("Running · implementing", { exact: true }).waitFor();
-  const menu = progressPage.locator("#visibility > summary");
+  const menu = progressPage.locator("#canvas-menu > summary");
   const filter = (name) => progressPage.getByLabel(name, { exact: true });
   const track = (i) => progressPage.locator('.node[data-key="workflow:track-' + i + '"]');
   await menu.click();
-  const menuBounds = await progressPage.locator("#visibility-options").boundingBox();
+  const menuBounds = await progressPage.locator("#canvas-menu .menu-content").boundingBox();
   const composerBounds = await progressPage.locator("#composer").boundingBox();
   assert.ok(menuBounds.y >= 0 && menuBounds.y + menuBounds.height <= composerBounds.y);
   await progressPage.setViewportSize({ width: 976, height: 358 });
-  const shortMenu = await progressPage.locator("#visibility-options").boundingBox();
+  const shortMenu = await progressPage.locator("#canvas-menu .menu-content").boundingBox();
   const shortComposer = await progressPage.locator("#composer").boundingBox();
   assert.ok(shortMenu.y + shortMenu.height <= shortComposer.y);
   await progressPage.setViewportSize({ width: 390, height: 480 });
@@ -1144,6 +1190,8 @@ try {
   await filter("Blocked").uncheck();
   await filter("Completed").uncheck();
   await filter("Cancelled").uncheck();
+  await progressPage.locator('.node[data-key="spec:current"]').waitFor();
+  assert.equal(await progressPage.locator('.node[data-key="spec:previous"]').count(), 0);
   assert.equal(await progressPage.locator('.node[data-kind="workflow"]').count(), 4);
   await track(9).waitFor();
   assert.deepEqual(await progress.locator("span").allTextContents(), progressLabels);
@@ -1184,6 +1232,7 @@ try {
       ({ from: chain[i].key, to: next.key, relation: "prerequisite" })),
   } }));
   await narrowPage.goto(intentUrl);
+  await openCanvas(narrowPage);
   await narrowPage.getByRole("button", { name: "Fit", exact: true }).click();
   assert.equal(await narrowPage.locator(".node").evaluateAll((nodes) =>
     nodes.every((node) => {

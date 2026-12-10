@@ -7,8 +7,9 @@ const canvas = $("canvas"),
   composer = $("composer"),
   banner = $("notice"),
   pendingRetry = $("pending-retry"),
-  retryHome = pendingRetry.parentElement,
-  visibilityControl = $("visibility");
+  canvasMenu = $("canvas-menu"),
+  noticesMenu = $("notices");
+const headerMenus = [canvasMenu, noticesMenu];
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const minimumZoom = 0.02;
 const defaultVisibility = { active: false, activity: false, pending: true, blocked: true, completed: true, cancelled: true };
@@ -20,6 +21,7 @@ let graph = { nodes: [], edges: [] },
   automaticLayout = true,
   layoutPending = false,
   renderedTopology = "",
+  notices = [],
   selected = "",
   current = null,
   detailToken = 0,
@@ -77,27 +79,39 @@ function save(store, k, v) {
   }
 }
 let noticeTimer, fadeTimer;
-function moveRetry(parent) {
-  if (pendingRetry.parentElement === parent) return;
-  const focused = document.activeElement === pendingRetry;
-  parent.append(pendingRetry);
-  if (focused) pendingRetry.focus({ preventScroll: true });
+function renderNotices() {
+  if (noticesMenu.open) $("notice-history").replaceChildren(...notices.map(({ message, at }) => {
+    const item = el("li");
+    const date = new Date(at);
+    const time = el("time", date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }));
+    time.dateTime = at;
+    item.append(time, document.createTextNode(message));
+    return item;
+  }));
+  $("retry-count").hidden = pendingRetry.hidden;
+  const summary = noticesMenu.querySelector("summary");
+  if (pendingRetry.hidden) summary.removeAttribute("aria-describedby");
+  else summary.setAttribute("aria-describedby", "retry-status");
+  noticesMenu.hidden = !notices.length && pendingRetry.hidden;
 }
-function notice(msg, retry = false) {
+function saveNotices() {
+  try {
+    localStorage.setItem(key("notices"), JSON.stringify(notices));
+  } catch { /* The in-memory history still works. */ }
+}
+function notice(msg) {
   const text = $("notice-text");
-  if (msg && msg === text.textContent && !banner.hidden &&
-      !banner.hasAttribute("data-fading") && retry === (pendingRetry.parentElement === banner))
-    return;
+  if (msg && msg === text.textContent && !banner.hidden && !banner.hasAttribute("data-fading")) return;
   clearTimeout(noticeTimer);
   clearTimeout(fadeTimer);
   text.textContent = msg;
   banner.toggleAttribute("data-fading", false);
   banner.hidden = !msg;
-  if (retry) pendingRetry.hidden = false;
-  moveRetry(retry ? banner : retryHome);
   if (!msg) return;
+  notices.unshift({ message: msg, at: new Date().toISOString() });
+  if (project) saveNotices();
+  renderNotices();
   noticeTimer = setTimeout(() => {
-    moveRetry(retryHome);
     banner.setAttribute("data-fading", "");
     fadeTimer = setTimeout(() => { banner.hidden = true; }, 220);
   }, 4500);
@@ -482,6 +496,7 @@ function nodeCategory(node, running, waiting) {
 }
 function nodeVisible(node, running, waiting) {
   if (node.archived) return false;
+  if (node.kind === "spec" && node.state === "published") return true;
   const category = nodeCategory(node, running, waiting);
   if (node.key === selected || category === "decision") return true;
   if (executionKinds.has(node.kind)) {
@@ -647,7 +662,7 @@ function draw(arrange) {
     b.remove();
   }
   $("tools").hidden = !graph.nodes.some((n) => !n.archived);
-  visibilityControl.hidden = $("tools").hidden;
+  canvasMenu.hidden = $("tools").hidden;
   composer.toggleAttribute("data-docked", graph.nodes.length > 0);
   composer.hidden = false;
   updateComposer();
@@ -670,7 +685,7 @@ function closePanel() {
 }
 async function openNode(k, center = false) {
   if (!index.has(k)) return;
-  visibilityControl.open = false;
+  for (const menu of headerMenus) menu.open = false;
   selected = k;
   history.replaceState(null, "", "#" + enc(k));
   panel.hidden = false;
@@ -1414,18 +1429,22 @@ function updatePlanningRetryButton(button = $("retry-planning")) {
     : matches ? "Planning retry awaiting confirmation" : "Retry planning";
 }
 pendingRetry.onclick = () => {
+  closeHeaderMenu(noticesMenu);
   const pending = read(sessionStorage, "pending", null);
   if (pending) submit(pending);
 };
-function retryBar() {
-  if (read(sessionStorage, "pending", null))
-    notice("Submission awaiting acknowledgement.", true);
+function retryBar(announce = true) {
+  if (!read(sessionStorage, "pending", null)) return;
+  pendingRetry.hidden = false;
+  renderNotices();
+  if (announce) notice("Submission awaiting acknowledgement.");
 }
 function releaseSubmission(item) {
   if (submitting !== item) return;
   submitting = null;
   pendingRetry.hidden = !read(sessionStorage, "pending", null);
   pendingRetry.disabled = false;
+  renderNotices();
   updateApprovalButton();
   updateImplementationButton();
   updatePlanningRetryButton();
@@ -1492,7 +1511,7 @@ async function submit(item) {
       }
     }
     notice(item.workflowRetry ? "Retry queued." : item.planningRetry ? "Planning retry queued."
-      : item.url === "implementations" ? "Implementation queued." : "");
+      : item.url === "implementations" ? "Implementation queued." : prior ? "Submission confirmed." : "");
     // The write is acknowledged. A slow read should never hold the submit lock.
     releaseSubmission(item);
     if (busy) await busy;
@@ -1573,7 +1592,10 @@ $("new").onclick = () => setComposer(null, true);
 $("close").onclick = closePanel;
 $("minus").onclick = () => zoom(0.8);
 $("plus").onclick = () => zoom(1.25);
-$("fit").onclick = fit;
+$("fit").onclick = () => {
+  closeHeaderMenu(canvasMenu);
+  fit();
+};
 $("arrange-now").onclick = () => draw("always");
 $("auto-layout").onclick = () => {
   automaticLayout = !automaticLayout;
@@ -1582,16 +1604,23 @@ $("auto-layout").onclick = () => {
   if (automaticLayout) draw("always");
   else layoutPending = false;
 };
-visibilityControl.onchange = (event) => {
+canvasMenu.onchange = (event) => {
   const input = event.target;
   if (input.type !== "checkbox" || !Object.hasOwn(defaultVisibility, input.value)) return;
   visibility[input.value] = input.checked;
   save(localStorage, "visibility", visibility);
   draw("update");
 };
+for (const menu of headerMenus) {
+  menu.addEventListener("toggle", () => {
+    if (!menu.open) return;
+    for (const other of headerMenus) if (other !== menu) other.open = false;
+    if (menu === noticesMenu) renderNotices();
+  });
+}
 document.addEventListener("pointerdown", (event) => {
-  if (visibilityControl.open && !visibilityControl.contains(event.target))
-    visibilityControl.open = false;
+  for (const menu of headerMenus)
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
 });
 canvas.onwheel = (e) => {
   e.preventDefault();
@@ -1726,12 +1755,20 @@ canvas.onkeydown = (e) => {
       ?.focus({ preventScroll: true });
   }
 };
+function closeHeaderMenu(menu) {
+  menu.open = false;
+  menu.querySelector("summary").focus();
+}
+window.addEventListener("storage", (e) => {
+  if (e.key !== key("notices") || e.storageArea !== localStorage) return;
+  notices = read(localStorage, "notices", []);
+  renderNotices();
+});
 window.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  if (visibilityControl.open) {
-    visibilityControl.open = false;
-    visibilityControl.querySelector("summary").focus();
-  } else if (!panel.hidden && !composer.contains(e.target)) closePanel();
+  const menu = headerMenus.find((item) => item.open);
+  if (menu) closeHeaderMenu(menu);
+  else if (!panel.hidden && !composer.contains(e.target)) closePanel();
 });
 async function refresh() {
   if (busy) return busy;
@@ -1752,6 +1789,7 @@ async function refresh() {
           pendingRetry.hidden = true;
           notice("");
         }
+        const startupNotices = project ? [] : notices;
         project = next.project;
         document.querySelector(".project-label").textContent =
           next.project_name ?? "Project canvas";
@@ -1759,8 +1797,11 @@ async function refresh() {
         automaticLayout = read(localStorage, "auto-layout", true);
         layoutPending = false;
         $("auto-layout").setAttribute("aria-pressed", String(automaticLayout));
-        visibilityControl.open = false;
-        for (const input of visibilityControl.querySelectorAll("input"))
+        for (const menu of headerMenus) menu.open = false;
+        notices = [...startupNotices, ...read(localStorage, "notices", [])];
+        if (startupNotices.length) saveNotices();
+        renderNotices();
+        for (const input of canvasMenu.querySelectorAll("input"))
           input.checked = !!visibility[input.value];
         const saved = read(localStorage, "layout", {});
         positions = saved.positions ?? {};
@@ -1778,7 +1819,7 @@ async function refresh() {
         const k = decodeURIComponent(location.hash.slice(1));
         if (index.has(k)) await openNode(k, true);
       } else if (selected) await refreshDetail();
-      if (first) retryBar();
+      if (first) retryBar(false);
     } catch (e) {
       notice(e.message);
     } finally {

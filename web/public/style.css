@@ -52,7 +52,7 @@ header {
   height: 60px;
   position: fixed;
   inset: 0 0 auto;
-  z-index: 5;
+  z-index: 7;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -70,8 +70,7 @@ header strong {
   font: 24px/1 var(--mono);
   color: var(--green);
 }
-.divider,
-nav i {
+.divider {
   height: 18px;
   width: 1px;
   background: var(--line);
@@ -84,7 +83,9 @@ nav output {
   font: 12px/1.5 var(--mono);
   color: var(--muted);
 }
-header button {
+.header-controls {
+  display: flex;
+  gap: 6px;
   margin-left: auto;
   flex: none;
 }
@@ -510,7 +511,7 @@ nav output {
   min-width: 42px;
   text-align: center;
 }
-nav [aria-pressed="true"] {
+header [aria-pressed="true"] {
   color: var(--green);
   background: #344334;
 }
@@ -601,24 +602,23 @@ aside {
   max-height: 28vh;
   overflow: auto;
 }
-#visibility {
+.header-menu {
   position: relative;
-  flex: none;
-  margin: 0 0 0 auto;
+  margin: 0;
   border: 0;
   padding: 0;
 }
-#visibility summary {
+.header-menu summary {
   padding: 7px 8px;
   color: inherit;
   border: 1px solid var(--line);
   border-radius: 8px;
 }
-#visibility summary:hover,
-#visibility[open] summary {
+.header-menu summary:hover,
+.header-menu[open] summary {
   background: #324035;
 }
-#visibility-options {
+.menu-content {
   position: absolute;
   right: 0;
   top: calc(100% + 8px);
@@ -633,6 +633,40 @@ aside {
   background: #202923;
   box-shadow: 0 5px 16px #09110c66;
   z-index: 4;
+}
+.header-menu[open] {
+  z-index: 1;
+}
+.layout-options {
+  display: grid;
+  gap: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.layout-options button {
+  text-align: left;
+}
+#notices .menu-content {
+  width: min(320px, calc(100vw - 24px));
+  min-width: 0;
+}
+#retry-count {
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: #62472d;
+}
+#notice-history {
+  display: grid;
+  gap: 8px;
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+#notice-history time {
+  display: block;
+  color: var(--muted);
+  font: 11px/1.5 var(--mono);
 }
 #visibility-options label {
   display: flex;

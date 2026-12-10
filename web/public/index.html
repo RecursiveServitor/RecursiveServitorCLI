@@ -11,18 +11,34 @@
       <span class="mark" aria-hidden="true">⌘</span><strong>Telos</strong
       ><span class="divider"></span
       ><span class="project-label">Project canvas</span>
-      <button id="pending-retry" type="button" aria-label="Retry" hidden>Retry</button>
-      <details id="visibility" hidden>
-        <summary>Visibility</summary>
-        <div id="visibility-options" role="group" aria-label="Visible nodes">
-          <label><input id="show-active" type="checkbox" value="active"> Show active</label>
-          <label><input type="checkbox" value="activity"> Activity</label>
-          <label><input type="checkbox" value="pending"> Pending</label>
-          <label><input type="checkbox" value="blocked"> Blocked</label>
-          <label><input type="checkbox" value="completed"> Completed</label>
-          <label><input type="checkbox" value="cancelled"> Cancelled</label>
-        </div>
-      </details>
+      <div class="header-controls">
+        <details id="canvas-menu" class="header-menu" hidden>
+          <summary>Canvas</summary>
+          <div class="menu-content">
+            <div class="layout-options" role="group" aria-label="Layout">
+              <button id="fit" title="Fit selected cluster">Fit</button>
+              <button id="arrange-now" title="Arrange the visible graph once">Arrange now</button>
+              <button id="auto-layout" aria-pressed="true" title="Automatically arrange when the visible graph changes">Auto-layout</button>
+            </div>
+            <div id="visibility-options" role="group" aria-label="Visible nodes">
+              <label><input id="show-active" type="checkbox" value="active"> Show active</label>
+              <label><input type="checkbox" value="activity"> Activity</label>
+              <label><input type="checkbox" value="pending"> Pending</label>
+              <label><input type="checkbox" value="blocked"> Blocked</label>
+              <label><input type="checkbox" value="completed"> Completed</label>
+              <label><input type="checkbox" value="cancelled"> Cancelled</label>
+            </div>
+          </div>
+        </details>
+        <details id="notices" class="header-menu" hidden>
+          <summary>Notices <span id="retry-count" aria-hidden="true" hidden>1</span></summary>
+          <div class="menu-content">
+            <span id="retry-status" hidden>One submission awaiting acknowledgement</span>
+            <button id="pending-retry" type="button" hidden>Retry submission</button>
+            <ol id="notice-history" aria-label="Recent notices"></ol>
+          </div>
+        </details>
+      </div>
     </header>
     <main id="canvas" aria-label="Project graph">
       <div id="world">
@@ -56,13 +72,10 @@
         </button>
       </div>
     </form>
-    <nav id="tools" aria-label="Canvas controls" hidden>
+    <nav id="tools" aria-label="Canvas zoom" hidden>
       <button id="minus" aria-label="Zoom out">−</button
       ><output id="zoom">100%</output
-      ><button id="plus" aria-label="Zoom in">＋</button><i></i
-      ><button id="fit" title="Fit selected cluster">Fit</button
-      ><button id="arrange-now" title="Arrange the visible graph once">Arrange now</button
-      ><button id="auto-layout" aria-pressed="true" title="Automatically arrange when the visible graph changes">Auto-layout</button>
+      ><button id="plus" aria-label="Zoom in">＋</button>
     </nav>
     <div id="canvas-overview">
       <section id="flow-progress" aria-label="Workflow progress" hidden></section>
