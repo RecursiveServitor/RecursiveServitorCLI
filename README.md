@@ -36,16 +36,6 @@ The bundled Codex adapters provide distinct execution strategies:
 
 Select an adapter with `--provider`, for example `--provider codex-sol-medium`. The adapters above inherit the native Codex sandbox and approval configuration. All GPT-6.2 adapters require Codex CLI 0.166.0 or later and access to the selected model.
 
-### Forge providers
-
-| Provider | Model | Reasoning effort |
-| --- | --- | --- |
-| `codex-astra-high-forge` | `gpt-6.2-astra` | high |
-| `codex-sol-medium-forge` | `gpt-6.2-sol` | medium |
-| `codex-sol-low-forge` | `gpt-6.2-sol` | low |
-
-**Warning:** Use these adapters only on the dedicated Forge VM. They disable Codex sandboxing (`--sandbox danger-full-access`), suppress approval prompts (`--ask-for-approval never`), and run with all permissions of the `debian` account on that host. Do not use them on shared machines.
-
 To add a provider, place its adapter in `providers/` and mark it executable. For example, `chmod +x providers/my-agent` makes `servitor schedule --provider my-agent --prompt "Review the changes" --generation 1 --countdown 0` available. ServitorCLI discovers adapters before each submission and lists them in delegation instructions. Use lowercase ASCII letters or digits, optionally separated by single hyphens or underscores.
 
 ## Use from any project
@@ -151,13 +141,13 @@ On Linux, stop uses Perl and pidfds to terminate a recorded runner and its attac
 Builds and tests can be submitted as jobs with an explicit resource class:
 
 ```sh
-servitor job --resource build-test --command dotnet --arg build --arg BabyServitor.slnx |
+servitor job --resource build-test --command make --arg test |
   servitor schedule --provider codex-sol-medium --continue
 ```
 
 `build-test` is a single shared slot for the current Unix account. It is coordinated by an OS file lock under `${XDG_STATE_HOME:-$HOME/.local/state}/servitor/resources/`, outside the repository, so every project and Git worktree on the host shares the same queue. A job waits for the slot, runs while holding it, then releases it before its continuation provider starts. Queue wait and command execution time are reported separately in the job result. Process exit or termination releases the lock automatically.
 
-Use this class for `dotnet build`, `dotnet test`, Baby Servitor Smoke suites and Acceptance suites. Do not run those resource-intensive operations directly from a provider shell. Ordinary commands and jobs without a resource class remain parallel. The current lock serializes access but does not promise strict FIFO ordering.
+Use this class for builds and test suites that should run one at a time. Ordinary jobs without a resource class remain parallel. The current lock serializes access without guaranteeing strict FIFO ordering.
 
 ## Project work queue
 

@@ -39,11 +39,11 @@ Night Relay started with one input, `brief=BRIEF.md`. The operator supplied the 
 | Integrating | Servitor Git publication | Fast-forwards the delivery branch to the tested and approved revision. |
 | Releasing | Project release script | Pushes the approved revision and tag and returns the release URL. |
 
-For example, the review stage in the project policy maps the executor's two possible outcomes to named workflow transitions:
+The following policy example maps the review outcomes to Workflow transitions using a bundled provider.
 
 ```json
 {
-  "provider": "codex-sol-medium-forge",
+  "provider": "codex-sol-medium",
   "outcomes": {"approved": "approve", "changes": "request_changes"}
 }
 ```

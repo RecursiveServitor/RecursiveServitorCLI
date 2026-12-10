@@ -47,7 +47,7 @@ runner, across all projects and worktrees:
   build-test   Serialize builds, tests, smoke suites and acceptance suites.
 
 Example:
-  servitor job --resource build-test --command dotnet --arg build --arg BabyServitor.slnx |
+  servitor job --resource build-test --command make --arg test |
     servitor schedule --provider NAME --continue
 
 Legacy positional form remains available for unclassified jobs.

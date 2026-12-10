@@ -16,7 +16,7 @@ A role supplies instructions. Workflow defines the legal transitions, policy sel
 
 Task tags are part of the task revision. Creating Work can supply a tag set. Revising Work can replace or clear the set, and omitting tags inherits the previous set. Work from before this feature has an empty set. A tag change takes effect on activities bound to the new revision. For controller-managed activities, the existing stage `tags` array supplies activity tags. Activities without a Work reference have only activity tags. Queue records can continue to carry their existing tags for filtering. Reading or modifying a queue projection does not retag the owning task or activity.
 
-Add optional `role_bindings` to project policy. For example, a FinanceFlow task might have a `financeflow` task tag and a `backend` task tag. Its review activity has `reviewer`.
+Add optional `role_bindings` to project policy. For example, a task might have a `service` task tag and a `backend` task tag. Its review activity has `reviewer`.
 
 ```json
 {
@@ -25,7 +25,7 @@ Add optional `role_bindings` to project policy. For example, a FinanceFlow task 
     "rules": [
       {"scope": "activity", "all": ["reviewer"], "files": ["roles/reviewer.md"]},
       {"scope": "activity", "all": ["integrator"], "files": ["roles/integrator.md"]},
-      {"scope": "task", "all": ["financeflow", "backend"], "files": ["roles/worker.md"]}
+      {"scope": "task", "all": ["service", "backend"], "files": ["roles/worker.md"]}
     ]
   }
 }
@@ -72,7 +72,7 @@ Reassignment follows the same continuation semantics as resume. The operator sto
 
 ## Compatibility and rollout
 
-Start with controller-managed scheduled and local executors, reusing the existing Work revision, Workflow visit, and controller preparation records. Leave direct `servitor schedule --role` and its existing inheritance behavior available to role chains such as FinanceFlow's. Projects without `role_bindings` retain their existing prompt, dispatch, and resume behavior. Existing in-flight activity records without a bundle keep the behavior they started with. Enable role resolution for new activity preparations under a policy that declares the mapping.
+Start with controller-managed scheduled and local executors, reusing the existing Work revision, Workflow visit, and controller preparation records. Leave direct `servitor schedule --role` and its existing inheritance behavior available to scheduler-driven role chains. Projects without `role_bindings` retain their existing prompt, dispatch, and resume behavior. Existing in-flight activity records without a bundle keep the behavior they started with. Enable role resolution for new activity preparations under a policy that declares the mapping.
 
 ## Acceptance cases
 

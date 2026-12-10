@@ -1,6 +1,6 @@
 # Architecture review of RSCLI as Servitor
 
-9 December 2026. Design review of RSCLI at `5642537`, informed by the Forge workflow histories for Tidepost, Night Relay and Harbor of Ash. Recommendations below are proposals. The interview interface and deployment topology are outside the review.
+9 December 2026. Design review of RSCLI at `5642537`, informed by the workflow histories for Tidepost, Night Relay and Harbor of Ash. Recommendations below are proposals. The interview interface and deployment topology are outside the review.
 
 ## What has been demonstrated
 
@@ -54,7 +54,7 @@ Preserve the two state machines. Workflow states express business progress. The 
 
 The limit is the external effect. A process can publish a release and die before recording success. A stable local action ID helps only if the destination can recognize the operation or the controller can inspect its result. For each consequential effect, define what makes replay safe, how to recognize prior success, and when the result is genuinely unknown. Git compare-and-swap is a good implementation for branch movement. An operator decision can resolve an uncertain effect. A blanket exactly-once promise would hide the hard case.
 
-Also make **authority** a property distinct from method. A role file supplies context. A queue claim controls who may settle that entry. A project policy chooses an adapter. A Forge executor may possess the operating-system credentials to update main regardless of what its role says. The game runs demonstrated cooperation with the procedure. They provide no evidence that the procedure enforces its own boundaries. For a trusted single-host prototype, documenting this distinction is adequate. Before sharing credentials across trust boundaries, make the authority to apply canonical effects explicit and enforce it at the effect boundary.
+Also make **authority** a property distinct from method. A role file supplies context. A queue claim controls who may settle that entry. A project policy chooses an adapter. An executor may possess the operating-system credentials to update main regardless of what its role says. The game runs demonstrated cooperation with the procedure. They provide no evidence that the procedure enforces its own boundaries. For a trusted single-host prototype, documenting this distinction is adequate. Before sharing credentials across trust boundaries, make the authority to apply canonical effects explicit and enforce it at the effect boundary.
 
 ## The functional-executor idea already pays rent
 
@@ -85,4 +85,3 @@ The larger design's domains still serve a purpose. Telos owns normative records 
 
 - [RSCLI controller and workspace contracts](../servitor.md), [workflow examples](../workflow-examples/README.md), [controller](../../servitor), [Workflow](../../workflow), [Work Queue](../../queue), [Telos schema](../../lib/telos.sql), [project scope](../../lib/ProjectScope.pm).
 - [Servitor ownership](https://github.com/RecursiveServitor/Servitor/blob/main/notes/servitor-daemon-boundaries.md), [workflow data and execution leases](https://github.com/RecursiveServitor/Servitor/blob/main/notes/workflow-data-and-execution-leases.md), [Work and Activity proposal](https://github.com/RecursiveServitor/Servitor/blob/main/datum/notes/work-activity-domain-model.md), [functional-execution research](https://github.com/RecursiveServitor/Servitor/blob/main/datum/notes/functional-execution-research.md).
-- Private project evidence: [Tidepost candidate](https://github.com/RecursiveServitor/Tidepost/tree/afce3a7927434c69c5877e927c6af6a7d04f485c), [Night Relay release controller](https://github.com/RecursiveServitor/NightRelay/blob/v0.1.0/.recursive-servitor/operate), [Harbor plan](https://github.com/RecursiveServitor/HarborOfAsh/blob/f21edfe/PLAN.md) and [dispatcher](https://github.com/RecursiveServitor/HarborOfAsh/blob/f21edfe/.recursive-servitor/operate.mjs). Runtime transitions and acceptance records were read from Forge.
