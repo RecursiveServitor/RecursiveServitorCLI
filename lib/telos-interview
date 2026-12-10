@@ -54,7 +54,7 @@ sub start {
     my $target = $prior ? $prior->{refs}{delivery_target} : $cfg && $cfg->{mode} ? $cfg->{target} : undef;
     my $provider = defined($target) ? ($prior ? $prior->{refs}{interpreter_provider} : $cfg->{provider}) : 'codex';
     my $refs = {brief=>markdown('brief-file'),interpreter_provider=>$o{provider} // $provider};
-    die "Unknown interpreter provider\n" unless ProviderAdapter::path($refs->{interpreter_provider});
+    die "Unknown interpreter provider\n" unless ProviderAdapter::available($refs->{interpreter_provider});
     if (defined $o{'spec-id'}) {
         die "--title applies to new specs\n" if defined $o{title};
         my ($spec) = TelosInterview::rows('telos','spec','show','--id',need('spec-id'),'--revision',need('expected'));

@@ -576,7 +576,7 @@ sub reassign_action {
     my $replacement = {from=>$from, to=>uuid(), requested=>$requested};
     if (defined $opt{provider}) {
         my $provider = $opt{provider};
-        die "Unknown reassignment provider\n" unless ProviderAdapter::path($provider);
+        die "Unknown reassignment provider\n" unless ProviderAdapter::available($provider);
         $replacement->{provider} = $provider;
     } elsif (defined $opt{executor}) {
         @{$replacement}{qw(executor executor_digest)} = pin_executor($opt{executor});

@@ -105,13 +105,14 @@ fi
 at_time=${at_time:-now + 1 minute}
 scheduler=$(realpath -- "$0")
 export SERVITOR_BUILTIN_PROVIDERS=${scheduler%/*}/providers
+source "${scheduler%/*}/lib/provider-adapters"
 providers=()
 declare -A provider_paths=()
 while IFS= read -r -d '' adapter; do
   name=${adapter##*/}
   providers+=("$name")
   provider_paths[$name]=$adapter
-done < <(perl -I"${scheduler%/*}/lib" -MProviderAdapter -e 'print "$_\0" for ProviderAdapter::available()')
+done < <(provider_adapters "$SERVITOR_BUILTIN_PROVIDERS")
 (("${#providers[@]}")) || fail 'No executable project or bundled providers.'
 require_provider() {
   local candidate

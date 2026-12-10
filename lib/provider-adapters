@@ -1,0 +1,48 @@
+#!/bin/bash
+
+provider_project_root() {
+  local checkout cwd
+  cwd=$(pwd -P)
+  checkout=$cwd
+  while [[ ! -e $checkout/.git && $checkout != / ]]; do
+    checkout=${checkout%/*}
+    checkout=${checkout:-/}
+  done
+  if [[ ! -e $checkout/.git ]]; then checkout=$cwd; fi
+  if [[ ${SERVITOR_PROVIDER_WORKSPACE:-} == "$checkout" ]]; then
+    checkout=${SERVITOR_PROVIDER_PROJECT:-$checkout}
+  fi
+  printf '%s\0' "$checkout"
+}
+
+provider_name() {
+  [[ $1 =~ ^[a-z0-9]+([-_][a-z0-9]+)*$ ]]
+}
+
+provider_adapters() {
+  local bundled=$1 wanted=${2-} project dir adapter name
+  local LC_ALL=C
+  local -A seen=()
+  IFS= read -r -d '' project < <(provider_project_root)
+  for dir in "$project/.servitor/providers" "$bundled"; do
+    for adapter in "$dir"/*; do
+      name=${adapter##*/}
+      provider_name "$name" && [[ -f $adapter && -x $adapter ]] || continue
+      if [[ -n $wanted ]]; then
+        [[ $name == "$wanted" ]] && return 0
+      elif [[ ! -v seen[$name] ]]; then
+        seen[$name]=1
+        printf '%s\0' "$adapter"
+      fi
+    done
+  done
+  [[ -z $wanted ]]
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  case $1 in
+    --project-root) provider_project_root ;;
+    --has) provider_name "$2" && provider_adapters "${0%/*}/../providers" "$2" ;;
+    *) exit 2 ;;
+  esac
+fi
