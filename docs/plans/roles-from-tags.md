@@ -44,6 +44,20 @@ Activity precedence lets review reuse the task context while receiving reviewer 
 3. **Deliver through the existing execution path.** For scheduled providers, pass the immutable copies through ordered `--role` arguments. Preserve the final role as the scheduler's primary role. For local executors, expose the same ordered roles in the structured request, including their contents. Preserve the stage prompt and current structured Work, visit, and outcome contract in both paths. Adapters only materialize the supplied bundle. They never select a role from a provider name or reconstruct it from session history.
 4. **Expose the receipt.** Activity inspection shows both tag sets, the selected rule or common-only result, the relative paths and digests, and the bundle digest. Execution receipts link to that digest so an agent can verify which instructions were sent. The task revision owns its tags and the activity owns the resolved bundle. Queue claims, provider attempts, session handles, and checkout paths belong to execution.
 
+## Stable prompt assembly
+
+Treat tags as sets. Rule precedence comes from policy order and role composition comes from the ordered file lists. Preserve the selected files' bytes and use deterministic section delimiters.
+
+For role-bound scheduled activities, render the Servitor-supplied prompt in this order.
+
+1. Common role instructions, in policy order.
+2. Selected role instructions, in rule order.
+3. Stage prompt, followed by the structured request, work-specific evidence, and scheduler footer.
+
+Label roles with their stable project-relative paths. Keep run, action and attempt IDs, tag dumps, timestamps, bundle digests, and absolute snapshot paths out of the role prefix. The same bundle should produce byte-identical role text across tasks, retries, and reassignments. Two different role bundles with the same common instructions should share that common prefix. Keep the existing renderer for direct scheduler calls and workflows without role bindings.
+
+Verify the prefix at the scheduler-to-provider boundary. Provider-added messages, schemas, and cache behavior can affect cache reuse independently of the prompt text Servitor supplies.
+
 ## Resume, reassignment, and new activities
 
 | Event | Instructions |
@@ -69,3 +83,4 @@ Start with controller-managed scheduled and local executors, reusing the existin
 5. Advance worker Work to a review visit. The reviewer gets its own bundle and a fresh session when that digest differs from the prior one. The worker's bundle and receipts remain inspectable.
 6. Force a missing file during preparation and then repair it. Verify the visible blocker, the absence of a pre-repair launch, and successful preparation afterward. Separately remove or corrupt a pinned copy and verify that the controller blocks instead of substituting current source files.
 7. Run an existing direct role chain, a policy with no binding configuration, and an in-flight legacy action. Their existing behavior continues. Run scheduled and local adapters on the same mapping and compare their delivered instructions, order, and recorded digest.
+8. Render the same bundle for two different activities with different IDs, Work content, evidence, and snapshot directories. Compare the role prefix byte for byte. Render a different role in the same project and verify that the common prefix remains identical. Capture the prompt at the scheduler-to-provider boundary.
