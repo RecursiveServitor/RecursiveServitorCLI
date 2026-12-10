@@ -714,9 +714,60 @@ try {
   await intentPage.getByRole("button", { name: "Open published specification" }).click();
   await intentPage.getByText("CLI · Print usage when requested.", { exact: true }).waitFor();
   assert.equal(await intentPage.getByRole("button", { name: "Implement this revision" }).count(), 0);
+
+  const planning = intentCall("step");
+  assert.equal(planning.event, "planning_requested");
+  intentCall("workflow", "transition", "apply", "--id", planning.instance, "--expected", "0",
+    "--name", "execution_failed", "--operation-id", "failed-plan",
+    "--ref", "failure=Invalid structured provider result");
+  const failedPlanningUrl = intentUrl + "#" + encodeURIComponent("workflow:" + planning.instance);
+  const planningCount = () => intentCall("telos", "graph").nodes
+    .filter((node) => node.kind === "workflow" && node.id.startsWith("actualization-")).length;
+  await intentPage.setViewportSize({ width: 390, height: 520 });
+  await intentPage.reload();
+  await intentPage.getByRole("button", { name: "Open delivery workflow" }).click();
+  await intentPage.getByText("Invalid structured provider result", { exact: true }).waitFor();
+  const retryPlanning = intentPage.getByRole("button", { name: "Retry planning", exact: true });
+
+  const policyFile = join(intentRepo, ".servitor", "actualization.json");
+  const policy = readFileSync(policyFile, "utf8");
+  writeFileSync(policyFile, JSON.stringify({ ...JSON.parse(policy), target: "refs/heads/other" }));
+  await retryPlanning.click();
+  await intentPage.getByText("Project no longer authorizes this delivery", { exact: true }).waitFor();
+  assert.equal(planningCount(), 1);
+  writeFileSync(policyFile, policy);
+
+  let replacement;
+  await intentPage.route("**/api/actualizations/*/retry", async (route) => {
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    replacement = (await response.json()).instance;
+    await route.abort("failed");
+  }, { times: 1 });
+  await retryPlanning.click();
+  const pendingPlanning = intentPage.getByRole("button", { name: "Planning retry awaiting confirmation" });
+  await pendingPlanning.waitFor();
+  assert.ok(await pendingPlanning.isDisabled());
+  assert.equal(planningCount(), 2);
+  await intentPage.reload();
+  await intentPage.getByRole("button", { name: "Retry", exact: true }).click();
+  await intentPage.waitForFunction(
+    (id) => decodeURIComponent(location.hash) === "#workflow:" + id, replacement,
+  );
+  assert.equal(planningCount(), 2);
+  assert.ok(intentCall("telos", "graph").edges.some((edge) =>
+    edge.from === "workflow:" + planning.instance &&
+    edge.to === "workflow:" + replacement && edge.relation === "retried as"));
+  await intentPage.goto(failedPlanningUrl);
+  await intentPage.reload();
+  await intentPage.getByText("Invalid structured provider result", { exact: true }).waitFor();
+  await intentPage.getByRole("button", { name: "Open planning retry" }).click();
+  await intentPage.waitForFunction(
+    (id) => decodeURIComponent(location.hash) === "#workflow:" + id, replacement,
+  );
   await intentPage.close();
   console.log(
-    "PASS: new brief, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, and approval-driven delivery",
+    "PASS: new brief, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, and failed planning recovery",
   );
 } finally {
   await browser?.close();

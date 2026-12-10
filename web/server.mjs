@@ -71,6 +71,7 @@ function call(args, input = "") {
           ],
           65: [422, "git_required", "Implementation requires a Git checkout with an existing commit."],
           66: [422, "actualization_enabled", "Servitor plans work for this spec automatically from its obligations."],
+          67: [409, "planning_retry_conflict", errors.trim() || "This planning attempt can no longer be retried."],
           75: [503, "busy", "Project storage is busy. Retry this request."],
           78: [
             503,
@@ -156,7 +157,7 @@ async function api(req, url) {
         "--revision",
         number(Number(rev), 1),
       );
-  } else if (req.method === "POST" && (resource === "interviews" || resource === "implementations")) {
+  } else if (req.method === "POST" && ["interviews", "implementations", "actualizations"].includes(resource)) {
     if (req.headers.origin !== "http://" + req.headers.host)
       throw new ApiError(403, "origin", "Unexpected request origin.");
     if (req.headers["content-type"]?.split(";")[0] !== "application/json")
@@ -168,6 +169,12 @@ async function api(req, url) {
         "This server now serves a different project.",
       );
     const b = await body(req);
+    if (resource === "actualizations") {
+      if (parts.length !== 3 || op !== "retry") throw new ApiError(404, "not_found", "Unknown route.");
+      if (Object.keys(b).length || !/^actualization-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))
+        throw invalid("Expected an actualization instance ID and an empty request.");
+      return one("actualization", "retry", "--instance", id);
+    }
     if (resource === "implementations") {
       if (parts.length !== 1) throw new ApiError(404, "not_found", "Unknown route.");
       const operation = string(b.operation_id, "operation id");

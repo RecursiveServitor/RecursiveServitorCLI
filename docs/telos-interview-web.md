@@ -51,6 +51,9 @@ Use same-origin JSON requests under `/api`. IDs are opaque and URL-encoded as pa
 | GET /api/specs | — | telos spec list, projected to id, title and current_revision |
 | GET /api/specs/{id}/revisions/{revision} | — | telos spec show --id ID --revision REV |
 | POST /api/implementations | spec_id, spec_revision, operation_id | telos implement |
+| POST /api/actualizations/{id}/retry | Empty JSON object | actualization retry --instance ID |
+
+If a planning retry loses its acknowledgement, use **Retry** in the banner to recover the same queued attempt. A stale planning snapshot returns HTTP 409 with the reason.
 
 An assessment whose executor failed can be archived from its detail panel. The controller retires the failed action while retaining its result and the interview history. Archived interviews stay off the canvas, including in Activity. Inspect them through a saved detail URL or `servitor telos interview show --id ID --history`. To archive from the CLI, use `servitor telos interview archive --id ID --expected SEQ`.
 

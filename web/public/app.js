@@ -754,12 +754,26 @@ function subjectDetail(n, s) {
   const box = el("div");
   if (s.progress && ["telos-actualization", "telos-planned-work"].includes(s.definition)) {
     box.append(el("p", readable(n.state), "meta"));
+    const failedRun = s.progress.failure && "run:" + s.progress.failure;
+    const hasFailedRun = index.has(failedRun);
     for (const [label, value] of [
       ["Target", s.progress.target],
       ["Integrated commit", s.progress.integrated_commit],
-      ["Outcome", s.progress.reason ?? s.progress.report],
+      ["Outcome", s.progress.reason ?? s.progress.report ??
+        (hasFailedRun ? "Executor failed." : s.progress.failure)],
     ]) {
       if (value) box.append(el("h2", label), el("p", value));
+    }
+    if (hasFailedRun) box.append(btn("Inspect failed run", () => openNode(failedRun)));
+    if (s.planning_retry?.instance) {
+      box.append(btn("Open planning retry", () => openNode("workflow:" + s.planning_retry.instance)));
+    } else if (s.planning_retry?.available) {
+      const url = "actualizations/" + enc(s.id) + "/retry";
+      const button = btn("Retry planning", () => submit({ url, body: {}, planningRetry: true }));
+      button.id = "retry-planning";
+      button.dataset.url = url;
+      updatePlanningRetryButton(button);
+      box.append(button);
     }
     return box;
   }
@@ -797,7 +811,10 @@ function subjectDetail(n, s) {
     if (s.data?.result)
       box.append(el("h2", "Outcome"), markdown(s.data.result.outcome));
   } else if (n.kind === "run") {
-    box.append(el("p", s.provider ?? s.detail));
+    if (s.provider) box.append(el("p", s.provider));
+    if (s.detail && (s.state === "failed" || !s.provider)) {
+      box.append(el("h2", "Failure details"), el("p", s.detail));
+    }
     if (s.result)
       box.append(
         el("h2", "Result"),
@@ -918,6 +935,7 @@ async function refreshDetail() {
 }
 let submitting = null;
 const acknowledgedApprovals = new Set();
+const acknowledgedPlanningRetries = new Set();
 function updateApprovalButton(button = $("approve-draft")) {
   if (!button) return;
   const pending = submitting ?? read(sessionStorage, "pending", null);
@@ -942,6 +960,17 @@ function updateImplementationButton(button = $("implement-revision")) {
     ? submitting ? "Queuing implementation…" : "Implementation awaiting confirmation"
     : "Implement this revision";
 }
+function updatePlanningRetryButton(button = $("retry-planning")) {
+  if (!button) return;
+  const pending = submitting ?? read(sessionStorage, "pending", null);
+  const matches = pending?.url === button.dataset.url;
+  const acknowledged = acknowledgedPlanningRetries.has(signature([project, button.dataset.url]));
+  const busy = matches && !!submitting && !acknowledged;
+  button.disabled = !!pending || acknowledged;
+  button.setAttribute("aria-busy", String(busy));
+  button.textContent = acknowledged ? "Planning retry queued" : busy ? "Queuing planning…"
+    : matches ? "Planning retry awaiting confirmation" : "Retry planning";
+}
 function retryBar() {
   const pending = read(sessionStorage, "pending", null);
   if (!pending) return;
@@ -953,6 +982,7 @@ function releaseSubmission(item) {
   submitting = null;
   updateApprovalButton();
   updateImplementationButton();
+  updatePlanningRetryButton();
   updateComposer();
 }
 async function submit(item) {
@@ -968,12 +998,17 @@ async function submit(item) {
   save(sessionStorage, "pending", item);
   updateApprovalButton();
   updateImplementationButton();
+  updatePlanningRetryButton();
   updateComposer();
   try {
     const receipt = await request(item.url, item.body);
     if (item.url.endsWith("/approve")) {
       acknowledgedApprovals.add(signature([projectAtSubmit, item.url, item.body.expected]));
       updateApprovalButton();
+    }
+    if (item.planningRetry) {
+      acknowledgedPlanningRetries.add(signature([projectAtSubmit, item.url]));
+      updatePlanningRetryButton();
     }
     if (busy) await busy;
     if (project !== projectAtSubmit) return;
@@ -1000,7 +1035,8 @@ async function submit(item) {
         else $("brief").value = "";
       }
     }
-    notice(item.url === "implementations" ? "Implementation queued." : "");
+    notice(item.planningRetry ? "Planning retry queued."
+      : item.url === "implementations" ? "Implementation queued." : "");
     // The write is acknowledged. A slow read should never hold the submit lock.
     releaseSubmission(item);
     await refresh();
@@ -1008,6 +1044,8 @@ async function submit(item) {
       await openNode("interview:" + item.id);
     if (item.url === "implementations" && project === projectAtSubmit && selected === selectionAtSubmit)
       await openNode("workflow:" + receipt.id);
+    if (item.planningRetry && project === projectAtSubmit && selected === selectionAtSubmit)
+      await openNode("workflow:" + receipt.instance);
   } catch (e) {
     if (project !== projectAtSubmit) return;
     if ([400, 404, 409, 413, 422].includes(e.status)) {

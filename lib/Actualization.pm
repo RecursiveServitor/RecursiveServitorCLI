@@ -107,9 +107,10 @@ sub transition {
     return {instance=>$i->{id},event=>$edge};
 }
 sub all_refs {
-    my ($i) = @_;
+    my ($i,$history) = @_;
+    $history //= [call('workflow','transition','history','--id',$i->{id})];
     my %refs=%{$i->{refs}};
-    for my $edge (call('workflow','transition','history','--id',$i->{id})) {
+    for my $edge (@$history) {
         @refs{keys %{$edge->{refs}}} = values %{$edge->{refs}};
     }
     return \%refs;
@@ -258,29 +259,46 @@ sub latest_batch {
     return $batch;
 }
 
+sub planning_retryable {
+    my ($instance,$last) = @_;
+    return $instance->{definition} eq $parent && $last
+        && (($instance->{state} eq 'blocked' && $last->{source} eq 'planning' && $last->{name} eq 'execution_failed')
+            || ($instance->{state} eq 'rejected' && $last->{source} eq 'admitting' && $last->{name} eq 'reject'));
+}
+
+sub retry_conflict {
+    my ($reason) = @_;
+    if ($ENV{SERVITOR_API_ERRORS}) {
+        print STDERR "$reason\n";
+        exit 67;
+    }
+    die "$reason\n";
+}
+
 sub retry_planning {
     my ($id) = @_;
     my @instances = call('workflow','instance','list');
     my %instance = map { $_->{id}=>$_ } @instances;
     my $old = $instance{$id};
-    die "Unknown actualization batch\n" unless $old && $old->{definition} eq $parent;
+    unless ($old && $old->{definition} eq $parent) {
+        exit 44 if $ENV{SERVITOR_API_ERRORS};
+        die "Unknown actualization batch\n";
+    }
     my $retry = retry_id($id);
     return {instance=>$retry,retry_of=>$id} if $instance{$retry};
     my $last = [call('workflow','transition','history','--id',$id)]->[-1];
-    die "Only a failed or rejected planning attempt can be retried\n" unless $last
-        && (($old->{state} eq 'blocked' && $last->{source} eq 'planning' && $last->{name} eq 'execution_failed')
-            || ($old->{state} eq 'rejected' && $last->{source} eq 'admitting' && $last->{name} eq 'reject'));
+    retry_conflict("Only a failed or rejected planning attempt can be retried") unless planning_retryable($old,$last);
     my $r = $old->{refs};
     my $cfg = configuration();
-    die "Project no longer authorizes this delivery\n" unless authorized_policy($cfg,$r);
+    retry_conflict("Project no longer authorizes this delivery") unless authorized_policy($cfg,$r);
     my $spec = one('telos','spec','show','--id',$r->{spec_id});
-    die "The specification or delivery source changed; inspect current delivery before retrying\n"
+    retry_conflict("The specification or delivery source changed. Inspect the current delivery before retrying.")
         unless $spec->{revision} == $r->{spec_revision}
-            && TelosObligations::git_commit($r->{target}) eq $r->{base_commit};
+            && (TelosObligations::head($r->{target}) // '') eq $r->{base_commit};
     my $pending = snapshot_gaps({spec_id=>$r->{spec_id}},$spec,$r->{base_commit});
-    die "Obligation evidence changed; inspect current delivery before retrying\n"
+    retry_conflict("Obligation evidence changed. Inspect current delivery before retrying.")
         unless TelosObligations::digest($pending) eq TelosObligations::digest(read_json($r->{gaps}));
-    die "A delivery is already active for this target\n" if grep {
+    retry_conflict("A delivery is already active for this target") if grep {
         $_->{definition} eq $parent && $_->{refs}{target} eq $r->{target} && !is_terminal($_)
     } @instances;
     my $active = work_snapshot(open_work($r->{spec_id},\@instances));

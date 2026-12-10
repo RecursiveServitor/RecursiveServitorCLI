@@ -71,8 +71,8 @@ for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.sta
 for my $r (rows('workflow',"SELECT instance,name,ref FROM instance_refs WHERE project=$project AND (ref LIKE 'telos:spec:%' OR ref LIKE 'telos:work:%')")) {
     edge($r->{ref},$instances{$r->{instance}},$r->{name});
 }
-for my $r (rows('workflow',"SELECT instance,ref FROM instance_refs WHERE project=$project AND name='parent'")) {
-    edge($instances{$r->{ref}},$instances{$r->{instance}},'planned');
+for my $r (rows('workflow',"SELECT instance,name,ref FROM instance_refs WHERE project=$project AND name IN ('parent','retry_of')")) {
+    edge($instances{$r->{ref}},$instances{$r->{instance}},$r->{name} eq 'parent' ? 'planned' : 'retried as');
 }
 for my $r (rows('workflow',"SELECT r.instance,p.value predecessor FROM instance_refs r
     JOIN json_each(CASE WHEN json_valid(r.ref) THEN r.ref ELSE '[]' END) p
@@ -170,7 +170,13 @@ if (defined $selected) {
     } elsif ($kind eq 'workflow') {
         ($record)=TelosInterview::rows('workflow','instance','show','--id',$id);
         if ($record->{definition} eq $Actualization::parent || $record->{definition} eq $Actualization::child) {
-            $record->{progress}=Actualization::all_refs($record);
+            my @history = TelosInterview::rows('workflow','transition','history','--id',$id);
+            $record->{progress}=Actualization::all_refs($record,\@history);
+            if (Actualization::planning_retryable($record,$history[-1])) {
+                my $retry = Actualization::retry_id($id);
+                $record->{planning_retry} = exists $nodes{"workflow:$retry"}
+                    ? {instance=>$retry} : {available=>JSON::PP::true};
+            }
         }
     } elsif ($kind eq 'evidence') {
         ($record)=grep { $_->{id} eq $id } TelosInterview::rows('telos','evidence','list','--work-id',$n->{work_id});

@@ -137,6 +137,8 @@ Run `define` for every applicable criterion on the new revision, even when reusi
 
 ## Retry a failed planning attempt
 
+In the web canvas, open the published specification and choose **Open delivery workflow**. Select **Retry planning** on the blocked or rejected workflow. The canvas opens the replacement and keeps the original available for inspection. Use **Inspect failed run** to see the run and its recorded failure reference when available. The controller picks up the queued attempt when running.
+
 If the planner's executor failed or its plan was rejected before Work was created, find the blocked or rejected actualization instance with `servitor workflow instance list`. Use the actualization instance ID, which starts with `actualization-`.
 
 ```sh
