@@ -1058,6 +1058,45 @@ try {
   await menu.click();
   const menuBounds = await progressPage.locator("#visibility-options").boundingBox();
   assert.ok(menuBounds.y >= 0 && menuBounds.y + menuBounds.height <= 480);
+  const movement = await progressPage.evaluate(async () => {
+    const node = document.querySelector('[data-key="workflow:track-9"]');
+    const checkbox = document.querySelector('#visibility-options input[value="completed"]');
+    const key = "telos:visibility-fixture:layout";
+    const top = () => Number.parseFloat(node.style.top);
+    const start = top();
+    checkbox.click();
+    const immediate = top();
+    const end = JSON.parse(localStorage.getItem(key)).positions[node.dataset.key].y;
+    const samples = [];
+    let connected = true;
+    const started = performance.now();
+    while (performance.now() - started < 340) {
+      await new Promise(requestAnimationFrame);
+      const y = top();
+      samples.push(y);
+      const x = Number.parseFloat(node.style.left);
+      connected &&= [...document.querySelectorAll("#edges path")].some((edge) => {
+        if (edge.textContent !== "planned") return false;
+        const tip = edge.getPointAtLength(edge.getTotalLength());
+        return [[x, y + node.offsetHeight / 2], [x + node.offsetWidth, y + node.offsetHeight / 2],
+          [x + node.offsetWidth / 2, y], [x + node.offsetWidth / 2, y + node.offsetHeight]].some(
+          ([portX, portY]) => Math.hypot(tip.x - portX, tip.y - portY) < 0.2,
+        );
+      });
+    }
+    return { start, immediate, end, samples, connected };
+  });
+  assert.equal(movement.immediate, movement.start);
+  assert.notEqual(movement.start, movement.end);
+  assert.ok(movement.samples.some((y) => y !== movement.start && y !== movement.end));
+  assert.equal(movement.samples.at(-1), movement.end);
+  assert.equal(movement.connected, true);
+  await progressPage.emulateMedia({ reducedMotion: "reduce" });
+  await filter("Completed").check();
+  assert.equal(await track(9).evaluate((node) => Number.parseFloat(node.style.top)),
+    await progressPage.evaluate(() => JSON.parse(localStorage.getItem("telos:visibility-fixture:layout"))
+      .positions["workflow:track-9"].y));
+  await progressPage.emulateMedia({ reducedMotion: "no-preference" });
   await filter("Pending").uncheck();
   await filter("Blocked").uncheck();
   await filter("Completed").uncheck();
@@ -1089,7 +1128,7 @@ try {
   await progressPage.close();
 
   console.log(
-    "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, workflow decisions, prerequisite status and focus, canvas notifications and node colors, saved automatic layout, and progress and filters across ten parallel tracks",
+    "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, workflow decisions, prerequisite status and focus, canvas notifications and node colors, saved automatic layout, and animated visibility reflow and progress across ten parallel tracks",
   );
 } finally {
   await browser?.close();

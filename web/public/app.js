@@ -9,11 +9,13 @@ const canvas = $("canvas"),
   pendingRetry = $("pending-retry"),
   retryHome = pendingRetry.parentElement,
   visibilityControl = $("visibility");
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const defaultVisibility = { active: false, activity: false, pending: true, blocked: true, completed: true, cancelled: true };
 let graph = { nodes: [], edges: [] },
   project = "",
   positions = {},
   view,
+  layoutMotion = null,
   selected = "",
   current = null,
   detailToken = 0,
@@ -129,16 +131,72 @@ function fold(title, content) {
 function loc(n) {
   return positions[n] ?? { x: 0, y: 0 };
 }
+function displayPosition(key) {
+  return layoutMotion?.positions.get(key) ?? loc(key);
+}
 function camera() {
+  const visual = layoutMotion?.view ?? view;
   world.style.transform =
-    "translate(" + view.x + "px," + view.y + "px) scale(" + view.z + ")";
+    "translate(" + visual.x + "px," + visual.y + "px) scale(" + visual.z + ")";
   world.classList.toggle("overview", view.z < 0.6);
-  $("zoom").value = Math.round(view.z * 100) + "%";
+  $("zoom").value = Math.round(visual.z * 100) + "%";
+}
+function stopLayoutMotion(keepCurrent = false) {
+  if (!layoutMotion) return;
+  cancelAnimationFrame(layoutMotion.frame);
+  if (keepCurrent) {
+    for (const [key, point] of layoutMotion.positions) positions[key] = point;
+    view = layoutMotion.view;
+    remember();
+  }
+  layoutMotion = null;
+}
+function drawGeometry() {
+  for (const button of $("nodes").children) {
+    const { x, y } = displayPosition(button.dataset.key);
+    button.style.left = x + "px";
+    button.style.top = y + "px";
+  }
+  for (const retry of $("node-retries").children) {
+    const { x, y } = displayPosition(retry.dataset.node);
+    retry.style.left = x + retry.nodeWidth - 8 + "px";
+    retry.style.top = y + "px";
+  }
+  camera();
+  drawEdges();
+}
+function moveLayout(from, startView) {
+  stopLayoutMotion();
+  const tweens = new Map([...from].filter(([key, point]) =>
+    shown.has(key) && (loc(key).x !== point.x || loc(key).y !== point.y)));
+  const endView = view;
+  if (reducedMotion.matches || (!tweens.size &&
+    startView.x === endView.x && startView.y === endView.y && startView.z === endView.z)) return;
+  const motion = layoutMotion = { positions: tweens, view: startView, frame: 0 };
+  const start = performance.now();
+  function animate(now) {
+    if (reducedMotion.matches || now >= start + 260) {
+      layoutMotion = null;
+    } else {
+      const t = 1 - (1 - Math.max(0, now - start) / 260) ** 3;
+      const lerp = (a, b) => a + (b - a) * t;
+      for (const [key] of tweens) {
+        const a = from.get(key), b = loc(key);
+        tweens.set(key, { x: lerp(a.x, b.x), y: lerp(a.y, b.y) });
+      }
+      motion.view = { x: lerp(startView.x, endView.x), y: lerp(startView.y, endView.y), z: lerp(startView.z, endView.z) };
+      motion.frame = requestAnimationFrame(animate);
+    }
+    drawGeometry();
+  }
+  motion.frame = requestAnimationFrame(animate);
 }
 function remember() {
   save(localStorage, "layout", { positions, view });
 }
 function focusNode(k) {
+  stopLayoutMotion(true);
+  drawGeometry();
   const p = loc(k);
   const top = canvas.getBoundingClientRect().top;
   const width = panel.hidden || innerWidth <= 700
@@ -153,6 +211,7 @@ function focusNode(k) {
   remember();
 }
 function zoom(f, x = canvas.clientWidth / 2, y = canvas.clientHeight / 2) {
+  stopLayoutMotion(true);
   const z = Math.max(0.22, Math.min(2, view.z * f)),
     r = z / view.z;
   view = { x: x - (x - view.x) * r, y: y - (y - view.y) * r, z };
@@ -169,10 +228,13 @@ function fit() {
         if (e.to === k && shown.has(e.from)) keys.add(e.from);
       }
   }
-  fitNodes(keys);
+  stopLayoutMotion();
+  view = fittedView(keys);
+  drawGeometry();
+  remember();
 }
-function fitNodes(keys) {
-  if (!keys.size) return;
+function fittedView(keys) {
+  if (!keys.size) return view;
   const pts = [...keys].map(loc);
   const xs = pts.map((p) => p.x),
     ys = pts.map((p) => p.y);
@@ -188,9 +250,7 @@ function fitNodes(keys) {
       : composer.getBoundingClientRect().top,
     ch = overlayTop - canvas.getBoundingClientRect().top;
   const z = Math.max(0.22, Math.min(1.25, (cw - 52) / w, (ch - 60) / h));
-  view = { x: (cw - w * z) / 2 - x * z, y: (ch - h * z) / 2 - y * z, z };
-  camera();
-  remember();
+  return { x: (cw - w * z) / 2 - x * z, y: (ch - h * z) / 2 - y * z, z };
 }
 function autoLayout() {
   const keys = [...shown].sort();
@@ -253,8 +313,6 @@ function autoLayout() {
       y += height + 36;
     }
   }
-  draw();
-  fitNodes(shown);
 }
 function place() {
   const todo = new Set([...shown].filter((k) => !Object.hasOwn(positions, k)));
@@ -300,7 +358,7 @@ function drawEdges() {
   const bounds = new Map(
     Array.from($("nodes").children, (button) => {
       const key = button.dataset.key;
-      const { x, y } = loc(key);
+      const { x, y } = displayPosition(key);
       const halfWidth = button.offsetWidth / 2,
         halfHeight = button.offsetHeight / 2;
       return [
@@ -480,7 +538,8 @@ function addRunningOutline(button) {
   outline.append(path);
   button.append(outline);
 }
-function draw() {
+function draw(arrange) {
+  const previous = shown;
   index = new Map(graph.nodes.map((n) => [n.key, n]));
   const decisions = graph.nodes.filter((n) => n.decision && !n.archived);
   const waiting = $("decision-activity");
@@ -489,6 +548,10 @@ function draw() {
   waiting.replaceChildren(...decisions.map((n) => btn(n.title, () => openNode(n.key))));
   const { running, traces } = activity;
   shown = new Set(graph.nodes.filter((node) => nodeVisible(node, running, activity.waiting)).map((node) => node.key));
+  const reflow = arrange === "always" || (arrange === "visibility" &&
+    (previous.size !== shown.size || [...shown].some((key) => !previous.has(key))));
+  const from = reflow ? new Map([...previous].map((key) => [key, { ...displayPosition(key) }])) : null;
+  const startView = layoutMotion?.view ?? view;
   const highlighted = new Set(traces.flatMap(({ source, owners }) =>
     shown.has(source) ? [source] : owners.filter((key) => shown.has(key))));
   updateProgress(running, activity.waiting);
@@ -539,8 +602,6 @@ function draw() {
       p.y = briefAnchor.y - b.offsetHeight / 2;
       briefAnchor = null;
     }
-    b.style.left = p.x + "px";
-    b.style.top = p.y + "px";
     if (n.retry?.available && !retryPlaced.has(n.retry.action)) {
       let retry = existingRetries.get(k);
       existingRetries.delete(k);
@@ -552,8 +613,7 @@ function draw() {
         retryLayer.append(retry);
       }
       retry.setAttribute("aria-label", "Retry " + n.title);
-      retry.style.left = (p.x + b.offsetWidth - 8) + "px";
-      retry.style.top = p.y + "px";
+      retry.nodeWidth = b.offsetWidth;
       retryPlaced.add(n.retry.action);
     }
   }
@@ -562,12 +622,17 @@ function draw() {
     nodeResize.unobserve(b);
     b.remove();
   }
-  camera();
-  drawEdges();
   $("tools").hidden = !graph.nodes.some((n) => !n.archived);
   composer.toggleAttribute("data-docked", graph.nodes.length > 0);
   composer.hidden = false;
   updateComposer();
+  if (reflow) {
+    autoLayout();
+    view = fittedView(shown);
+    moveLayout(from, startView);
+    remember();
+  }
+  drawGeometry();
 }
 function closePanel() {
   selected = "";
@@ -1483,13 +1548,13 @@ $("close").onclick = closePanel;
 $("minus").onclick = () => zoom(0.8);
 $("plus").onclick = () => zoom(1.25);
 $("fit").onclick = fit;
-$("auto-layout").onclick = autoLayout;
+$("auto-layout").onclick = () => draw("always");
 visibilityControl.onchange = (event) => {
   const input = event.target;
   if (input.type !== "checkbox" || !Object.hasOwn(defaultVisibility, input.value)) return;
   visibility[input.value] = input.checked;
   save(localStorage, "visibility", visibility);
-  draw();
+  draw("visibility");
 };
 document.addEventListener("pointerdown", (event) => {
   if (visibilityControl.open && !visibilityControl.contains(event.target))
@@ -1501,6 +1566,7 @@ canvas.onwheel = (e) => {
 };
 canvas.onpointerdown = (e) => {
   if (e.button !== 0) return;
+  stopLayoutMotion(true);
   const node = e.target.closest(".node");
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pointers.size === 2) {
@@ -1642,6 +1708,7 @@ async function refresh() {
         first = next.project !== project;
       graph = next;
       if (first) {
+        stopLayoutMotion();
         if (project) {
           history.replaceState(null, "", location.pathname);
           selected = "";
