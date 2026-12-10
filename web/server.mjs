@@ -70,6 +70,7 @@ function call(args, input = "") {
             "The decision conflicts with the recorded visit.",
           ],
           65: [422, "git_required", "Implementation requires a Git checkout with an existing commit."],
+          66: [422, "actualization_enabled", "Servitor plans work for this spec automatically from its obligations."],
           75: [503, "busy", "Project storage is busy. Retry this request."],
           78: [
             503,

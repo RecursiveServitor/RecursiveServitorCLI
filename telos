@@ -15,6 +15,7 @@ Usage: servitor telos COMMAND [options]
   graph [--node KEY]     Read the project canvas or one subject.
   interview {start|show|answer|request-changes|approve|archive} [options] (see interview --help)
   implement --spec-id SPEC --spec-revision REV --operation-id UUID
+  obligation {define|list|assess} [options] (see obligation --help)
   spec receipt --operation-id ID
   spec publish [--title TITLE | --id SPEC --expected REV] --body-file PATH [--operation-id ID]
   spec list
@@ -68,6 +69,10 @@ if (@ARGV && $ARGV[0] eq 'interview') {
 if (@ARGV && $ARGV[0] eq 'implement') {
     shift @ARGV;
     exec $^X, "$FindBin::Bin/lib/telos-implement", @ARGV or die $!;
+}
+if (@ARGV && $ARGV[0] eq 'obligation') {
+    shift @ARGV;
+    exec $^X, "$FindBin::Bin/lib/telos-obligation", @ARGV or die $!;
 }
 if (@ARGV && ($ARGV[0] eq '-h' || $ARGV[0] eq '--help' || $ARGV[-1] eq '--help')) {
     print $help;

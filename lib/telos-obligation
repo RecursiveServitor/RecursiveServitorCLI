@@ -1,0 +1,46 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use Getopt::Long qw(GetOptions :config no_auto_abbrev no_ignore_case);
+use JSON::PP;
+use TelosObligations;
+
+my $usage = <<'HELP';
+Usage: servitor telos obligation COMMAND [options]
+  define --spec-id SPEC --revision REV --id ID --scope SCOPE --criterion TEXT
+  list --spec-id SPEC --revision REV [--source COMMIT]
+  assess --spec-id SPEC --revision REV --id ID --source COMMIT --status STATUS --evidence REF --operation-id OP
+HELP
+my $cmd = shift // '';
+if ($cmd eq '--help' || $cmd eq '-h') { print $usage; exit }
+my ($spec,$rev,$id,$scope,$criterion,$source,$status,$evidence,$operation);
+GetOptions('spec-id=s'=>\$spec,'revision=s'=>\$rev,'id=s'=>\$id,'scope=s'=>\$scope,'criterion=s'=>\$criterion,
+    'source=s'=>\$source,'status=s'=>\$status,'evidence=s'=>\$evidence,'operation-id=s'=>\$operation)
+    && !@ARGV && defined($spec) && defined($rev) && $rev =~ /\A[1-9][0-9]{0,17}\z/ or die $usage;
+umask 0077;
+if ($cmd eq 'define') {
+    require Encode;
+    print encode_json(TelosObligations::define($spec,$rev,$id,Encode::decode_utf8($criterion // ''),Encode::decode_utf8($scope // ''))),"\n";
+} elsif ($cmd eq 'list' || $cmd eq 'assess') {
+    $source //= TelosObligations::git_commit('HEAD') if $cmd eq 'list';
+    my $rows = TelosObligations::projection($spec,$rev,$source);
+    if ($cmd eq 'list') {
+        my %coverage;
+        if (@$rows) {
+            for my $i (TelosInterview::rows('workflow','instance','list','--active')) {
+                next unless $i->{definition} eq 'telos-planned-work' && $i->{state} ne 'blocked'
+                    && $i->{refs}{spec} eq "telos:spec:$spec:$rev";
+                my $ids = decode_json($i->{refs}{obligations});
+                push @{$coverage{$_}},$i->{refs}{work} for @$ids;
+            }
+        }
+        print encode_json({%$_,active_work=>$coverage{$_->{obligation}} // []}),"\n" for @$rows;
+    }
+    else {
+        my ($obligation) = grep { defined($id) && $_->{obligation} eq $id } @$rows;
+        die "Unknown obligation\n" unless $obligation;
+        print encode_json(TelosObligations::assess($obligation,$source,$status // '',$evidence,$operation)),"\n";
+    }
+} else { die $usage }

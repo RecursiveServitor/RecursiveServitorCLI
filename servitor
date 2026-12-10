@@ -19,6 +19,7 @@ use StateDB;
 use TaskWorkspace;
 use TelosInterview ();
 use TelosDelivery ();
+use Actualization ();
 use ProviderCommand;
 
 my $help = <<'HELP';
@@ -150,7 +151,7 @@ sub policy {
     my $id = sql_text($instance->{id});
     my $saved = rows("SELECT policy FROM instance_policy WHERE project=$project AND instance=$id;")->[0];
     return $json->decode($saved->{policy}) if $saved;
-    my $config = TelosInterview::policy($instance) // TelosDelivery::policy($instance);
+    my $config = TelosInterview::policy($instance) // TelosDelivery::policy($instance) // Actualization::policy($instance);
     unless ($config) {
         return unless defined $opt{policy};
         my $path = abs_path($opt{policy}) // die "Cannot resolve policy path\n";
@@ -301,6 +302,9 @@ sub prepare {
     if (defined $stage->{publish_ref}) {
         die "Publication requires a mapping for integrated\n" unless exists $stage->{outcomes}{integrated};
         $data->{publication} = build_publication($stage,$history,\%refs,$work);
+        die "Actualization target advanced since the planning snapshot\n"
+            if $instance->{definition} eq $Actualization::parent
+            && $data->{publication}{expected} ne $instance->{refs}{base_commit};
         if (defined(my $edge = $stage->{outcomes}{integrated})) {
             my ($transition) = grep { $_->{name} eq $edge } @{component('workflow','transition','list','--id',$instance->{id})};
             my %available = map { $_ => 1 } qw(candidate integrated_commit verification);
@@ -317,11 +321,13 @@ sub prepare {
         my $existing = rows("SELECT 1 FROM task_workspaces WHERE project=$project AND task=$tid")->[0];
         unless ($existing) {
             my $cfg = TaskWorkspace::configuration();
-            my $source = $instance->{definition} eq $TelosDelivery::definition ? $instance->{refs}{base_commit}
+            my $actualizing = $instance->{definition} eq $Actualization::parent || $instance->{definition} eq $Actualization::child;
+            my $source = $actualizing ? $refs{base_commit}
+                : $instance->{definition} eq $TelosDelivery::definition ? $instance->{refs}{base_commit}
                 : defined $cfg->{source_ref} ? $refs{$cfg->{source_ref}} // die "Missing workspace source reference\n"
                 : $cfg->{source};
             $cfg->{source} = $source;
-            my $resume = $instance->{definition} ne $TelosDelivery::definition && defined($cfg->{revision_ref})
+            my $resume = !$actualizing && $instance->{definition} ne $TelosDelivery::definition && defined($cfg->{revision_ref})
                 ? $refs{$cfg->{revision_ref}} // die "Missing workspace checkpoint reference\n" : undef;
             $workspace_sql = "INSERT INTO task_workspaces(project,task,config,revision) VALUES($project,$tid," . payload($cfg) . "," . sql_text($resume) . ");";
         }
@@ -451,7 +457,8 @@ sub finish_workspace_use {
         die "Reported candidate disagrees with workspace checkpoint\n" if defined($reported) && $reported ne $receipt->{revision};
         $d->{result}{refs}{candidate} = $receipt->{revision};
     }
-    if ($next eq 'result_recorded' && $d->{definition} eq $TelosDelivery::definition
+    if ($next eq 'result_recorded' && (grep { ($d->{definition} // '') eq $_ }
+            ($TelosDelivery::definition,$Actualization::parent,$Actualization::child))
         && ($d->{visit} eq 'testing' || $d->{visit} eq 'reviewing')
         && $d->{result}{outcome} ne 'executor_error') {
         my $candidate_tree = git_value('rev-parse','--verify',$d->{refs}{candidate} . '^{tree}');
@@ -502,6 +509,11 @@ sub advance {
     my ($state,$d,$id) = @{$action}{qw(state data id)};
     my $current = $instance->{sequence} == $action->{sequence} && $state ne 'discarding';
     my $run_dir = "$directory/launches/$id";
+    if ($current && ($state eq 'prepared' || $state eq 'launch_requested')
+        && ($instance->{definition} eq $Actualization::parent || $instance->{definition} eq $Actualization::child)) {
+        die "Project no longer authorizes this actualization request\n"
+            unless Actualization::authorized($instance->{refs});
+    }
 
     if ($state eq 'release_abandoned_effect') {
         component('workflow','transition','release','--id',$action->{instance},'--expected',$action->{sequence},
@@ -819,6 +831,12 @@ sub step {
         return $result if $result;
     }
     my $all = actions('1');
+    my $reconciled = eval {
+        my $cfg = Actualization::configuration();
+        $cfg ? Actualization::reconcile($cfg,component('workflow','instance','list')) : undef;
+    };
+    my $planning_error = $@;
+    return $reconciled if $reconciled;
     my %exists = map { ($_->{instance} . "\0" . $_->{sequence}) => 1 } @$all;
     for my $instance (@{component('workflow','instance','list','--active')}) {
         next if $exists{$instance->{id} . "\0" . $instance->{sequence}};
@@ -840,6 +858,10 @@ sub step {
     }
     my $cleanup = cleanup_workspace();
     return $cleanup if $cleanup;
+    if ($planning_error) {
+        chomp $planning_error;
+        return {status=>'waiting',blocker=>$planning_error};
+    }
     return {status => (grep { $_->{state} !~ /\A(?:applied|recorded|superseded)\z/ } @$all)
         ? 'waiting' : 'idle'};
 }
@@ -906,7 +928,7 @@ if ($command eq 'status') {
                 sleep $interval unless $stop;
                 next;
             }
-            line($result) unless $result->{status};
+            line($result) if !$result->{status} || $result->{blocker};
             sleep $interval if !$stop && ($result->{status} || $result->{event} eq 'blocked');
         }
     }

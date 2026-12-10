@@ -1,0 +1,29 @@
+{
+  "initial":"planning",
+  "states":["planning","admitting","materializing","executing","testing","reviewing","integrating","done","blocked","rejected","observed","cancelled"],
+  "terminal":["done","blocked","rejected","observed","cancelled"],
+  "transitions":[
+    {"from":"planning","name":"propose","to":"admitting","requires":["plan"]},
+    {"from":"planning","name":"execution_failed","to":"blocked","requires":["failure"]},
+    {"from":"admitting","name":"admit","to":"materializing","requires":["manifest"]},
+    {"from":"admitting","name":"reject","to":"rejected","requires":["reason"]},
+    {"from":"materializing","name":"activate","to":"executing","requires":[]},
+    {"from":"executing","name":"observe","to":"observed","requires":[]},
+    {"from":"executing","name":"block","to":"blocked","requires":["reason"]},
+    {"from":"executing","name":"assembled","to":"testing","requires":["candidate","work"]},
+    {"from":"testing","name":"tests_passed","to":"reviewing","requires":["candidate","report"]},
+    {"from":"testing","name":"tests_failed","to":"blocked","requires":["candidate","report"]},
+    {"from":"testing","name":"execution_failed","to":"blocked","requires":["failure"]},
+    {"from":"reviewing","name":"approve","to":"integrating","requires":["candidate","verdict"]},
+    {"from":"reviewing","name":"request_changes","to":"blocked","requires":["candidate","findings"]},
+    {"from":"reviewing","name":"execution_failed","to":"blocked","requires":["failure"]},
+    {"from":"integrating","name":"record_integration","to":"done","requires":["candidate","integrated_commit","verification"]},
+    {"from":"planning","name":"cancel","to":"cancelled","requires":["reason"]},
+    {"from":"admitting","name":"cancel","to":"cancelled","requires":["reason"]},
+    {"from":"materializing","name":"cancel","to":"cancelled","requires":["reason"]},
+    {"from":"executing","name":"cancel","to":"cancelled","requires":["reason"]},
+    {"from":"testing","name":"cancel","to":"cancelled","requires":["reason"]},
+    {"from":"reviewing","name":"cancel","to":"cancelled","requires":["reason"]},
+    {"from":"integrating","name":"cancel","to":"cancelled","requires":["reason"]}
+  ]
+}

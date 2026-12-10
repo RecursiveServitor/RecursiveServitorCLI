@@ -701,6 +701,17 @@ function renderInterview(n, s) {
 }
 function subjectDetail(n, s) {
   const box = el("div");
+  if (s.progress && ["telos-actualization", "telos-planned-work"].includes(s.definition)) {
+    box.append(el("p", readable(n.state), "meta"));
+    for (const [label, value] of [
+      ["Target", s.progress.target],
+      ["Integrated commit", s.progress.integrated_commit],
+      ["Outcome", s.progress.reason ?? s.progress.report],
+    ]) {
+      if (value) box.append(el("h2", label), el("p", value));
+    }
+    return box;
+  }
   if (s.definition === "telos-implementation") {
     box.append(el("p", readable(n.state), "meta"));
     box.append(el("h2", "Delivery branch"), el("code", s.refs.delivery_branch.replace(/^refs\/heads\//, "")));
@@ -823,7 +834,8 @@ async function refreshDetail() {
       implement.dataset.revision = n.revision;
       updateImplementationButton(implement);
       const actions = el("div", null, "buttons");
-      actions.append(implement, btn("Revise specification", () => reviseSpec(n)));
+      if (!n.actualization) actions.append(implement);
+      actions.append(btn("Revise specification", () => reviseSpec(n)));
       detail.append(
         el("p", "Revision " + s.revision, "meta"),
         actions,

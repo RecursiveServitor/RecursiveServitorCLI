@@ -8,6 +8,7 @@ use ProjectScope;
 use StateDB;
 use TelosInterview;
 use TelosDelivery;
+use Actualization ();
 use JSON::PP;
 use File::Basename qw(basename);
 use Digest::SHA qw(sha256_hex);
@@ -20,6 +21,7 @@ $selected=decode_utf8($selected) if defined $selected;
 my $scope=ProjectScope::key();
 my $project=Runs::quote_sql($scope);
 my (%nodes,@edges,%instances,%seen);
+my $actualization = eval { Actualization::configuration() };
 sub rows {
     my ($db,$sql)=@_;
     my $path="$Runs::dir/$db.sqlite3";
@@ -39,7 +41,8 @@ sub edge {
 }
 for my $s (rows('telos',"SELECT s.id,s.title,r.revision,s.current_revision FROM specs s JOIN spec_revisions r ON s.id=r.spec_id WHERE s.project=$project ORDER BY s.created_at,r.revision")) {
     my ($id,$rev)=@$s{qw(id revision)};
-    my $key=node("telos:spec:$id:$rev",'spec',$s->{title},$rev==$s->{current_revision}?'published':'superseded',id=>$id,revision=>$rev);
+    my $key=node("telos:spec:$id:$rev",'spec',$s->{title},$rev==$s->{current_revision}?'published':'superseded',
+        id=>$id,revision=>$rev,($actualization && $actualization->{spec_id} eq $id ? (actualization=>JSON::PP::true) : ()));
     edge("telos:spec:$id:".($rev-1),$key,'revised') if $rev>1;
 }
 for my $w (rows('telos',"SELECT id,revision,current_revision,spec_id,spec_revision,state,ref,substr(instructions,1,100) AS title FROM telos_work WHERE project=$project ORDER BY created_at,revision")) {
@@ -54,6 +57,7 @@ for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.sta
     my $id=$r->{id};
     my $kind=$r->{definition} eq 'telos-interview'?'interview':'workflow';
     my $state=$r->{definition} eq $TelosDelivery::definition && $r->{state} eq 'defining_work' ? 'queued' : $r->{state};
+    $state='waiting' if $r->{definition} eq 'telos-planned-work' && $state eq 'awaiting_inputs';
     my $key=node("$kind:$id",$kind,$r->{title}//$r->{definition},$state,id=>$id,sequence=>$r->{sequence});
     $instances{$id}=$key;
     if ($kind eq 'interview') {
@@ -63,6 +67,14 @@ for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.sta
 }
 for my $r (rows('workflow',"SELECT instance,name,ref FROM instance_refs WHERE project=$project AND (ref LIKE 'telos:spec:%' OR ref LIKE 'telos:work:%')")) {
     edge($r->{ref},$instances{$r->{instance}},$r->{name});
+}
+for my $r (rows('workflow',"SELECT instance,ref FROM instance_refs WHERE project=$project AND name='parent'")) {
+    edge($instances{$r->{ref}},$instances{$r->{instance}},'planned');
+}
+for my $r (rows('workflow',"SELECT r.instance,p.value predecessor FROM instance_refs r
+    JOIN json_each(CASE WHEN json_valid(r.ref) THEN r.ref ELSE '[]' END) p
+    WHERE r.project=$project AND r.name='dependencies'")) {
+    edge($instances{$r->{predecessor}},$instances{$r->{instance}},'prerequisite');
 }
 for my $r (rows('workflow',"SELECT r.instance,r.ref FROM transition_refs r
     JOIN transitions t USING(project,instance,sequence) JOIN instances i ON i.project=r.project AND i.id=r.instance
@@ -150,6 +162,9 @@ if (defined $selected) {
         $record->{sessions}=[TelosInterview::rows('run','sessions',$id)];
     } elsif ($kind eq 'workflow') {
         ($record)=TelosInterview::rows('workflow','instance','show','--id',$id);
+        if ($record->{definition} eq $Actualization::parent || $record->{definition} eq $Actualization::child) {
+            $record->{progress}=Actualization::all_refs($record);
+        }
     } elsif ($kind eq 'evidence') {
         ($record)=grep { $_->{id} eq $id } TelosInterview::rows('telos','evidence','list','--work-id',$n->{work_id});
     } elsif ($kind eq 'brief' || $kind eq 'draft' || $kind eq 'interview') {

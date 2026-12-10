@@ -12,6 +12,7 @@ use ProjectScope;
 use Runs;
 use TelosDelivery;
 use TelosInterview;
+use Actualization;
 
 my $usage = "Usage: servitor telos implement --spec-id SPEC --spec-revision REV --operation-id UUID\n";
 my ($spec,$rev,$operation,$help);
@@ -50,6 +51,11 @@ if ($prior) {
         die "Implementation operation already belongs to another spec revision\n";
     }
 } else {
+    my $configured = Actualization::configuration();
+    if ($configured && $configured->{spec_id} eq $spec) {
+        exit 66 if $ENV{SERVITOR_API_ERRORS};
+        die "The configured actualization loop plans this specification from its obligations\n";
+    }
     my $base = current_commit();
     my ($revision) = TelosInterview::rows('telos','spec','show','--id',$spec,'--revision',$rev);
     open my $uuid,'<','/proc/sys/kernel/random/uuid' or die "uuid: $!";
