@@ -152,8 +152,19 @@ sub authorized_policy {
     return same_providers($cfg,$refs);
 }
 
+sub retry_providers {
+    my ($instance) = @_;
+    my ($resume) = grep { $_->{name} eq 'resume_delivery' && exists $_->{refs}{retry_providers} }
+        reverse call('workflow','transition','history','--id',$instance->{id});
+    return $resume ? read_json($resume->{refs}{retry_providers}) : undef;
+}
+
 sub authorized {
-    my ($refs) = @_;
+    my ($refs,$instance) = @_;
+    my $batch = $refs->{parent} ? one('workflow','instance','show','--id',$refs->{parent}) : $instance;
+    if ($batch && !$refs->{admission} && (my $providers = retry_providers($batch))) {
+        $refs = {%$refs,providers=>refs_json($providers)};
+    }
     my $cfg = configuration();
     return unless authorized_policy($cfg,$refs);
     if ($refs->{admission}) {
@@ -162,8 +173,7 @@ sub authorized {
             && !rejection_reason($cfg,$a);
     }
     return 1 unless $refs->{parent};
-    my $parent = one('workflow','instance','show','--id',$refs->{parent});
-    return $parent->{state} eq 'executing';
+    return $batch->{state} eq 'executing';
 }
 sub git {
     my (@args) = @_;
@@ -210,6 +220,7 @@ sub all_refs {
     $history //= [call('workflow','transition','history','--id',$i->{id})];
     my %refs=%{$i->{refs}};
     for my $edge (@$history) {
+        delete @refs{qw(reason failure)} if $edge->{name} eq 'resume_delivery';
         @refs{keys %{$edge->{refs}}} = values %{$edge->{refs}};
     }
     return \%refs;
@@ -551,7 +562,7 @@ sub prepare_subscription {
 }
 
 sub reconcile_approvals {
-    my ($cfg,$instances,$pending) = @_;
+    my ($cfg,$instances,$pending,$held) = @_;
     my %instance = map { $_->{id} => $_ } @$instances;
     for my $a (@$pending) {
         my $i = latest_batch($a->{id},\%instance) or next;
@@ -570,7 +581,7 @@ sub reconcile_approvals {
             next if $i->{state} eq 'integrating' && reserved($i);
             return transition($i,'cancel',{reason=>$reason});
         }
-        my $receipt = reconcile_spec({%$cfg,spec_id=>$a->{spec_id}},$instances,$a);
+        my $receipt = reconcile_spec({%$cfg,spec_id=>$a->{spec_id}},$instances,$a,$held);
         return $receipt if $receipt;
     }
 
@@ -581,13 +592,13 @@ sub reconcile_approvals {
             if $reason && $a->{revision} != $a->{current_revision};
         next if $reason;
         next if grep { is_parent($_) && $_->{refs}{target} eq $a->{target} && !is_terminal($_) } @$instances;
-        return reconcile_spec({%$cfg,spec_id=>$a->{spec_id}},$instances,$a);
+        return reconcile_spec({%$cfg,spec_id=>$a->{spec_id}},$instances,$a,$held);
     }
     return;
 }
 
 sub reconcile {
-    my ($cfg,$instances,$pending) = @_;
+    my ($cfg,$instances,$pending,$held) = @_;
     my %instance = map { $_->{id} => $_ } @$instances;
     for my $i (@$instances) {
         next unless is_child($i) && !is_terminal($i);
@@ -597,15 +608,20 @@ sub reconcile {
             if $owner && $owner->{state} eq 'cancelled';
     }
     if (@$pending) {
-        my $receipt = reconcile_approvals($cfg,$instances,$pending);
+        my $receipt = reconcile_approvals($cfg,$instances,$pending,$held);
         return $receipt if $receipt;
     }
-    return reconcile_spec($cfg,$instances) if $cfg && !$cfg->{mode};
+    return reconcile_spec($cfg,$instances,undef,$held) if $cfg && !$cfg->{mode};
     return;
 }
 
+sub active_children {
+    my ($instances) = @_;
+    return grep { is_child($_) && $_->{state} ne 'awaiting_inputs' && !is_terminal($_) } @$instances;
+}
+
 sub reconcile_spec {
-    my ($cfg,$instances,$admission) = @_;
+    my ($cfg,$instances,$admission,$held) = @_;
     my %instance = map { $_->{id} => $_ } @$instances;
     my @parents = grep { is_parent($_) && $_->{refs}{spec_id} eq $cfg->{spec_id}
         && $_->{refs}{target} eq $cfg->{target}
@@ -672,16 +688,18 @@ sub reconcile_spec {
         return transition($i,'observe',{}) unless @{$m->{items}};
         my %by_id = map { $_->{id}=>$_ } @{$m->{items}};
         my @children = map { $instance{$_->{instance}} // die "Missing materialized Work instance\n" } @{$m->{items}};
-        my @active = grep { is_child($_) && $_->{state} ne 'awaiting_inputs' && !is_terminal($_) } @$instances;
+        my @active = active_children($instances);
+        my @dispatching = grep { !$held->{$_->{id}}{$_->{sequence}} } @active;
+        # Unsettled attempts retain their resource fences even when a worker slot is free.
         my %resources = map { $_=>1 } map { @{read_json($_->{refs}{resources})} } @active;
         for my $p (sort { $b->{priority}<=>$a->{priority} || $a->{id} cmp $b->{id} } @{$m->{items}}) {
             my $pending = $instance{$p->{instance}};
             next unless $pending->{state} eq 'awaiting_inputs';
             my @pre = map { $instance{$by_id{$_}{instance}} } @{$p->{requires}};
-            if (grep { is_terminal($_) && $_->{state} ne 'done' } @pre) {
+            if (grep { $_->{state} eq 'cancelled' } @pre) {
                 return transition($pending,'cancel',{reason=>'A required predecessor did not integrate'});
             }
-            next if @active >= $r->{parallel} || grep { $_->{state} ne 'done' } @pre;
+            next if @dispatching >= $r->{parallel} || grep { $_->{state} ne 'done' } @pre;
             next if grep { $resources{$_} } @{$p->{resources}};
             my @tips = map { all_refs($_)->{integrated_commit} // die "Missing prerequisite integration receipt\n" } @pre;
             my $branch = TelosDelivery::target($p->{instance});
@@ -691,7 +709,7 @@ sub reconcile_spec {
                 ? transition($pending,'verify_source',{base_commit=>$base,candidate=>$base})
                 : transition($pending,'start_work',{base_commit=>$base});
         }
-        next if grep { !is_terminal($_) } @children;
+        next if grep { !is_terminal($_) || $_->{state} eq 'blocked' } @children;
         if (my @failed = grep { $_->{state} ne 'done' } @children) {
             my $reason = 'At least one Work item did not integrate';
             $reason .= ': ' . join('; ',map {

@@ -65,7 +65,7 @@ for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.sta
     my $state=$r->{definition} eq $TelosDelivery::definition && $r->{state} eq 'defining_work' ? 'queued' : $r->{state};
     $state='waiting' if ($r->{definition} eq 'telos-planned-work' || ($r->{delivery_role}//'') eq 'work') && $state eq 'awaiting_inputs';
     my $key=node("$kind:$id",$kind,$r->{title}//$r->{definition},$state,id=>$id,sequence=>$r->{sequence},
-        (defined $r->{delivery_role} ? (delivery_role=>$r->{delivery_role}) : ()));
+        definition=>$r->{definition},(defined $r->{delivery_role} ? (delivery_role=>$r->{delivery_role}) : ()));
     $instances{$id}=$key;
     if ($kind eq 'interview' || defined $r->{brief}) {
         node("brief:$id",'brief',$r->{brief}//$r->{title},'submitted',id=>$id,
@@ -146,7 +146,8 @@ my @actions = rows('servitor',"SELECT id,instance,sequence,state,blocker,json_ex
     json_type(data,'\$.archive') AS archive,
     json_extract(data,'\$.launch_id') launch_id,json_extract(data,'\$.recovery.id') recovery_id,
     json_extract(data,'\$.retry_token') retry_token,json_extract(data,'\$.execution_id') execution_id,
-    json_extract(data,'\$.previous_attempts') previous_attempts
+    json_extract(data,'\$.previous_attempts') previous_attempts,
+    json_extract(data,'\$.result.outcome') outcome,json_extract(data,'\$.workspace_revision') checkpoint
     FROM actions WHERE project=$project ORDER BY rowid");
 my %archived = map { $_->{instance} => 1 } grep {
     my $interview = $nodes{"interview:$_->{instance}"};
@@ -163,19 +164,28 @@ for my $r (@actions) {
     my $launch = delete $r->{launch_id};
     my $recovery = delete $r->{recovery_id};
     my $token = delete $r->{retry_token};
+    my $outcome = delete $r->{outcome};
+    my $checkpoint = delete $r->{checkpoint};
     my $execution = delete $r->{execution_id};
     my $key=node("action:$r->{id}",'activity',$r->{visit}//'Controller action',$r->{state},%$r);
     my $instance_node = $nodes{$instances{$r->{instance}} // ''};
     my $current = $instance_node && $instance_node->{sequence} == $r->{sequence};
     my $retry = WorkflowRecovery::descriptor({%$r,data=>{
         launch_id=>$launch,retry_token=>$token,archive=>$r->{archive},recovery=>{id=>$recovery}}},$current);
+    my $legacy_retry = $instance_node && $instance_node->{state} eq 'blocked'
+        && ($instance_node->{definition} eq $Actualization::child || ($instance_node->{delivery_role} // '') eq 'work')
+        && $instance_node->{sequence} == $r->{sequence}+1
+        && $r->{state} eq 'applied' && ($outcome // '') eq 'executor_error' && $checkpoint;
+    $retry = WorkflowRecovery::descriptor({%$r,state=>'failed',data=>{launch_id=>$launch},
+        blocker=>'Resume from the retained delivery checkpoint.'},1) if $legacy_retry;
     if ($retry) {
         $nodes{$key}{retry} = $retry;
-        $instance_node->{retry} = $retry if $current;
+        $instance_node->{retry} = $retry if $current || $legacy_retry;
     }
     if ($current && $r->{state} =~ /\A(?:failed|recovery_.+)\z/) {
         $instance_node->{recovery_state} = $r->{state};
     }
+    $instance_node->{retrying_prerequisite} = 1 if $previous && $instance_node && $instance_node->{state} !~ /\A(?:done|cancelled)\z/;
     for my $old (@{$previous ? decode_json($previous) : []}) {
         next unless $old->{run_id};
         my $run = "run:$old->{run_id}";
@@ -216,6 +226,27 @@ while (@runs) {
     my $ids=join(',',map { Runs::quote_sql($_->{id}) } splice(@runs,0,200));
     for my $r (rows('runs',"SELECT id,state FROM runs WHERE id IN ($ids)")) { $nodes{"run:$r->{id}"}{state}=$r->{state} }
 }
+my @prerequisites = grep { $_->{relation} eq 'prerequisite' } @edges;
+my $changed;
+do {
+    $changed = 0;
+    for my $link (@prerequisites) {
+        my ($from,$to) = @nodes{@$link{qw(from to)}};
+        next unless $from && $to && $to->{state} eq 'waiting';
+        next unless $from->{blocked_by} || $from->{retrying_prerequisite}
+            || $from->{state} eq 'blocked' || ($from->{recovery_state} // '') =~ /\A(?:failed|recovery_.+)\z/;
+        $to->{state} = 'blocked';
+        $to->{blocked_by} = {key=>$from->{key},title=>$from->{title}};
+        $changed = 1;
+    }
+} while ($changed);
+for my $link (grep { $_->{relation} eq 'work' } @edges) {
+    my ($work,$delivery) = @nodes{@$link{qw(from to)}};
+    next unless $work && $delivery && $work->{kind} eq 'work' && $work->{state} eq 'open' && $delivery->{blocked_by};
+    $work->{blocked_by} = $delivery->{blocked_by};
+}
+delete $_->{retrying_prerequisite} for values %nodes;
+
 if (defined $selected) {
     my $n=$nodes{$selected};
     unless ($n) { print STDERR "No matching graph subject\n"; exit 44 }
@@ -256,6 +287,7 @@ if (defined $selected) {
     }
     $record->{operator_decision}=$operator_decisions{$selected} if $operator_decisions{$selected};
     $record->{retry}=$n->{retry} if $n->{retry};
+    $record->{blocked_by}=$n->{blocked_by} if $n->{blocked_by};
     print encode_json($record),"\n";
 } else {
     my @visible=grep { exists $nodes{$_->{from}} && exists $nodes{$_->{to}} } @edges;

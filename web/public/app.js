@@ -368,6 +368,7 @@ function draw() {
     if (["recovery_queued", "recovery_running", "recovery_checkpoint"].includes(recoveryState)) status = "Investigating";
     else if (recoveryState === "recovery_blocked") status = "Outcome unknown";
     else if (recoveryState === "failed") status = "Failed";
+    if (n.blocked_by) status = "Blocked by " + n.blocked_by.title;
     if (n.decision) status = "Waiting for you";
     b.toggleAttribute("data-decision", !!n.decision);
     b.children[2].textContent =
@@ -1000,6 +1001,9 @@ async function refreshDetail() {
     detail.replaceChildren(
       el("h1", n.kind === "draft" ? "Proposed specification" : n.title),
     );
+    if (s.blocked_by) {
+      detail.append(btn("Blocked by " + s.blocked_by.title, () => openNode(s.blocked_by.key)));
+    }
     if (s.retry) {
       const actions = el("div", null, "buttons");
       if (s.retry.reason) actions.append(el("p", s.retry.reason, "meta"));

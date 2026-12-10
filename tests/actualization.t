@@ -10,6 +10,8 @@ use Test::More;
 use Time::HiRes qw(time sleep);
 use lib "$FindBin::Bin/../lib";
 use Actualization ();
+use StateDB ();
+use Runs ();
 
 my $cli=abs_path("$FindBin::Bin/../bin/servitor");
 my $dir=tempdir(CLEANUP=>1);
@@ -77,6 +79,10 @@ if ($visit eq 'planning') {
     my $dir=$ENV{ACTUALIZATION_FIXTURE};
     open my $marker,'>',"$dir/started-$kind" or die $!;
     close $marker or die $!;
+    if ($kind eq 'alpha' && -f "$dir/retried-alpha") {
+        open my $checkpoint,'<','alpha.txt' or die "Lost the previous attempt's checkpoint";
+        die "Checkpoint content changed" unless <$checkpoint> eq "alpha\n";
+    }
     if ($kind eq 'alpha' || $kind eq 'beta') {
         my $other=$kind eq 'alpha' ? 'beta' : 'alpha';
         for (1..200) { last if -f "$dir/started-$other"; sleep .05 }
@@ -86,6 +92,7 @@ if ($visit eq 'planning') {
     open my $file,'>',"$kind.txt" or die $!;
     print {$file} "$kind\n";
     close $file or die $!;
+    exit 2 if $kind eq 'alpha' && !-f "$dir/retried-alpha";
 } elsif ($visit eq 'testing' || $visit eq 'reviewing') {
     my $candidate=$refs->{candidate};
     my @names=$req->{definition} eq 'telos-actualization' ? qw(alpha beta gamma) : ($work->{instructions});
@@ -100,7 +107,9 @@ close $out or die $!;
 MOCK
 chmod(0700,"$dir/at","$dir/codex")==2 or die $!;
 make_path('.servitor');
-put('.servitor/actualization.json',encode_json({spec_id=>$spec->{id},target=>'refs/heads/delivery',provider=>'codex',parallel=>2}));
+my $configuration = {spec_id=>$spec->{id},target=>'refs/heads/delivery',provider=>'codex',parallel=>2};
+put('.servitor/actualization.json',encode_json($configuration));
+put('.servitor/workflows.json',encode_json({version=>1,recovery=>{provider=>'fixture-unavailable'}}));
 my $failed = one('step')->{instance};
 one(qw(workflow transition apply --id),$failed,
     qw(--expected 0 --name execution_failed --operation-id planning-failure --ref), 'failure=Invalid structured provider result');
@@ -112,7 +121,8 @@ isnt($replacement->{instance},$failed,'explicit retry creates a new planning att
 is_deeply(one(@retry),$replacement,'replaying the retry command returns the same attempt');
 my $parent;
 my $replayed;
-my $deadline=time+100;
+my $resumed;
+my $deadline=time+140;
 while (time<$deadline) {
     my $step=one(qw(step));
     die $step->{blocker} if $step->{blocker};
@@ -124,6 +134,67 @@ while (time<$deadline) {
         Actualization::work($receipt,$first->{work_id},$first->{instructions},$first->{criteria});
         is(scalar(grep { $_->{definition} eq 'telos-planned-work' } rows(qw(workflow instance list))),0,
             'simulated crash after Work creation leaves no eligible workflow');
+    }
+    if (!$resumed && $parent && $parent->{state} eq 'executing') {
+        my %child = map { ($_->{refs}{title} // '')=>$_ } grep { ($_->{refs}{parent} // '') eq $parent->{id} }
+            rows(qw(workflow instance list));
+        my ($alpha,$beta,$gamma) = @child{qw(alpha beta gamma)};
+        if ($alpha && $beta && $beta->{state} eq 'done') {
+            my $action = one(qw(action list --instance),$alpha->{id});
+            if ($action && $action->{state} eq 'recovery_blocked') {
+                my $node = one(qw(telos graph --node),"workflow:$gamma->{id}");
+                is($gamma->{state},'awaiting_inputs','failure leaves the dependent eligible for a later retry');
+                is($node->{blocked_by}{title},'alpha','canvas projection identifies the failed prerequisite');
+                ok(!-f "$dir/started-gamma",'dependent has not entered an executor');
+                my $checkpoint = $action->{data}{workspace_revision};
+                ok($checkpoint,'failed attempt retained a checkpoint');
+                is(git('show',"$checkpoint:alpha.txt"),'alpha','checkpoint includes unfinished work');
+
+                if ($ENV{SERVITOR_TEST_CURRENT_DEPENDENCIES}) {
+                    my $retry = one(qw(telos graph --node),"workflow:$alpha->{id}")->{retry};
+                    my $receipt = one(qw(workflow retry --id),$retry->{action},'--attempt',$retry->{attempt},
+                        '--expected',$retry->{visit},qw(--operation-id 3ba02c42-f7c8-4355-a716-9f128c62b3e8));
+                    is($receipt->{state},'prepared','Retry resumes a settled failure directly from its checkpoint');
+                    put("$dir/retried-alpha",'');
+                    is(one(qw(action show),$action->{id})->{data}{required_workspace_revision},
+                        $checkpoint,'retry pins the checkpoint on the existing visit');
+                    $resumed = 1;
+                    next;
+                }
+
+                # Reproduce records made by the older controller before this fix.
+                Actualization::one(qw(workflow transition apply --id),$alpha->{id},'--expected',$alpha->{sequence},
+                    '--operation-id',$action->{id},qw(--name execution_failed --ref),"failure=$action->{id}");
+                Actualization::transition($gamma,'cancel',{reason=>'A required predecessor did not integrate'});
+                Actualization::transition($parent,'block',{reason=>'At least one Work item did not integrate'});
+                StateDB::transaction("$dir/state/servitor/servitor.sqlite3",
+                    "UPDATE actions SET state='applied',blocker=NULL WHERE id=" . Runs::quote_sql($action->{id}) . ';');
+
+                make_path('.servitor/providers');
+                put('.servitor/providers/implementer',"#!/bin/sh\nexec \"\$SERVITOR_BUILTIN_PROVIDERS/codex\" \"\$@\"\n");
+                chmod 0700,'.servitor/providers/implementer' or die $!;
+                $configuration->{providers} = {implementation=>'implementer'};
+                put('.servitor/actualization.json',encode_json($configuration));
+                my $legacy = one(qw(telos graph --node),"workflow:$alpha->{id}")->{retry};
+                ok($legacy->{available},'the failed legacy node exposes Retry');
+                my @resume = (qw(workflow retry --id),$legacy->{action},'--attempt',$legacy->{attempt},
+                    '--expected',$legacy->{visit},qw(--operation-id 3ba02c42-f7c8-4355-a716-9f128c62b3e8));
+                my $receipt = one(@resume);
+                is_deeply(one(@resume),$receipt,'replay returns the original retry intent');
+                put("$dir/retried-alpha",'');
+                is(one('step')->{event},'delivery_retry_resumed','controller reopens the existing batch');
+                is(one(qw(workflow instance show --id),$parent->{id})->{state},'executing','the original batch is running again');
+                is(one(qw(workflow instance show --id),$gamma->{id})->{state},'awaiting_inputs','the original dependent is waiting again');
+                my $retry = one(qw(action show),$receipt->{attempt});
+                is($retry->{data}{required_workspace_revision},$checkpoint,'retry pins the original checkpoint');
+                is($retry->{data}{provider},'implementer','explicit retry adopts the configured implementation provider');
+                ok(!-f "$dir/started-gamma",'dependent still waits for integration');
+                my @history = rows(qw(workflow transition history --id),$gamma->{id});
+                is_deeply([map { $_->{name} } @history],[qw(cancel resume_delivery)],'the previous cancellation remains in history');
+                $resumed = 1;
+                next;
+            }
+        }
     }
     die "Actualization rejected\n" if $parent && $parent->{state} =~ /\A(?:blocked|rejected)\z/;
     last if $parent && $parent->{state} eq 'done' && ($step->{event}//'') eq 'obligation_assessed';
