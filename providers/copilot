@@ -1,12 +1,20 @@
 #!/bin/sh
 set -eu
-if [ -n "${SERVITOR_COPILOT_ADD_DIR:-}" ]; then
-  if [ "$#" -gt 0 ]; then
-    exec copilot --add-dir "$SERVITOR_COPILOT_ADD_DIR" -p "$1"
-  fi
-  exec copilot --add-dir "$SERVITOR_COPILOT_ADD_DIR"
-fi
 if [ "$#" -gt 0 ]; then
-  exec copilot -p "$1"
+  set -- -p "$1"
 fi
-exec copilot
+if [ -n "${SERVITOR_COPILOT_ADD_DIR:-}" ]; then
+  set -- --add-dir "$SERVITOR_COPILOT_ADD_DIR" "$@"
+fi
+if [ -z "${SERVITOR_RESULT_FILE:-}" ]; then
+  exec copilot "$@"
+fi
+if copilot --silent "$@" > "$SERVITOR_RESULT_FILE"; then
+  root=$(dirname -- "$(realpath -- "$0")")/..
+  perl -I"$root/lib" -MExecutionResult -e 'ExecutionResult::unwrap_fenced_result($ARGV[0])' "$SERVITOR_RESULT_FILE"
+  cat -- "$SERVITOR_RESULT_FILE"
+else
+  status=$?
+  cat -- "$SERVITOR_RESULT_FILE"
+  exit "$status"
+fi

@@ -31,7 +31,7 @@ chmod +x at copilot
 submit() {
   "$cli" schedule --launch-key "$key" --json --result-json --provider copilot --prompt "$1" --generation 0 --countdown 0
 }
-echo '1..6'
+echo '1..8'
 if submit task > receipt 2>log; then exit 1; fi
 submit task > receipt 2>log
 [ "$(cat receipt)" = "{\"run_id\":\"$key\"}" ]
@@ -64,3 +64,37 @@ PATH="$tmp/without-at" XDG_STATE_HOME="$tmp/no-at-state" submit task >receipt 2>
 [ ! -e "$tmp/no-at-state/servitor/runs.sqlite3" ]
 grep -q 'install the at package and start atd' log
 echo 'ok 6 - missing at leaves the launch key available for retry'
+
+cat > at <<'SH'
+#!/bin/sh
+/bin/sh || :
+echo 'job 2 at now' >&2
+SH
+cat > copilot <<'SH'
+#!/bin/sh
+set -eu
+cat >/dev/null
+if [ "${1:-}" != --silent ]; then
+  echo 'Copilot session metadata'
+fi
+case "$SERVITOR_RUN_ID" in
+  57fba8b1-685a-4388-aa66-97c001ee4815)
+    printf '%s\n' '```json' '{"outcome":"ok","refs":{"candidate":"C"}}' '```'
+    ;;
+  *)
+    echo 'Rejected payload body'
+    echo 'Provider diagnostic' >&2
+    ;;
+esac
+SH
+key=57fba8b1-685a-4388-aa66-97c001ee4815
+submit task >receipt 2>log
+"$cli" run show "$key" | perl -MJSON::PP -ne 'my $r=decode_json($_); die unless $r->{state} eq "finished" && $r->{result}{refs}{candidate} eq "C"'
+echo 'ok 7 - Copilot suppresses session metadata and unwraps a single JSON answer'
+
+key=bc1e5522-d0b1-4ad3-8717-ee818dc50e4d
+submit task >receipt 2>log
+recovery=$("$cli" run show "$key" | perl -MJSON::PP -ne 'my $r=decode_json($_); die unless $r->{state} eq "failed"; print $r->{detail}')
+grep -q 'Rejected payload body' "$recovery"
+grep -q 'Provider diagnostic' "$recovery"
+echo 'ok 8 - rejected result bytes and diagnostics survive cleanup'

@@ -135,6 +135,18 @@ Run `define` for every applicable criterion on the new revision, even when reusi
 | An action is `preparation_blocked` | Use `servitor action show ACTION_ID` to read the blocker. Correct its cause and let the controller retry that visit. For uncertain executor entry or an outstanding Git effect, use the [controller recovery instructions](servitor.md#integration-and-recovery). |
 | The parent is terminal, such as `blocked`, `rejected`, `observed`, or `cancelled` | Read its transition history and actions for the reason or plan dispositions. The same spec revision, delivery ref, delivery commit and gap snapshot reuse the recorded request identity. Restarting the controller or changing only provider or parallelism leaves that identity intact. A new applicable assessment, a new admitted revision, or a moved target can produce a new request if gaps remain. |
 
+## Retry a failed planning attempt
+
+If the planner's executor failed or its plan was rejected before Work was created, find the blocked or rejected actualization instance with `servitor workflow instance list`. Use the actualization instance ID, which starts with `actualization-`.
+
+```sh
+servitor actualization retry --instance INSTANCE_ID
+```
+
+Continue with your existing controller and provider settings. The command records a fresh planning attempt for the same spec revision and target, and keeps the failed attempt in history. Running the same retry command again returns the same replacement ID. The command requires the same target tip and gap evidence and a free delivery lane. Approved proposals keep their original delivery admission. A batch that reached implementation needs its own recovery path.
+
+If a provider returned an invalid structured result, `servitor run show RUN_ID` reports the failure and the recovery file. That file includes the rejected result and any separate provider diagnostics.
+
 ## Planner and integration contract
 
 The configured provider acts as Prioritizer, worker, tester, and reviewer in separate Workflow visits. The Prioritizer returns outcome `ok` with `refs.plan` containing a JSON-encoded string. The following `plan.json` example accounts for four gaps.

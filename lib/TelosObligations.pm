@@ -52,11 +52,16 @@ sub read_rows {
 }
 
 sub admissions {
-    my ($state) = @_;
     my $where = 'a.project=' . project();
-    $where .= ' AND a.state=' . quote($state) if defined $state;
+    $where .= ' AND a.state IN (' . join(',',map { quote($_) } @_) . ')' if @_;
     return @{read_rows("SELECT a.*,s.current_revision,s.title FROM delivery_admissions a
         JOIN specs s ON s.id=a.spec_id WHERE $where ORDER BY a.seq;")};
+}
+sub reopen_admission {
+    my ($id) = @_;
+    transact("UPDATE delivery_admissions SET state='queued',source=NULL,reason=NULL WHERE project="
+        . project() . ' AND id=' . quote($id) . " AND state='blocked';");
+    return {admission=>$id,event=>'delivery_admission_reopened',state=>'queued'};
 }
 
 sub admission {

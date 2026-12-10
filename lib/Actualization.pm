@@ -234,6 +234,59 @@ sub snapshot_gaps {
 }
 
 sub batch_id { return 'actualization-' . identifier('approved-delivery',$_[0]); }
+sub retry_id { return 'actualization-' . identifier('retry-planning',$_[0]); }
+
+sub open_work {
+    my ($spec_id,$instances) = @_;
+    my %final_work = map { $_->{refs}{work} => 1 }
+        grep { $_->{definition} eq $child && is_terminal($_) } @$instances;
+    return grep { !$final_work{$_->{ref}} } call('telos','work','list','--spec-id',$spec_id,'--state','open');
+}
+
+sub work_snapshot {
+    return refs_json([map {
+        {ref=>$_->{ref},spec_revision=>$_->{spec_revision},instructions=>$_->{instructions},criteria=>$_->{criteria}}
+    } @_]);
+}
+
+sub latest_batch {
+    my ($id,$instances) = @_;
+    my $batch = $instances->{batch_id($id)} or return;
+    while (my $next = $instances->{retry_id($batch->{id})}) {
+        $batch = $next;
+    }
+    return $batch;
+}
+
+sub retry_planning {
+    my ($id) = @_;
+    my @instances = call('workflow','instance','list');
+    my %instance = map { $_->{id}=>$_ } @instances;
+    my $old = $instance{$id};
+    die "Unknown actualization batch\n" unless $old && $old->{definition} eq $parent;
+    my $retry = retry_id($id);
+    return {instance=>$retry,retry_of=>$id} if $instance{$retry};
+    my $last = [call('workflow','transition','history','--id',$id)]->[-1];
+    die "Only a failed or rejected planning attempt can be retried\n" unless $last
+        && (($old->{state} eq 'blocked' && $last->{source} eq 'planning' && $last->{name} eq 'execution_failed')
+            || ($old->{state} eq 'rejected' && $last->{source} eq 'admitting' && $last->{name} eq 'reject'));
+    my $r = $old->{refs};
+    my $cfg = configuration();
+    die "Project no longer authorizes this delivery\n" unless authorized_policy($cfg,$r);
+    my $spec = one('telos','spec','show','--id',$r->{spec_id});
+    die "The specification or delivery source changed; inspect current delivery before retrying\n"
+        unless $spec->{revision} == $r->{spec_revision}
+            && TelosObligations::git_commit($r->{target}) eq $r->{base_commit};
+    my $pending = snapshot_gaps({spec_id=>$r->{spec_id}},$spec,$r->{base_commit});
+    die "Obligation evidence changed; inspect current delivery before retrying\n"
+        unless TelosObligations::digest($pending) eq TelosObligations::digest(read_json($r->{gaps}));
+    die "A delivery is already active for this target\n" if grep {
+        $_->{definition} eq $parent && $_->{refs}{target} eq $r->{target} && !is_terminal($_)
+    } @instances;
+    my $active = work_snapshot(open_work($r->{spec_id},\@instances));
+    start($retry,$parent,{%$r,retry_of=>$id,active_work=>$active});
+    return {instance=>$retry,retry_of=>$id};
+}
 
 sub reserved {
     my ($instance) = @_;
@@ -263,12 +316,14 @@ sub terminal_reason {
 }
 
 sub delivery_status {
-    my ($a) = @_;
+    my ($a,$instances) = @_;
     return unless $a;
     my $status = {map { $_=>$a->{$_} } qw(id spec_id revision target state source reason)};
-    $status->{instance} = batch_id($a->{id}) if $a->{state} eq 'delivered';
-    return $status if $a->{state} ne 'queued';
-    my $i = one('workflow','instance','list','--id',batch_id($a->{id}));
+    $instances //= {map { $_->{id}=>$_ } call('workflow','instance','list')};
+    my $i = latest_batch($a->{id},$instances);
+    $status->{instance} = $i->{id} if $i;
+    return $status if $a->{state} ne 'queued'
+        && !($a->{state} eq 'blocked' && $i && $i->{refs}{retry_of} && !is_terminal($i));
     my $cfg = eval { configuration() };
     my $reason = $@ || rejection_reason($cfg,$a);
     if ($i) {
@@ -328,7 +383,11 @@ sub reconcile_approvals {
     my ($cfg,$instances,$pending) = @_;
     my %instance = map { $_->{id} => $_ } @$instances;
     for my $a (@$pending) {
-        my $i = $instance{batch_id($a->{id})} or next;
+        my $i = latest_batch($a->{id},\%instance) or next;
+        if ($a->{state} eq 'blocked') {
+            return TelosObligations::reopen_admission($a->{id}) if $i->{refs}{retry_of} && !is_terminal($i);
+            next;
+        }
         return terminal_admission($i,$a) if is_terminal($i);
         my $reason = rejection_reason($cfg,$a);
         $reason //= 'Delivery provider changed' if $cfg && $cfg->{provider} ne $i->{refs}{provider};
@@ -345,7 +404,7 @@ sub reconcile_approvals {
     }
 
     for my $a (@$pending) {
-        next if $instance{batch_id($a->{id})};
+        next if $a->{state} ne 'queued' || $instance{batch_id($a->{id})};
         my $reason = rejection_reason($cfg,$a);
         return TelosObligations::settle_admission($a->{id},'superseded',undef,$reason)
             if $reason && $a->{revision} != $a->{current_revision};
@@ -383,9 +442,7 @@ sub reconcile_spec {
     my $target = TelosObligations::git_commit($cfg->{target});
     my $spec = $admission // one('telos','spec','show','--id',$cfg->{spec_id});
     my $gaps = snapshot_gaps($cfg,$spec,$target);
-    my %final_work = map { $_->{refs}{work} => 1 }
-        grep { $_->{definition} eq $child && is_terminal($_) } @$instances;
-    my @work = grep { !$final_work{$_->{ref}} } call('telos','work','list','--spec-id',$cfg->{spec_id},'--state','open');
+    my @work = open_work($cfg->{spec_id},$instances);
 
     for my $i (@parents) {
         next unless $i->{state} eq 'done';
@@ -489,9 +546,7 @@ sub reconcile_spec {
         spec_id=>$cfg->{spec_id},spec_revision=>$spec->{revision},base_commit=>$target,
         target=>$cfg->{target},provider=>$cfg->{provider},parallel=>$cfg->{parallel},
         ($admission ? (admission=>$admission->{id}) : ()),
-        gaps=>refs_json($gaps),active_work=>refs_json([map {
-            {ref=>$_->{ref},spec_revision=>$_->{spec_revision},instructions=>$_->{instructions},criteria=>$_->{criteria}}
-        } @work]),
+        gaps=>refs_json($gaps),active_work=>work_snapshot(@work),
     });
     return {instance=>$id,event=>'planning_requested'};
 }

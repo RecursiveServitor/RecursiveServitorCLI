@@ -240,4 +240,16 @@ configure('other');
 is(one('step')->{event},'cancel','revoking the target authorization cancels the live admission');
 is(one('step')->{state},'blocked','revoked admission exposes a terminal blocker');
 is(git(qw(rev-parse refs/heads/other)),$base,'revocation cannot publish to the replacement target');
+configure('delivery');
+my $failed = one('step')->{instance};
+one(qw(workflow transition apply --id),$failed,
+    qw(--expected 0 --name execution_failed --operation-id planning-failure --ref), 'failure=Invalid structured provider result');
+is(one('step')->{state},'blocked','failed planning settles its approval as blocked');
+my @retry = (qw(actualization retry --instance),$failed);
+my $replacement = one(@retry);
+is_deeply(one(@retry),$replacement,'retry replays the same fresh planning instance');
+is(one('step')->{event},'delivery_admission_reopened','restart reconciles the retry with the original approval');
+my ($retried) = grep { $_->{id} eq $newer->{admission} } rows(qw(telos delivery list));
+is($retried->{instance},$replacement->{instance},'delivery status follows the new planning attempt');
+is($retried->{state},'planning','the existing approval returns to planning without a new revision');
 done_testing();

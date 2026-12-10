@@ -13,6 +13,7 @@ Usage: servitor COMMAND [arguments...]
   step | status          Advance or inspect the controller
   pause | resume         Pause or resume dispatch
   action | event         Inspect controller actions and events
+  actualization retry    Retry a failed planning attempt
   decision | effect      Inspect decisions or resolve publication effects
   schedule | job         Schedule executors and command continuations
   monitor | stop         Inspect or stop runs
@@ -34,7 +35,7 @@ HELP
   workspace)
     case ${2:-} in list) exec "$root/servitor" "$@" ;; esac
     shift; exec "$root/workspace" "$@" ;;
-  step|status|pause|resume|action|event|decision|effect) exec "$root/servitor" "$@" ;;
+  step|status|pause|resume|action|event|decision|effect|actualization) exec "$root/servitor" "$@" ;;
   schedule|job|monitor|stop|queue|telos|workflow)
     command=$1
     shift

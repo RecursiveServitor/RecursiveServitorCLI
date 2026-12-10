@@ -36,4 +36,15 @@ sub read_result {
     die "Invalid structured result\n" unless valid_result($result);
     return $result;
 }
+sub unwrap_fenced_result {
+    my ($path) = @_;
+    open my $input, '<:raw', $path or die "Open result $path: $!\n";
+    my $raw = do { local $/; <$input> };
+    close $input or die "Close result $path: $!\n";
+    my ($json) = ($raw // '') =~ /\A\s*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```\s*\z/s;
+    return unless defined $json && valid_result(eval { decode_json($json) });
+    open my $output, '>:raw', $path or die "Open result $path: $!\n";
+    print {$output} $json, "\n" or die "Write result $path: $!\n";
+    close $output or die "Close result $path: $!\n";
+}
 1;

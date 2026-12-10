@@ -38,6 +38,7 @@ Usage: servitor COMMAND [options]
   action show ID
   action history ID
   action archive --instance ID --expected SEQ
+  actualization retry --instance ID
   action reassign ID --expected-launch UUID [--provider NAME | --executor PATH]
   event list [--after CURSOR]
 Read commands accept --json. Writes and inspection both emit JSON lines.
@@ -47,7 +48,7 @@ if ($command =~ /\A(?:-h|--help)\z/ || (@ARGV && $ARGV[0] eq '--help')) {
     print $help;
     exit;
 }
-$command .= ' ' . (shift(@ARGV) // '') if $command eq 'action' || $command eq 'event' || $command eq 'workspace' || $command eq 'effect' || $command eq 'decision';
+$command .= ' ' . (shift(@ARGV) // '') if $command =~ /\A(?:action|event|workspace|effect|decision|actualization)\z/;
 my %options = (
     'decision list' => [qw(subject=s work=s json)],
     'effect abandon' => [qw(id=s target=s candidate=s authority=s reason=s)],
@@ -55,6 +56,7 @@ my %options = (
     step => [qw(policy=s)], run => [qw(policy=s interval=i)], pause => [], resume => [],
     status => [qw(json)], 'workspace list' => [qw(json)], 'action list' => [qw(instance=s state=s json)],
     'action archive' => [qw(instance=s expected=s)],
+    'actualization retry' => [qw(instance=s)],
     'action reassign' => [qw(expected-launch=s provider=s executor=s)],
     'action show' => [qw(json)], 'action history' => [qw(json)], 'event list' => [qw(after=s json)],
 );
@@ -972,7 +974,7 @@ sub step {
     my $all = rows("SELECT instance,sequence,state FROM actions WHERE project=$project");
     my $reconciled = eval {
         my $cfg = Actualization::configuration();
-        my @pending = TelosObligations::admissions('queued');
+        my @pending = TelosObligations::admissions('queued','blocked');
         ($cfg || @pending) ? Actualization::reconcile($cfg,component('workflow','instance','list'),\@pending) : undef;
     };
     my $planning_error = $@;
@@ -1046,12 +1048,18 @@ if ($command eq 'status') {
 } else {
     StateDB::init($db,"$FindBin::Bin/lib/servitor.sql",3);
     make_path($directory);
-    if ($command eq 'pause' || $command eq 'resume' || $command =~ /^effect / || $command eq 'action archive' || $command eq 'action reassign') {
+    if ($command eq 'pause' || $command eq 'resume' || $command =~ /^effect / || $command eq 'action archive'
+        || $command eq 'action reassign' || $command eq 'actualization retry') {
         open my $lock, '>>', "$directory/controller.lock" or die "Controller lock: $!\n";
         flock($lock,LOCK_EX | LOCK_NB) or do { print STDERR "Controller step in progress\n"; exit 75 };
         if ($command =~ /^effect /) { line(resolve_effect()); exit }
         if ($command eq 'action archive') { line(archive_interview()); exit }
         if ($command eq 'action reassign') { line(reassign_action()); exit }
+        if ($command eq 'actualization retry') {
+            die "Supply --instance ID\n" unless length($opt{instance} // '');
+            line(Actualization::retry_planning($opt{instance}));
+            exit;
+        }
         my $pause = $command eq 'pause' ? 1 : 0;
         save("INSERT INTO control VALUES($project,$pause)
               ON CONFLICT(project) DO UPDATE SET paused=excluded.paused;");

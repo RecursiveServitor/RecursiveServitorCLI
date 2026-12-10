@@ -101,6 +101,15 @@ MOCK
 chmod(0700,"$dir/at","$dir/codex")==2 or die $!;
 make_path('.servitor');
 put('.servitor/actualization.json',encode_json({spec_id=>$spec->{id},target=>'refs/heads/delivery',provider=>'codex',parallel=>2}));
+my $failed = one('step')->{instance};
+one(qw(workflow transition apply --id),$failed,
+    qw(--expected 0 --name execution_failed --operation-id planning-failure --ref), 'failure=Invalid structured provider result');
+is(one('step')->{status},'idle','failed planning does not silently retry');
+is(scalar(rows(qw(telos work list))),0,'failed planning created no Work to replay');
+my @retry = (qw(actualization retry --instance),$failed);
+my $replacement = one(@retry);
+isnt($replacement->{instance},$failed,'explicit retry creates a new planning attempt');
+is_deeply(one(@retry),$replacement,'replaying the retry command returns the same attempt');
 my $parent;
 my $replayed;
 my $deadline=time+100;
@@ -108,7 +117,7 @@ while (time<$deadline) {
     my $step=one(qw(step));
     die $step->{blocker} if $step->{blocker};
     die $step->{detail} if ($step->{event}//'') eq 'blocked';
-    ($parent)=grep { $_->{definition} eq 'telos-actualization' } rows(qw(workflow instance list));
+    ($parent)=grep { $_->{id} eq $replacement->{instance} } rows(qw(workflow instance list));
     if ($parent && $parent->{state} eq 'materializing' && !$replayed++) {
         my $receipt=Actualization::all_refs($parent);
         my $first=decode_json($receipt->{manifest})->{items}[0];
@@ -130,7 +139,7 @@ my $satisfaction=one(@ob,'list',@subject,'--source',$integrated);
 is($satisfaction->{status},'satisfied','Telos assesses exact integrated source');
 like($satisfaction->{evidence},qr/^workflow:actualization-/,'assessment points to delivery receipt');
 for (1..3) { one(qw(step)) }
-is(scalar(grep { $_->{definition} eq 'telos-actualization' } rows(qw(workflow instance list))),1,'repeat reconciliation launches no duplicate');
+is(scalar(grep { $_->{definition} eq 'telos-actualization' } rows(qw(workflow instance list))),2,'repeat reconciliation preserves one original and one retry');
 my $graph=one(qw(telos graph));
 is(scalar(grep { $_->{relation} eq 'planned' } @{$graph->{edges}}),3,'workflows project the three planned children');
 is(scalar(grep { $_->{relation} eq 'prerequisite' } @{$graph->{edges}}),1,'graph exposes the actual prerequisite');

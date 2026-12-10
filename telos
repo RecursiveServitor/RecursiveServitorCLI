@@ -446,8 +446,10 @@ my $rows = $write ? StateDB::transaction($db, $sql) : StateDB::query($db, $sql, 
 exit 44 if $ENV{SERVITOR_API_ERRORS} && !@$rows && $command =~ /(?:show|resolve|acceptance)\z/;
 die "No matching Telos record\n" if !@$rows && $command =~ /(?:show|resolve|acceptance)\z/;
 my $json = JSON::PP->new->utf8->canonical;
+my $delivery_instances = $command eq 'delivery list' && @$rows
+    ? {map { $_->{id}=>$_ } TelosInterview::rows('workflow','instance','list')} : undef;
 for my $row (@$rows) {
-    $row = Actualization::delivery_status($row) if $command eq 'delivery list';
+    $row = Actualization::delivery_status($row,$delivery_instances) if $command eq 'delivery list';
     delete @{$row}{qw(admission proposal target interview approval)}
         if $command eq 'spec receipt' && !defined $row->{admission};
     $row->{tags} = decode_json($row->{tags}) if exists $row->{tags};

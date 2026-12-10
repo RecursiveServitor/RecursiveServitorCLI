@@ -409,6 +409,13 @@ save_recovery() {
   if [ "${1:-}" = input ]; then
     printf '\n[Unresolved input manifest (base64 records)]\n' >> "$recovery"
     cat -- "$SERVITOR_CALLER_MANIFEST" >> "$recovery"
+  elif [ "${1:-}" = result ]; then
+    printf '\n[Rejected structured result]\n' >> "$recovery"
+    cat -- "$result_file" >> "$recovery"
+    if ! cmp -s -- "$result_file" "$output"; then
+      printf '\n[Provider output]\n' >> "$recovery"
+      cat -- "$output" >> "$recovery"
+    fi
   fi
   record failed "$recovery"
   rm -rf -- "$SERVITOR_RUN_DIR"
@@ -567,7 +574,7 @@ while :; do
       if ! perl -I"${SERVITOR_RECORDER%/*}" -MExecutionResult -e 'ExecutionResult::read_result($ARGV[0])' "$result_file"; then
         printf '\nInvalid structured provider result for attempt %s\n' "$attempt" > "$evidence"
         append_literal "$evidence"
-        save_recovery
+        save_recovery result
         exit 1
       fi
       record finished "${worker##*/}" '' 0 '' "$attempt" "$result_file"
