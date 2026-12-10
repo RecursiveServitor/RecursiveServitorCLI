@@ -74,6 +74,9 @@ my ($line)=$input =~ /^({"contracts".*})$/m;
 my $req=decode_json($line);
 my ($path)=map { $ARGV[$_+1] } grep { $ARGV[$_] eq '--output-last-message' } 0..$#ARGV;
 my ($visit,$refs,$work)=@$req{qw(visit refs work)};
+my %adapter = (assessing=>'prioritizer',planning=>'prioritizer',implementing=>'implementer',
+    testing=>'validator',reviewing=>'reviewer');
+die "Wrong adapter for $visit: $ENV{SERVITOR_WORKER}" unless $ENV{SERVITOR_WORKER} =~ m{/\Q$adapter{$visit}\E\z};
 my ($outcome,$result)=('ok',{});
 if ($visit eq 'assessing') {
     die "Interview conflates criteria with publication" unless $input =~ /Leave target advancement and delivery receipts to the controller/;
@@ -127,18 +130,31 @@ close $out or die $!;
 MOCK
 chmod(0700,"$dir/at","$dir/codex")==2 or die $!;
 make_path('.servitor/providers');
-put('.servitor/providers/delivery', <<'ALIAS');
+my %providers = (planning=>'prioritizer',implementation=>'implementer',testing=>'validator',review=>'reviewer');
+for my $provider (values %providers) {
+    put(".servitor/providers/$provider", <<'ALIAS');
 #!/bin/sh
 exec "$SERVITOR_BUILTIN_PROVIDERS/codex" "$@"
 ALIAS
-chmod 0700, '.servitor/providers/delivery' or die $!;
+    chmod 0700, ".servitor/providers/$provider" or die $!;
+}
 sub configure {
-    my ($branch)=@_;
-    put('.servitor/actualization.json',encode_json({mode=>'approved-specs',target=>"refs/heads/$branch",provider=>'delivery',parallel=>2}));
+    my ($branch,%overrides)=@_;
+    put('.servitor/actualization.json',encode_json({
+        mode=>'approved-specs',target=>"refs/heads/$branch",providers=>\%providers,parallel=>2,%overrides,
+    }));
 }
 my @start = (qw(telos interview start --id intent --title Output --brief-file),"$dir/brief");
+configure('delivery',providers=>{%providers,review=>'missing-adapter'});
+ok(reject(@start),'unknown adapter in a stage is rejected before starting an interview');
+configure('delivery',providers=>{planning=>'prioritizer'});
+ok(reject(@start),'without a default every stage requires a provider');
+configure('delivery',providers=>{%providers,reveiw=>'reviewer'});
+ok(reject(@start),'unknown stage is rejected before starting an interview');
+configure('delivery',provider=>'prioritizer',providers=>{implementation=>'implementer',testing=>'validator',review=>'reviewer'});
+is(one(@start)->{revision},2,'stage overrides can inherit the default provider');
 configure('delivery');
-is(one(@start)->{revision},2,'configured brief starts the delivery interview');
+is(one(@start)->{revision},2,'map-only configuration preserves the same interview on replay');
 until_step(sub { interview()->{state} eq 'awaiting_answer' });
 one(qw(telos interview answer --id intent --expected 1 --operation-id answer --answer-file),"$dir/answer");
 my $first=until_step(sub { my $s=interview(); $s->{state} eq 'awaiting_review' ? $s : undef });
@@ -181,6 +197,8 @@ is($admission->{state},'queued','admission is visible before a planner is dispat
 is_deeply(one(@approve,$review->{draft_revision}),$approval,'approval replays after publication');
 ok(one(qw(telos graph --node),$spec_ref)->{delivery},'canvas detail exposes the durable admission');
 
+until_step(sub { ($_[0]{event} // '') eq 'planning_requested' });
+configure('delivery',provider=>'prioritizer',providers=>{implementation=>'implementer',testing=>'validator',review=>'reviewer'});
 my $done=until_step(sub {
     my ($d)=rows(qw(telos delivery list));
     return $d if $d && $d->{state} eq 'delivered';
@@ -195,6 +213,7 @@ for my $name (qw(alpha beta gamma)) { is(git('show',"$tip:$name.txt"),$name,"com
 is(one(@obligation,$tip)->{status},'satisfied','approved criteria verified at the integrated source');
 my @parents=grep { $_->{definition} eq 'telos-actualization' } rows(qw(workflow instance list));
 is(scalar @parents,1,'restart leaves exactly one batch');
+is_deeply(decode_json($parents[0]{refs}{providers}),\%providers,'the batch records all four provider selections');
 is(scalar rows(qw(telos spec list)),1,'restart leaves exactly one published spec');
 is(scalar rows(qw(telos delivery list)),1,'restart leaves exactly one admission');
 ok(reject(qw(telos obligation define --spec-id),$published->{id},qw(--revision 1 --id unreviewed --scope test --criterion extra)),
@@ -251,8 +270,13 @@ one(qw(workflow transition apply --id),$failed,
     qw(--expected 0 --name execution_failed --operation-id planning-failure --ref), 'failure=Invalid structured provider result');
 is(one('step')->{state},'blocked','failed planning settles its approval as blocked');
 my @retry = (qw(actualization retry --instance),$failed);
+configure('delivery',providers=>{%providers,review=>'validator'});
+ok(reject(@retry),'retry rejects changes to a pinned stage provider');
+configure('delivery');
 my $replacement = one(@retry);
 is_deeply(one(@retry),$replacement,'retry replays the same fresh planning instance');
+is_deeply(decode_json(one(qw(workflow instance show --id),$replacement->{instance})->{refs}{providers}),
+    \%providers,'retry preserves the original provider map');
 is(one('step')->{event},'delivery_admission_reopened','restart reconciles the retry with the original approval');
 my ($retried) = grep { $_->{id} eq $newer->{admission} } rows(qw(telos delivery list));
 is($retried->{instance},$replacement->{instance},'delivery status follows the new planning attempt');

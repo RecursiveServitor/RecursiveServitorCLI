@@ -14,6 +14,28 @@ Start `servitor run` in the project checkout. Open the canvas with `servitor web
 
 Use `servitor telos delivery list` or the published spec on the canvas to inspect delivery status, the resulting commit, or a blocker. A completed delivery retains its evidence at the commit it verified.
 
+## Choose a provider per stage
+
+Use the `providers` object to select a different adapter for each stage. The names resolve through [the project's provider directory](../README.md#providers).
+
+```json
+{
+  "mode": "approved-specs",
+  "target": "refs/heads/delivery",
+  "providers": {
+    "planning": "prioritizer",
+    "implementation": "implementer",
+    "testing": "validator",
+    "review": "reviewer"
+  },
+  "parallel": 2
+}
+```
+
+Set `provider` to supply a default for any omitted stage. A configuration with only `provider` uses that adapter throughout. Supply all four stage names when you omit the default. Testing and review each use their configured adapter for individual Work and for the combined candidate that gates delivery. For an approval-driven interview, Servitor uses the default provider when given and the planning provider otherwise. An explicit `telos interview start --provider NAME` overrides that choice for the interview.
+
+Servitor records the resolved stage names when it starts a batch and carries them into its Work workflows and planning retries. Changing a stage's effective provider after a batch starts revokes authorization for that delivery.
+
 ## Single-spec delivery
 
 The following walkthrough covers the existing `spec_id` configuration. In this mode, define the criteria for each spec revision explicitly.
@@ -151,7 +173,7 @@ If a provider returned an invalid structured result, `servitor run show RUN_ID` 
 
 ## Planner and integration contract
 
-The configured provider acts as Prioritizer, worker, tester, and reviewer in separate Workflow visits. The Prioritizer returns outcome `ok` with `refs.plan` containing a JSON-encoded string. The following `plan.json` example accounts for four gaps.
+The planning provider acts as Prioritizer and returns outcome `ok` with `refs.plan` containing a JSON-encoded string. The following `plan.json` example accounts for four gaps.
 
 ```json
 {

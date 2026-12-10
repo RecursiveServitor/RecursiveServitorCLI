@@ -30,6 +30,28 @@ sub parse_ref {
     return defined($branch) && !ref($branch) && $branch =~ m{\Arefs/heads/[a-zA-Z0-9][a-zA-Z0-9_./-]*\z}
         && $branch !~ m{\Arefs/heads/servitor/};
 }
+my @provider_stages = qw(planning implementation testing review);
+my %provider_stage = map { $_=>1 } @provider_stages;
+
+sub recorded_providers {
+    my ($refs) = @_;
+    return read_json($refs->{providers}) if exists $refs->{providers};
+    return {map { $_=>$refs->{provider} } @provider_stages};
+}
+
+sub provider_refs {
+    my ($providers) = @_;
+    my $default = $providers->{planning};
+    return {provider=>$default} unless grep { $providers->{$_} ne $default } @provider_stages;
+    return {providers=>refs_json($providers)};
+}
+
+sub same_providers {
+    my ($cfg,$refs) = @_;
+    my $providers = recorded_providers($refs);
+    return !grep { $cfg->{providers}{$_} ne $providers->{$_} } @provider_stages;
+}
+
 sub configuration {
     my $path = Runs::project() . '/.servitor/actualization.json';
     return unless -e $path;
@@ -37,8 +59,25 @@ sub configuration {
     die "Actualization requires a Git Project\n" unless ProjectScope::key() =~ /\Agit:/;
     die "Invalid actualization configuration\n" unless ref($cfg) eq 'HASH'
         && (exists($cfg->{mode}) ? ($cfg->{mode} // '') eq 'approved-specs' && !exists($cfg->{spec_id})
-            : TelosObligations::token($cfg->{spec_id})) && parse_ref($cfg->{target})
-        && ProviderAdapter::available($cfg->{provider});
+            : TelosObligations::token($cfg->{spec_id})) && parse_ref($cfg->{target});
+    my $overrides = exists($cfg->{providers}) ? $cfg->{providers} : {};
+    die "Actualization providers must be an object\n" unless ref($overrides) eq 'HASH';
+    for my $stage (sort keys %$overrides) {
+        die "Unknown actualization provider stage '$stage'\n" unless $provider_stage{$stage};
+    }
+    if (exists $cfg->{provider}) {
+        die "Invalid default actualization provider\n" unless ProviderAdapter::available($cfg->{provider});
+    }
+    my %checked = exists($cfg->{provider}) ? ($cfg->{provider}=>1) : ();
+    my %providers;
+    for my $stage (@provider_stages) {
+        my $name = exists($overrides->{$stage}) ? $overrides->{$stage} : $cfg->{provider};
+        die "Missing actualization provider for $stage\n" unless defined $name;
+        die "Invalid actualization provider for $stage\n"
+            unless !ref($name) && ($checked{$name} ||= ProviderAdapter::available($name));
+        $providers{$stage} = $name;
+    }
+    $cfg->{providers} = \%providers;
     $cfg->{parallel} //= 2;
     die "Invalid actualization parallel limit\n" unless $cfg->{parallel} =~ /\A[1-9][0-9]?\z/;
     return $cfg;
@@ -50,7 +89,7 @@ sub approval_target {
 
 sub authorized_policy {
     my ($cfg,$refs) = @_;
-    return $cfg && $cfg->{target} eq $refs->{target} && $cfg->{provider} eq $refs->{provider}
+    return $cfg && $cfg->{target} eq $refs->{target} && same_providers($cfg,$refs)
         && ($refs->{admission} ? $cfg->{mode} : ($cfg->{spec_id} // '') eq $refs->{spec_id});
 }
 
@@ -132,15 +171,21 @@ sub policy {
     my $definition = $i->{definition};
     return unless $i->{revision} == 1 && ($definition eq $parent || $definition eq $child);
     my $r = $i->{refs};
-    die "Invalid recorded actualization target or provider\n" unless ProviderAdapter::available($r->{provider});
+    my $providers = recorded_providers($r);
+    my %checked;
+    for my $stage (@provider_stages) {
+        my $name = $providers->{$stage};
+        die "Invalid recorded actualization provider for $stage\n"
+            unless defined($name) && !ref($name) && ($checked{$name} ||= ProviderAdapter::available($name));
+    }
     my $legacy = { %$i, definition=>$TelosDelivery::definition,
         id=>$definition eq $child ? $i->{id} : 'implementation-' . identifier($i->{id},'combined-policy') };
     my $config = TelosDelivery::policy($legacy);
     $config->{definition} = $definition;
     delete $config->{states}{defining_work};
-    for my $state (qw(implementing testing reviewing)) {
-        $config->{states}{$state}{provider} = $r->{provider};
-    }
+    $config->{states}{implementing}{provider} = $providers->{implementation};
+    $config->{states}{testing}{provider} = $providers->{testing};
+    $config->{states}{reviewing}{provider} = $providers->{review};
     $config->{states}{implementing}{prompt} .=
         ' Leave the changes for Servitor to checkpoint. The controller owns publication to the delivery branch.';
     my $prepublication = ' Evaluate the pinned candidate before publication. The delivery branch still points to its previous commit at this stage. For a criterion phrased about the delivered commit, verify the candidate itself. The controller checks and advances the destination ref after verification and review.';
@@ -167,7 +212,7 @@ Keep coupled requirements together and decompose only truly independent outcomes
 Write Work criteria so they can be checked against a candidate before publication. If the agreed wording refers to the delivered commit, make its prepublication check about the exact candidate. The delivery branch advancing to that candidate is a controller publication check, so do not ask an executor to move the target ref or require it to point at a candidate during testing or review.
 Account for each gap not covered by an item with a disposition containing obligation (the exact gap ID), kind (covered, blocked, or no_change), and reason. A covered disposition also requires work (the pinned ref of eligible open Work). Do not edit the checkout or launch executors.
 PROMPT
-    $config->{states}{planning} = {provider=>$r->{provider},tags=>['prioritizer'],outcomes=>{ok=>'propose',executor_error=>'execution_failed'},
+    $config->{states}{planning} = {provider=>$providers->{planning},tags=>['prioritizer'],outcomes=>{ok=>'propose',executor_error=>'execution_failed'},
         prompt=>$prompt};
     return $config;
 }
@@ -408,7 +453,7 @@ sub reconcile_approvals {
         }
         return terminal_admission($i,$a) if is_terminal($i);
         my $reason = rejection_reason($cfg,$a);
-        $reason //= 'Delivery provider changed' if $cfg && $cfg->{provider} ne $i->{refs}{provider};
+        $reason //= 'Delivery provider changed' if $cfg && !same_providers($cfg,$i->{refs});
         if (!$reason && $i->{state} eq 'integrating') {
             my $tip = TelosObligations::head($a->{target});
             $reason = 'Delivery target moved before publication' unless defined($tip) && $tip eq $i->{refs}{base_commit};
@@ -491,7 +536,8 @@ sub reconcile_spec {
                     title=>$p->{id}, parent=>$i->{id}, work=>$work_ref, spec=>$r->{spec},
                     spec_id=>$r->{spec_id},target=>$r->{target},
                     ($admission ? (admission=>$admission->{id},spec_revision=>$r->{spec_revision}) : ()),
-                    provider=>$r->{provider}, mode=>$p->{mode}, delivery_branch=>TelosDelivery::target($p->{instance}),
+                    %{provider_refs(recorded_providers($i->{refs}))},
+                    mode=>$p->{mode}, delivery_branch=>TelosDelivery::target($p->{instance}),
                     resources=>refs_json($p->{resources}), obligations=>refs_json($p->{obligations}),
                     dependencies=>refs_json([map {
                         my $id = $_;
@@ -562,7 +608,7 @@ sub reconcile_spec {
     start($id,$parent,{
         title=>"Actualize $spec->{title}", spec=>"telos:spec:$cfg->{spec_id}:$spec->{revision}",
         spec_id=>$cfg->{spec_id},spec_revision=>$spec->{revision},base_commit=>$target,
-        target=>$cfg->{target},provider=>$cfg->{provider},parallel=>$cfg->{parallel},
+        target=>$cfg->{target},%{provider_refs($cfg->{providers})},parallel=>$cfg->{parallel},
         ($admission ? (admission=>$admission->{id}) : ()),
         gaps=>refs_json($gaps),active_work=>work_snapshot(@work),
     });
