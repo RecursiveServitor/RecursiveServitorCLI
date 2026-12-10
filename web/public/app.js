@@ -4,7 +4,10 @@ const canvas = $("canvas"),
   world = $("world"),
   panel = $("panel"),
   detail = $("detail"),
-  composer = $("composer");
+  composer = $("composer"),
+  banner = $("notice"),
+  pendingRetry = $("pending-retry"),
+  retryHome = pendingRetry.parentElement;
 let graph = { nodes: [], edges: [] },
   project = "",
   positions = {},
@@ -65,9 +68,31 @@ function save(store, k, v) {
     notice("Browser storage is full or unavailable. Keep this tab open.");
   }
 }
-function notice(msg) {
-  $("notice").textContent = msg;
-  $("notice").hidden = !msg;
+let noticeTimer, fadeTimer;
+function moveRetry(parent) {
+  if (pendingRetry.parentElement === parent) return;
+  const focused = document.activeElement === pendingRetry;
+  parent.append(pendingRetry);
+  if (focused) pendingRetry.focus({ preventScroll: true });
+}
+function notice(msg, retry = false) {
+  const text = $("notice-text");
+  if (msg && msg === text.textContent && !banner.hidden &&
+      !banner.hasAttribute("data-fading") && retry === (pendingRetry.parentElement === banner))
+    return;
+  clearTimeout(noticeTimer);
+  clearTimeout(fadeTimer);
+  text.textContent = msg;
+  banner.toggleAttribute("data-fading", false);
+  banner.hidden = !msg;
+  if (retry) pendingRetry.hidden = false;
+  moveRetry(retry ? banner : retryHome);
+  if (!msg) return;
+  noticeTimer = setTimeout(() => {
+    moveRetry(retryHome);
+    banner.setAttribute("data-fading", "");
+    fadeTimer = setTimeout(() => { banner.hidden = true; }, 220);
+  }, 4500);
 }
 async function request(path, data) {
   const res = await fetch(
@@ -1176,15 +1201,19 @@ function updatePlanningRetryButton(button = $("retry-planning")) {
   button.textContent = acknowledged ? "Planning retry queued" : busy ? "Queuing planning…"
     : matches ? "Planning retry awaiting confirmation" : "Retry planning";
 }
-function retryBar() {
+pendingRetry.onclick = () => {
   const pending = read(sessionStorage, "pending", null);
-  if (!pending) return;
-  notice("Submission awaiting acknowledgement. ");
-  $("notice").append(btn("Retry", () => submit(pending)));
+  if (pending) submit(pending);
+};
+function retryBar() {
+  if (read(sessionStorage, "pending", null))
+    notice("Submission awaiting acknowledgement.", true);
 }
 function releaseSubmission(item) {
   if (submitting !== item) return;
   submitting = null;
+  pendingRetry.hidden = !read(sessionStorage, "pending", null);
+  pendingRetry.disabled = false;
   updateApprovalButton();
   updateImplementationButton();
   updatePlanningRetryButton();
@@ -1200,6 +1229,7 @@ async function submit(item) {
     return;
   }
   submitting = item;
+  pendingRetry.disabled = true;
   const projectAtSubmit = project;
   const selectionAtSubmit = selected;
   save(sessionStorage, "pending", item);
@@ -1488,6 +1518,7 @@ async function refresh() {
           briefAnchor = null;
           detailToken++;
           panel.hidden = true;
+          pendingRetry.hidden = true;
           notice("");
         }
         project = next.project;

@@ -621,14 +621,27 @@ try {
   const retry = page.locator("#detail").getByRole("button", { name: "Retry", exact: true });
   await retry.click();
   await page.getByText("Submission awaiting acknowledgement.").waitFor();
-  await page.locator("#notice").getByRole("button", { name: "Retry", exact: true }).click();
+  const banner = page.locator("#notice");
+  assert.deepEqual(await banner.evaluate((node) => {
+    const style = document.body.style;
+    const height = style.getPropertyValue("--composer-height");
+    const top = node.getBoundingClientRect().top;
+    style.setProperty("--composer-height", "280px");
+    const resized = node.getBoundingClientRect().top;
+    style.setProperty("--composer-height", height);
+    return [top, resized];
+  }), [72, 72]);
+  await banner.waitFor({ state: "hidden" });
+  await page.locator("header").getByRole("button", { name: "Retry", exact: true }).click();
   await page.getByText("Retry queued.", { exact: true }).waitFor();
+  assert.equal(await page.locator("header").getByRole("button", { name: "Retry", exact: true }).count(), 0);
   assert.equal(retryRequests, 2);
   assert.equal(await page.locator("#brief").inputValue(), retainedDraft);
   assert.equal(call("action", "show", retryReceipt.action).data.launch_id, retryReceipt.attempt);
   releaseRetryRefresh();
   await page.unroute("**/api/graph");
   await page.unroute(retryUrl);
+  await banner.waitFor({ state: "hidden" });
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.locator("#brief").fill("");
   for (let i = 0; i < 30; i++) {
@@ -932,9 +945,26 @@ try {
   await prerequisitePage.getByRole("button", { name: "Close detail", exact: true }).click();
   assert.equal(await dimmedEdges.count(), 5);
   assert.equal(await prerequisitePage.locator("#edges path[data-emphasis]").count(), 0);
+  const colors = await prerequisitePage.evaluate(() => {
+    const fixture = document.createElement("div");
+    fixture.hidden = true;
+    document.body.append(fixture);
+    const kinds = ["brief", "interview", "draft", "spec", "work", "workflow",
+      "activity", "execution", "run", "evidence", "publication", "subscription"];
+    const colors = kinds.map((kind) => {
+      const node = document.createElement("button");
+      node.className = "node";
+      node.dataset.kind = kind;
+      fixture.append(node);
+      return getComputedStyle(node).backgroundColor;
+    });
+    fixture.remove();
+    return colors;
+  });
+  assert.equal(new Set(colors).size, colors.length);
   await prerequisitePage.close();
   console.log(
-    "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, workflow decisions, and prerequisite status and focus",
+    "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, workflow decisions, prerequisite status and focus, and canvas notifications and node colors",
   );
 } finally {
   await browser?.close();

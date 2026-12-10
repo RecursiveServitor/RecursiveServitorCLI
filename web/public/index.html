@@ -11,6 +11,7 @@
       <span class="mark" aria-hidden="true">⌘</span><strong>Telos</strong
       ><span class="divider"></span
       ><span class="project-label">Project canvas</span>
+      <button id="pending-retry" type="button" aria-label="Retry" hidden>Retry</button>
     </header>
     <main id="canvas" aria-label="Project graph">
       <div id="world">
@@ -64,7 +65,7 @@
         <div id="detail"></div>
       </div>
     </aside>
-    <div id="notice" role="status" hidden></div>
+    <div id="notice" role="status" hidden><span id="notice-text"></span></div>
     <script type="module" src="/app.js"></script>
   </body>
 </html>
