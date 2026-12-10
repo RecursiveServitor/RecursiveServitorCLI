@@ -2,6 +2,7 @@
 use strict;
 use warnings;
 use File::Copy qw(copy);
+use File::Path qw(make_path);
 use File::Temp qw(tempdir);
 use FindBin;
 use JSON::PP;
@@ -92,6 +93,14 @@ sub fixture {
     chdir $dir or die $!;
     local $ENV{XDG_STATE_HOME} = "$dir/state";
     local $ENV{SERVITOR_FIXTURE} = $dir;
+    make_path('.servitor/providers');
+    put('.servitor/workflows.json',encode_json({version=>1,recovery=>{provider=>'fixture-recovery'}}));
+    put('.servitor/providers/fixture-recovery',<<'RECOVERY');
+#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"outcome":"unknown","refs":{"report":"The runner left no receipt."}}' > "$SERVITOR_RESULT_FILE"
+RECOVERY
+    chmod 0700,'.servitor/providers/fixture-recovery' or die $!;
     put("$dir/definition",encode_json({
         initial=>'working',states=>[qw(working done)],terminal=>['done'],
         transitions=>[

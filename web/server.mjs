@@ -160,7 +160,7 @@ async function api(req, url) {
         "--revision",
         number(Number(rev), 1),
       );
-  } else if (req.method === "POST" && ["interviews", "implementations", "actualizations", "decisions"].includes(resource)) {
+  } else if (req.method === "POST" && ["interviews", "implementations", "actualizations", "decisions", "workflow"].includes(resource)) {
     if (req.headers.origin !== "http://" + req.headers.host)
       throw new ApiError(403, "origin", "Unexpected request origin.");
     if (req.headers["content-type"]?.split(";")[0] !== "application/json")
@@ -182,6 +182,18 @@ async function api(req, url) {
       if (Object.keys(b).some((field) => !["expected", "choice", "operation_id", "subject", "text"].includes(field)))
         throw invalid("Unknown decision response field");
       const [receipt] = await call(["workflow", "decision", "respond", "--id", id, "--file", "-"], JSON.stringify(b));
+      return receipt;
+    }
+    if (resource === "workflow") {
+      const [, collection, action, verb] = parts;
+      if (parts.length !== 4 || collection !== "nodes" || verb !== "retry")
+        throw new ApiError(404, "not_found", "Unknown route.");
+      const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+      if (![action, b.attempt, b.operation_id].every((field) => typeof field === "string" && uuid.test(field)) ||
+          Object.keys(b).some((field) => !["attempt", "expected", "operation_id"].includes(field)))
+        throw invalid("Expected an action ID, attempt ID, visit, and operation ID.");
+      const [receipt] = await call(["workflow", "retry", "--id", action, "--attempt", b.attempt,
+        "--expected", number(b.expected, 0), "--operation-id", b.operation_id]);
       return receipt;
     }
     if (resource === "actualizations") {

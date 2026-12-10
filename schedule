@@ -220,6 +220,7 @@ SERVITOR_WORKER=${provider_paths[$provider]}
 fallback_key=${provider^^}
 fallback_key=SERVITOR_${fallback_key//-/__}_FALLBACK
 fallback=${!fallback_key:-}
+if [[ ${SERVITOR_RECOVERY:-} == 1 ]]; then fallback=; fi
 if [[ -n $fallback ]]; then
   require_provider "$fallback"
   [[ $fallback != "$provider" ]] || fail 'Fallback must be a different provider.'

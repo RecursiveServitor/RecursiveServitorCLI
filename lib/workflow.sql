@@ -100,4 +100,15 @@ CREATE TABLE IF NOT EXISTS operator_decisions (
     FOREIGN KEY(project,instance) REFERENCES instances(project,id),
     FOREIGN KEY(project,instance,operation_id) REFERENCES transitions(project,instance,operation_id)
 );
-PRAGMA user_version=6;
+CREATE TABLE IF NOT EXISTS workflow_recovery_decisions (
+    project TEXT NOT NULL,
+    id TEXT NOT NULL,
+    instance TEXT NOT NULL,
+    visit INTEGER NOT NULL,
+    request TEXT NOT NULL CHECK(json_valid(request)),
+    operation_id TEXT,
+    response TEXT,
+    PRIMARY KEY(project,id),
+    FOREIGN KEY(project,instance) REFERENCES instances(project,id)
+);
+PRAGMA user_version=7;

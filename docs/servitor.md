@@ -124,6 +124,26 @@ the outgoing launch, transfers the queue claim to the new launch, and
 supplies the same pinned role bundle. Repeating the request with the same
 expected launch and inputs returns the same replacement launch ID.
 
+## Workflow Retry and recovery
+
+A failed controller action appears with **Retry** on its workflow node and in its details. Use `servitor workflow retry --id ACTION --expected VISIT --attempt ATTEMPT --operation-id UUID` to submit the same action from the CLI. Read the current action and attempt from `servitor telos graph`. Reuse the operation ID if acknowledgement is lost. A retry preserves the workflow visit, pinned inputs, and role instructions. Its new attempt links to the old one.
+
+Servitor queues an investigation when an invocation or external effect may have completed without a usable result. The investigator inspects the recorded inputs, result or logs, and available workspace evidence. A failed investigation leaves the original node in place with a reason and a retry action. If an investigator requests operator evidence, the response starts a new investigation of the same original attempt. Respond from the canvas or through `workflow decision respond`. A workflow can also declare choices that advance a visit.
+
+Select the recovery provider for the whole project with `recovery.provider` in `.servitor/workflows.json`. A file containing just `{"version":1,"recovery":{"provider":"investigator"}}` is valid. Adapter names follow the usual lookup rules and the default name is `codex`. The selection is pinned when each investigation is queued. A project adapter used for recovery receives `SERVITOR_RECOVERY=1` and runs in an evidence directory. It must honor the inspection-only contract. The bundled Codex adapter runs recovery with a read-only sandbox. The bundled Copilot adapter provides inline evidence and uses a tool allowlist with no tools for recovery.
+
+Each executor stage can declare a `recovery` object in its policy.
+
+| Field | Behavior |
+| --- | --- |
+| `read_only` | A settled failed invocation without a managed writable workspace can be retried directly. The bundled adapters restrict tool access for this stage. |
+| `instructions` | Adds inspection instructions to the recovery request. |
+| `verify` | Pins a project executable. Servitor invokes it with `verify` and a JSON request containing the finding, pinned refs, original attempt, and available checkpoint. |
+| `resume` | Allows automatic continuation when the verifier confirms the exact recorded workspace checkpoint. |
+| `decision` | Supplies the normal decision choices and target transitions for an investigator's question. Without a declared decision, the operator can provide evidence for another investigation. |
+
+A verifier returns `{"verified":"completed","result":{"outcome":"ok","refs":{}}}`, `{"verified":"retry"}`, or `{"verified":"resume","checkpoint":"REV"}` after checking the evidence. Servitor checks the original result contract and matching workspace checkpoint before applying a finding. Git and external effects use their existing observation and conditional application contracts. The investigator's report remains visible on the action.
+
 ## Integration and recovery
 
 The built-in publication stage fast-forwards an existing local branch with

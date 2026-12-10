@@ -33,7 +33,7 @@ PROMPT
     return {
         definition=>$definition,
         states=>{
-            assessing=>{provider=>$instance->{refs}{interpreter_provider} // 'codex',
+            assessing=>{provider=>$instance->{refs}{interpreter_provider} // 'codex', recovery=>{read_only=>JSON::PP::true},
                 include_history=>1, prompt=>$prompt, outcomes=>{ask=>'ask',propose=>'propose'}},
             publishing=>{effect=>{adapter=>"$root/effect-providers/telos-interview",target=>$instance->{id}},
                 outcomes=>{published=>'publish'}},
@@ -45,8 +45,9 @@ sub can_archive {
     my ($instance,$action) = @_;
     return is_interview($instance) && $instance->{state} eq 'assessing'
         && $action && $action->{sequence} == $instance->{sequence}
-        && $action->{state} eq 'delivered'
-        && (($action->{data}{result}{outcome} // '') eq 'executor_error' || $action->{data}{proposal_error});
+        && ($action->{state} =~ /\A(?:failed|recovery_blocked)\z/
+            || ($action->{state} eq 'delivered'
+                && (($action->{data}{result}{outcome} // '') eq 'executor_error' || $action->{data}{proposal_error})));
 }
 
 sub rows {

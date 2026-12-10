@@ -271,7 +271,7 @@ Keep coupled requirements together and decompose only truly independent outcomes
 Write Work criteria so they can be checked against a candidate before publication. If the agreed wording refers to the delivered commit, make its prepublication check about the exact candidate. The delivery branch advancing to that candidate is a controller publication check, so do not ask an executor to move the target ref or require it to point at a candidate during testing or review.
 Account for each gap not covered by an item with a disposition containing obligation (the exact gap ID), kind (covered, blocked, or no_change), and reason. A covered disposition also requires work (the pinned ref of eligible open Work). Do not edit the checkout or launch executors.
 PROMPT
-    $config->{states}{planning} = {provider=>$providers->{planning},tags=>['prioritizer'],outcomes=>{ok=>'propose',executor_error=>'execution_failed'},
+    $config->{states}{planning} = {provider=>$providers->{planning},recovery=>{read_only=>JSON::PP::true},tags=>['prioritizer'],outcomes=>{ok=>'propose',executor_error=>'execution_failed'},
         prompt=>$prompt};
     return $config;
 }

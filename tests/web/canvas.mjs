@@ -587,6 +587,58 @@ try {
   assert.equal(staleArchive.status, 49);
   await page.goto(url + "#interview:" + failed);
   await page.reload();
+  await page.setViewportSize({ width: 640, height: 420 });
+  const retainedDraft = "Keep typing while retry is queued";
+  await page.locator("#brief").fill(retainedDraft);
+  const retryUrl = "**/api/workflow/nodes/*/retry";
+  let retryRequests = 0;
+  let retryReceipt;
+  let retryOperation;
+  let delayRetryRefresh = false;
+  let releaseRetryRefresh;
+  const retryRefresh = new Promise((resolve) => { releaseRetryRefresh = resolve; });
+  await page.route("**/api/graph", async (route) => {
+    if (delayRetryRefresh) await retryRefresh;
+    await route.fallback();
+  });
+  await page.route(retryUrl, async (route) => {
+    retryRequests++;
+    const operation = route.request().postDataJSON().operation_id;
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    const body = await response.json();
+    if (retryRequests === 1) {
+      retryOperation = operation;
+      retryReceipt = body;
+      await route.abort();
+    } else {
+      assert.equal(operation, retryOperation);
+      assert.deepEqual(body, retryReceipt);
+      delayRetryRefresh = true;
+      await route.fulfill({ response });
+    }
+  });
+  const retry = page.locator("#detail").getByRole("button", { name: "Retry", exact: true });
+  await retry.click();
+  await page.getByText("Submission awaiting acknowledgement.").waitFor();
+  await page.locator("#notice").getByRole("button", { name: "Retry", exact: true }).click();
+  await page.getByText("Retry queued.", { exact: true }).waitFor();
+  assert.equal(retryRequests, 2);
+  assert.equal(await page.locator("#brief").inputValue(), retainedDraft);
+  assert.equal(call("action", "show", retryReceipt.action).data.launch_id, retryReceipt.attempt);
+  releaseRetryRefresh();
+  await page.unroute("**/api/graph");
+  await page.unroute(retryUrl);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.locator("#brief").fill("");
+  for (let i = 0; i < 30; i++) {
+    call("step");
+    const snapshot = call("telos", "interview", "show", "--id", failed);
+    if (snapshot.actions.includes("archive")) break;
+    if (i === 29) assert.fail("Retried assessment never became archivable");
+    if (snapshot.blocker) await new Promise((resolve) => setTimeout(resolve, 5500));
+  }
+  await page.reload();
   await page.getByRole("button", { name: "Archive failed interview" }).click();
   const failedNode = page.locator(`[data-key="interview:${failed}"]`);
   await failedNode.waitFor({ state: "hidden" });

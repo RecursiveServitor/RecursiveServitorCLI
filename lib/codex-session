@@ -22,6 +22,9 @@ unless (defined($attempt) && length($attempt) && defined($recorder) && length($r
 my ($exec) = grep { $ARGV[$_] eq 'exec' } 0..$#ARGV;
 die "Missing Codex exec subcommand\n" unless defined $exec;
 splice @ARGV, $exec+1, 0, '--json';
+if (grep { ($ENV{$_} // '') eq '1' } qw(SERVITOR_RECOVERY SERVITOR_READ_ONLY)) {
+    splice @ARGV, $exec+1, 0, "--sandbox", "read-only", "-c", 'approval_policy="never"';
+}
 my ($schema, $wire, $contract);
 my $result_file = $ENV{SERVITOR_RESULT_FILE};
 if (my $path = $result_file) {

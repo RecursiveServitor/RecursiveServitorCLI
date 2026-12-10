@@ -81,11 +81,7 @@ sub normalize_artifact {
 
 sub configuration {
     my $root = Runs::project();
-    my $file = "$root/.servitor/workflows.json";
-    my $registry = -f $file ? ServitorRunner::read_record($file) : {version=>1,workflows=>{}};
-    die "Invalid project workflow registry\n" unless ref($registry) eq 'HASH'
-        && ($registry->{version}//0) eq '1' && ref($registry->{workflows}) eq 'HASH'
-        && (!exists $registry->{entry_points} || ref($registry->{entry_points}) eq 'HASH');
+    my $registry = registry();
     $registry->{entry_points} //= {};
     for my $name (sort keys %{$registry->{workflows}}) {
         my $source = $registry->{workflows}{$name};
@@ -95,6 +91,25 @@ sub configuration {
     if (exists $registry->{entry_points}{brief}) {
         my $name = $registry->{entry_points}{brief};
         die "Unknown brief workflow selection\n" unless TelosObligations::token($name) && exists $registry->{workflows}{$name};
+    }
+    return $registry;
+}
+
+sub recovery_provider { return registry()->{recovery}{provider} // 'codex' }
+
+sub registry {
+    my $root = Runs::project();
+    my $file = "$root/.servitor/workflows.json";
+    my $registry = -f $file ? ServitorRunner::read_record($file) : {version=>1,workflows=>{}};
+    die "Invalid project workflow registry\n" unless ref($registry) eq 'HASH'
+        && ($registry->{version}//0) eq '1' && (!exists $registry->{workflows} || ref($registry->{workflows}) eq 'HASH')
+        && (!exists $registry->{entry_points} || ref($registry->{entry_points}) eq 'HASH');
+    $registry->{workflows} //= {};
+    if (exists $registry->{recovery}) {
+        my $recovery = $registry->{recovery};
+        die "Invalid recovery provider in $file\n" unless ref($recovery) eq 'HASH'
+            && keys(%$recovery) == 1 && defined($recovery->{provider}) && !ref($recovery->{provider})
+            && $recovery->{provider} =~ /\A[a-z0-9]+(?:[-_][a-z0-9]+)*\z/;
     }
     return $registry;
 }

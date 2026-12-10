@@ -1,6 +1,6 @@
 # Retry and recovery for workflow nodes
 
-**Status** · Proposed
+**Status** · Retry, recovery dispatch, provider selection, and operator evidence are implemented.
 
 Every failed execution node offers **Retry**. When Servitor cannot establish what an attempt accomplished, it automatically dispatches a recovery executor. The controller and canvas use the same contracts for bundled workflows and project-defined workflows, including renamed copies of bundled artifacts.
 

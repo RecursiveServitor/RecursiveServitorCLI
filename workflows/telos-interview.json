@@ -17,6 +17,7 @@
   "policy": {
     "states": {
       "assessing": {
+        "recovery": {"read_only": true},
         "provider": "codex",
         "include_history": true,
         "prompt": "Act as the Telos interpreter. Read the brief and pinned base specification in initial_refs and any questions, answers, proposals, and requested changes in history. Ask focused questions when ambiguity changes observable behavior. When there is enough information, propose the complete Markdown specification with testable criteria and preserve unrelated requirements. Return the Markdown as questions or draft. The operator owns approval. The controller handles publication. Leave project files untouched.",

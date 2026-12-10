@@ -693,3 +693,9 @@ select {
     }
   }
 }
+
+.node-retry {
+  position: absolute;
+  z-index: 3;
+  white-space: nowrap;
+}

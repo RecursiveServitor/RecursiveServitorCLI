@@ -6,6 +6,7 @@ use lib $FindBin::Bin;
 use Runs;
 use ProjectScope;
 use StateDB;
+use WorkflowRecovery ();
 use TelosInterview;
 use TelosDelivery;
 use Actualization ();
@@ -76,7 +77,11 @@ for my $r (rows('workflow',"SELECT instance,name,ref FROM instance_refs WHERE pr
     edge($r->{ref},$instances{$r->{instance}},$r->{name});
 }
 if (rows('workflow',"SELECT name FROM sqlite_master WHERE name='operator_decisions'")) {
-    for my $r (rows('workflow',"SELECT d.id,d.instance,d.visit,d.request FROM operator_decisions d
+    my $requests = 'operator_decisions';
+    if (rows('workflow',"SELECT name FROM sqlite_master WHERE name='workflow_recovery_decisions'")) {
+        $requests = '(SELECT * FROM operator_decisions UNION ALL SELECT * FROM workflow_recovery_decisions)';
+    }
+    for my $r (rows('workflow',"SELECT d.id,d.instance,d.visit,d.request FROM $requests d
         JOIN instances i ON i.project=d.project AND i.id=d.instance AND i.sequence=d.visit
         WHERE d.project=$project AND d.operation_id IS NULL")) {
         my $key = $instances{$r->{instance}} or next;
@@ -138,7 +143,11 @@ for my $r (rows('workflow',"SELECT parent,child FROM child_requests WHERE projec
 }
 my @actions = rows('servitor',"SELECT id,instance,sequence,state,blocker,json_extract(data,'\$.visit') visit,json_extract(data,'\$.queue_id') queue_id,
     json_extract(data,'\$.run_id') run_id,json_extract(data,'\$.provider') provider,json_extract(data,'\$.refs.work') work,
-    json_type(data,'\$.archive') AS archive FROM actions WHERE project=$project ORDER BY rowid");
+    json_type(data,'\$.archive') AS archive,
+    json_extract(data,'\$.launch_id') launch_id,json_extract(data,'\$.recovery.id') recovery_id,
+    json_extract(data,'\$.retry_token') retry_token,json_extract(data,'\$.execution_id') execution_id,
+    json_extract(data,'\$.previous_attempts') previous_attempts
+    FROM actions WHERE project=$project ORDER BY rowid");
 my %archived = map { $_->{instance} => 1 } grep {
     my $interview = $nodes{"interview:$_->{instance}"};
     $_->{archive} && $interview && $_->{sequence} == $interview->{sequence}
@@ -150,7 +159,30 @@ for my $n (values %nodes) {
     }
 }
 for my $r (@actions) {
+    my $previous = delete $r->{previous_attempts};
+    my $launch = delete $r->{launch_id};
+    my $recovery = delete $r->{recovery_id};
+    my $token = delete $r->{retry_token};
+    my $execution = delete $r->{execution_id};
     my $key=node("action:$r->{id}",'activity',$r->{visit}//'Controller action',$r->{state},%$r);
+    my $instance_node = $nodes{$instances{$r->{instance}} // ''};
+    my $current = $instance_node && $instance_node->{sequence} == $r->{sequence};
+    my $retry = WorkflowRecovery::descriptor({%$r,data=>{
+        launch_id=>$launch,retry_token=>$token,archive=>$r->{archive},recovery=>{id=>$recovery}}},$current);
+    if ($retry) {
+        $nodes{$key}{retry} = $retry;
+        $instance_node->{retry} = $retry if $current;
+    }
+    if ($current && $r->{state} =~ /\A(?:failed|recovery_.+)\z/) {
+        $instance_node->{recovery_state} = $r->{state};
+    }
+    for my $old (@{$previous ? decode_json($previous) : []}) {
+        next unless $old->{run_id};
+        my $run = "run:$old->{run_id}";
+        node($run,'run',$old->{actual_provider}//$r->{provider}//'Executor','failed',id=>$old->{run_id});
+        edge($key,$run,'prior attempt');
+    }
+    edge($key,"execution:$execution",'execution') if defined $execution;
     $nodes{$key}{archived} = JSON::PP::true if $archived{$r->{instance}};
     edge($instances{$r->{instance}},$key,'dispatch');
     edge($r->{work},$key,'dispatch');
@@ -158,6 +190,7 @@ for my $r (@actions) {
         node("run:$r->{run_id}",'run',$r->{provider}//'Executor','scheduled',id=>$r->{run_id});
         $nodes{"run:$r->{run_id}"}{archived} = JSON::PP::true if $archived{$r->{instance}};
         edge($key,"run:$r->{run_id}",'scheduled');
+        $nodes{"run:$r->{run_id}"}{retry} = $retry if $retry;
     }
 }
 for my $r (rows('telos',"SELECT id,status,work_id,work_revision,provider,model,queue_id,run_id,started_at,ended_at FROM executions WHERE project=$project ORDER BY seq")) {
@@ -222,6 +255,7 @@ if (defined $selected) {
         ($record)=TelosInterview::rows('telos','interview','show','--id',$id,'--history');
     }
     $record->{operator_decision}=$operator_decisions{$selected} if $operator_decisions{$selected};
+    $record->{retry}=$n->{retry} if $n->{retry};
     print encode_json($record),"\n";
 } else {
     my @visible=grep { exists $nodes{$_->{from}} && exists $nodes{$_->{to}} } @edges;

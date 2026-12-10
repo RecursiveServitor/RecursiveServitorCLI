@@ -325,6 +325,9 @@ function draw() {
   place();
   const container = $("nodes"),
     existing = new Map([...container.children].map((n) => [n.dataset.key, n]));
+  const retryLayer = $("node-retries");
+  const existingRetries = new Map([...retryLayer.children].map((b) => [b.dataset.node, b]));
+  const retryPlaced = new Set();
   for (const k of shown) {
     const n = index.get(k),
       p = loc(k);
@@ -361,6 +364,10 @@ function draw() {
       status = n.kind === "interview" ? "Interpreter running" : "Running";
     else if (n.kind === "interview" && n.state === "awaiting_answer")
       status = "Waiting for your answer";
+    const recoveryState = n.recovery_state ?? n.state;
+    if (["recovery_queued", "recovery_running", "recovery_checkpoint"].includes(recoveryState)) status = "Investigating";
+    else if (recoveryState === "recovery_blocked") status = "Outcome unknown";
+    else if (recoveryState === "failed") status = "Failed";
     if (n.decision) status = "Waiting for you";
     b.toggleAttribute("data-decision", !!n.decision);
     b.children[2].textContent =
@@ -372,7 +379,23 @@ function draw() {
     }
     b.style.left = p.x + "px";
     b.style.top = p.y + "px";
+    if (n.retry?.available && !retryPlaced.has(n.retry.action)) {
+      let retry = existingRetries.get(k);
+      existingRetries.delete(k);
+      if (retry?.dataset.workflowRetry !== workflowRetryKey(n.retry)) {
+        retry?.remove();
+        retry = workflowRetryButton(n.retry);
+        retry.dataset.node = k;
+        retry.classList.add("node-retry");
+        retryLayer.append(retry);
+      }
+      retry.setAttribute("aria-label", "Retry " + n.title);
+      retry.style.left = (p.x + b.offsetWidth - 8) + "px";
+      retry.style.top = p.y + "px";
+      retryPlaced.add(n.retry.action);
+    }
   }
+  for (const retry of existingRetries.values()) retry.remove();
   for (const b of existing.values()) {
     nodeResize.unobserve(b);
     b.remove();
@@ -826,7 +849,16 @@ function subjectDetail(n, s) {
     box.append(el("h2", "Reference"), el("p", s.ref));
     if (s.note) box.append(markdown(s.note));
   } else if (n.kind === "activity") {
-    if (s.blocker) box.append(el("p", s.blocker));
+    if (s.blocker && !s.retry) box.append(el("p", s.blocker));
+    const investigations = [...(s.data?.investigations ?? []), s.data?.recovery].filter(Boolean);
+    if (investigations.length || s.data?.previous_attempts?.length) {
+      const history = el("div");
+      for (const attempt of s.data.previous_attempts ?? [])
+        history.append(el("p", attempt.failure?.reason ?? "Previous attempt", "meta"));
+      for (const entry of investigations)
+        history.append(el("p", entry.finding?.refs?.report ?? entry.reason, "meta"));
+      box.append(fold("Attempt history", history));
+    }
     box.append(
       el(
         "p",
@@ -968,6 +1000,12 @@ async function refreshDetail() {
     detail.replaceChildren(
       el("h1", n.kind === "draft" ? "Proposed specification" : n.title),
     );
+    if (s.retry) {
+      const actions = el("div", null, "buttons");
+      if (s.retry.reason) actions.append(el("p", s.retry.reason, "meta"));
+      actions.append(workflowRetryButton(s.retry));
+      detail.append(actions);
+    }
     if (s.operator_decision) renderDecision(n, s.operator_decision);
     if (["interview", "brief", "draft"].includes(n.kind)) renderInterview(n, s);
     else if (n.kind === "spec") {
@@ -1015,6 +1053,33 @@ let submitting = null;
 const acknowledgedApprovals = new Set();
 const acknowledgedPlanningRetries = new Set();
 const acknowledgedDecisions = new Set();
+const acknowledgedWorkflowRetries = new Set();
+function workflowRetryKey(retry) {
+  return signature([project, retry.action, retry.attempt, retry.visit]);
+}
+function workflowRetryButton(retry) {
+  const button = btn("Retry", () => submit({
+    url: "workflow/nodes/" + enc(retry.action) + "/retry",
+    body: { expected: retry.visit, attempt: retry.attempt, operation_id: crypto.randomUUID() },
+    workflowRetry: workflowRetryKey(retry),
+  }));
+  button.dataset.workflowRetry = workflowRetryKey(retry);
+  if (!retry.available) button.dataset.unavailable = "";
+  updateWorkflowRetryButtons([button]);
+  return button;
+}
+function updateWorkflowRetryButtons(buttons = document.querySelectorAll("[data-workflow-retry]")) {
+  const pending = submitting ?? read(sessionStorage, "pending", null);
+  for (const button of buttons) {
+    const key = button.dataset.workflowRetry;
+    const matches = pending?.workflowRetry === key;
+    const acknowledged = acknowledgedWorkflowRetries.has(key);
+    button.disabled = !!pending || acknowledged || "unavailable" in button.dataset;
+    button.setAttribute("aria-busy", String(matches && !!submitting && !acknowledged));
+    button.textContent = acknowledged ? "Retry queued" : matches
+      ? submitting ? "Queuing retry…" : "Retry awaiting confirmation" : "Retry";
+  }
+}
 function updateDecisionButtons() {
   const pending = submitting ?? read(sessionStorage, "pending", null);
   for (const button of detail.querySelectorAll("[data-decision-response]")) {
@@ -1070,6 +1135,7 @@ function releaseSubmission(item) {
   updateApprovalButton();
   updateImplementationButton();
   updatePlanningRetryButton();
+  updateWorkflowRetryButtons();
   updateDecisionButtons();
   updateComposer();
 }
@@ -1087,6 +1153,7 @@ async function submit(item) {
   updateApprovalButton();
   updateImplementationButton();
   updatePlanningRetryButton();
+  updateWorkflowRetryButtons();
   updateDecisionButtons();
   updateComposer();
   try {
@@ -1098,6 +1165,10 @@ async function submit(item) {
     if (item.planningRetry) {
       acknowledgedPlanningRetries.add(signature([projectAtSubmit, item.url]));
       updatePlanningRetryButton();
+    }
+    if (item.workflowRetry) {
+      acknowledgedWorkflowRetries.add(item.workflowRetry);
+      updateWorkflowRetryButtons();
     }
     if (item.decision) acknowledgedDecisions.add(signature([projectAtSubmit, item.decision]));
     if (project !== projectAtSubmit) return;
@@ -1125,7 +1196,7 @@ async function submit(item) {
         else $("brief").value = "";
       }
     }
-    notice(item.planningRetry ? "Planning retry queued."
+    notice(item.workflowRetry ? "Retry queued." : item.planningRetry ? "Planning retry queued."
       : item.url === "implementations" ? "Implementation queued." : "");
     // The write is acknowledged. A slow read should never hold the submit lock.
     releaseSubmission(item);

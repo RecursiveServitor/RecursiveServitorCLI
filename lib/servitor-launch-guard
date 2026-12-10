@@ -7,9 +7,21 @@ use Digest::SHA qw(sha256_hex);
 use Runs;
 use ProjectScope;
 use ServitorRunner;
+use StateDB;
 
 my ($id) = @ARGV;
 die "Invalid launch ID\n" unless defined($id) && $id =~ /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/;
 my $dir = "$Runs::dir/servitor/" . sha256_hex(ProjectScope::key());
 my $request = ServitorRunner::read_record("$dir/launches/$id/request.json") or die "Missing dispatch request\n";
+if ($request->{recovery_action}) {
+    my $db = "$Runs::dir/servitor.sqlite3";
+    my ($project,$action,$launch) = map { Runs::quote_sql($_) }
+        (ProjectScope::key(),$request->{recovery_action},$id);
+    my $found = StateDB::query($db,"SELECT instance,sequence FROM actions WHERE project=$project
+        AND id=$action AND state IN ('recovery_queued','recovery_running')
+        AND json_extract(data,'\$.recovery.id')=$launch",1)->[0];
+    exit 1 unless $found;
+    my $visit = ServitorRunner::component_row('workflow','instance','show','--id',$found->{instance});
+    exit($visit->{sequence} == $found->{sequence} ? 0 : 1);
+}
 exit(ServitorRunner::dispatch_is_current($request) ? 0 : 1);

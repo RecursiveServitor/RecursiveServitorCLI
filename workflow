@@ -24,6 +24,7 @@ Usage: servitor workflow COMMAND [options]
   transition release --id INSTANCE --expected SEQ --operation-id ID
   transition history --id INSTANCE
   transition apply --id INSTANCE --expected SEQ --operation-id ID --name NAME [--ref NAME=VALUE ...]
+  retry --id ACTION --expected VISIT --attempt UUID --operation-id UUID
   decision request --id INSTANCE --expected SEQ --file PATH
   decision list [--id INSTANCE] [--open]
   decision show --id REQUEST
@@ -55,7 +56,7 @@ my %options = (
     'transition reservation' => [qw(id=s expected=s)],
     'transition release' => [qw(id=s expected=s operation-id=s)],
     'transition apply' => [qw(id=s expected=s operation-id=s name=s ref=s@ refs-file=s)],
-    'decision request' => [qw(id=s expected=s file=s)],
+    'decision request' => [qw(id=s expected=s file=s recovery=s)],
     'decision list' => [qw(id=s open)],
     'decision show' => [qw(id=s)],
     'decision respond' => [qw(id=s file=s)],
@@ -70,6 +71,10 @@ my %options = (
 if (@ARGV && ($ARGV[0] =~ /\A(?:-h|--help)\z/ || $ARGV[-1] eq '--help')) {
     print $help;
     exit;
+}
+if (@ARGV && $ARGV[0] eq 'retry') {
+    shift @ARGV;
+    exec "$FindBin::Bin/servitor",'action','retry',@ARGV or die "Workflow retry: $!\n";
 }
 my $command = join(' ', splice(@ARGV, 0, 2));
 my %opt;
@@ -324,11 +329,13 @@ sub decision_file {
 
 sub decision_rows {
     my ($where) = @_;
-    return "SELECT d.id,d.instance,d.visit,d.request,d.response,d.operation_id,
-        CASE WHEN d.operation_id IS NOT NULL THEN d.visit+1 ELSE i.sequence END AS sequence,
+    return "SELECT d.id,d.instance,d.visit,d.request,d.response,d.operation_id,d.kind,
+        CASE WHEN d.operation_id IS NOT NULL AND d.kind='transition' THEN d.visit+1 ELSE i.sequence END AS sequence,
         CASE WHEN d.operation_id IS NOT NULL THEN 'resolved' WHEN d.visit=i.sequence THEN 'open'
         ELSE 'closed' END AS status
-        FROM operator_decisions d JOIN instances i ON i.project=d.project AND i.id=d.instance
+        FROM (SELECT *, 'transition' AS kind FROM operator_decisions
+              UNION ALL SELECT *, 'recovery' AS kind FROM workflow_recovery_decisions) d
+        JOIN instances i ON i.project=d.project AND i.id=d.instance
         WHERE d.project=$project AND ($where) ORDER BY i.started_at,d.instance,d.visit;";
 }
 
@@ -344,8 +351,32 @@ sub invalid_decision_response {
     die "$reason\n";
 }
 
+sub recovery_decision_request {
+    my ($request) = @_;
+    my ($instance,$visit) = (value('id'),number('expected',0));
+    my $token = required('recovery');
+    die "Invalid recovery decision identity\n" unless $token =~ /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/;
+    fields($request,qw(prompt subject preview));
+    for my $field (qw(prompt subject preview)) {
+        die "Invalid recovery decision $field\n" unless decision_text($request->{$field});
+    }
+    $request->{choices} = [{id=>'evidence',label=>'Provide evidence',text=>'required'}];
+    $request->{text_label} = 'What did you observe?';
+    my $id = qsql("recovery:$token");
+    my $body = qsql($json->encode($request));
+    my $where = "project=$project AND id=$id";
+    return "INSERT INTO workflow_recovery_decisions(project,id,instance,visit,request)
+          SELECT project,$id,id,sequence,$body FROM instances WHERE project=$project AND id=$instance AND sequence=$visit
+          ON CONFLICT DO NOTHING;"
+        . StateDB::guard('recovery_decision_conflict',"EXISTS (
+            SELECT 1 FROM workflow_recovery_decisions WHERE $where
+                AND instance=$instance AND visit=$visit AND request=$body)")
+        . decision_rows("d.id=$id");
+}
+
 sub decision_request {
     my $request = decision_file();
+    return recovery_decision_request($request) if defined $opt{recovery};
     fields($request,qw(prompt subject preview choices text_label));
     die "Decision requires a prompt and choices\n" unless decision_text($request->{prompt})
         && ref($request->{choices}) eq 'ARRAY' && @{$request->{choices}};
@@ -413,6 +444,15 @@ sub decision_respond {
     my $op = qsql($input->{operation_id});
     my $body = qsql($json->encode({%$input,actor=>'operator'}));
     my $where = "project=$project AND id=$id";
+    if ($row->{kind} eq 'recovery') {
+        my $table = 'workflow_recovery_decisions';
+        return StateDB::guard('recovery_response_conflict', "EXISTS (
+            SELECT 1 FROM $table d JOIN instances i ON i.project=d.project AND i.id=d.instance
+            WHERE d.project=$project AND d.id=$id AND
+                ((d.operation_id IS NULL AND i.sequence=d.visit) OR (d.operation_id=$op AND d.response=$body)))")
+            . "UPDATE $table SET operation_id=$op,response=$body WHERE $where AND operation_id IS NULL;"
+            . decision_rows("d.id=$id");
+    }
     my $existing = "SELECT 1 FROM operator_decisions WHERE $where AND operation_id IS NOT NULL";
     my $same = "EXISTS (SELECT 1 FROM operator_decisions WHERE $where AND operation_id=$op AND response=$body)";
     my %args = (id=>encode_utf8($row->{instance}),expected=>$row->{visit},
@@ -605,7 +645,7 @@ my %reads = (
     'handoff list' => \&list_handoffs,
     'handoff show' => sub { handoff_rows('h.submission_key=' . value('key')) },
 );
-StateDB::init($db, "$FindBin::Bin/lib/workflow.sql",6);
+StateDB::init($db, "$FindBin::Bin/lib/workflow.sql",7);
 my $write = $writes{$command};
 my $sql = ($write // $reads{$command})->();
 my $rows = $write ? StateDB::transaction($db, $sql) : StateDB::query($db, $sql, 1);
