@@ -6,6 +6,9 @@ use lib "$FindBin::Bin/lib";
 use Runs;
 use ProjectScope;
 use StateDB;
+use TelosObligations ();
+use TelosInterview ();
+use Actualization ();
 use Encode qw(decode FB_CROAK LEAVE_SRC);
 use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
 use JSON::PP;
@@ -20,6 +23,7 @@ Usage: servitor telos COMMAND [options]
   spec publish [--title TITLE | --id SPEC --expected REV] --body-file PATH [--operation-id ID]
   spec list
   spec show --id SPEC [--revision REV]
+  delivery list [--spec-id SPEC]
   work create --spec-id SPEC --spec-revision REV --instructions-file PATH --criteria-file PATH [--id WORK] [--tag TAG ...]
   work revise --id WORK --expected REV --instructions-file PATH --criteria-file PATH [--tag TAG ... | --clear-tags]
   work supersede --id WORK --expected REV
@@ -41,9 +45,11 @@ HELP
 
 my %options = (
     'spec publish' => [qw(title=s id=s expected=s body-file=s operation-id=s)],
+    'spec admit' => [qw(interview=s approval=s operation-id=s)],
     'spec receipt' => [qw(operation-id=s)],
     'spec list' => [],
     'spec show' => [qw(id=s revision=s)],
+    'delivery list' => [qw(spec-id=s)],
     'work create' => [qw(id=s spec-id=s spec-revision=s instructions-file=s criteria-file=s tag=s@)],
     'work revise' => [qw(id=s expected=s instructions-file=s criteria-file=s tag=s@ clear-tags)],
     'work supersede' => [qw(id=s expected=s)],
@@ -79,7 +85,7 @@ if (@ARGV && ($ARGV[0] eq '-h' || $ARGV[0] eq '--help' || $ARGV[-1] eq '--help')
     exit;
 }
 my $command = shift(@ARGV) // '';
-$command .= ' ' . (shift(@ARGV) // '') if $command =~ /\A(?:spec|work|execution|evidence)\z/;
+$command .= ' ' . (shift(@ARGV) // '') if $command =~ /\A(?:spec|work|execution|evidence|delivery)\z/;
 die $help unless exists $options{$command};
 my %opt;
 GetOptionsFromArray(\@ARGV, \%opt, @{$options{$command}}) && !@ARGV or die $help;
@@ -198,6 +204,61 @@ sub publish_spec {
         SELECT id,current_revision,$body,unixepoch() FROM specs WHERE id=$id;"
         . (defined $opt{'operation-id'} ? "INSERT INTO spec_publications SELECT $project," . qsql(required('operation-id')) . ",id,current_revision FROM specs WHERE id=$id;" : '')
         . spec_row("s.id=$id AND r.revision=s.current_revision");
+}
+
+sub publication_receipt {
+    my ($op) = @_;
+    return "SELECT p.spec_id,p.revision,a.id AS admission,a.proposal,a.target,a.interview,a.approval
+        FROM spec_publications p LEFT JOIN delivery_admissions a ON a.project=p.project AND a.id=p.operation_id
+        WHERE p.project=$project AND p.operation_id=$op;";
+}
+
+sub admit_spec {
+    my $interview = required('interview');
+    my $approval = required('approval');
+    my $op = qsql(required('operation-id'));
+    my ($instance,$history) = TelosInterview::snapshot($interview);
+    my ($decision,$proposal) = TelosInterview::approved($instance,$history,$approval);
+    my $target = $proposal->{delivery_target} // die "Interview approval has no delivery target\n";
+    unless (@{StateDB::query($db,publication_receipt($op),1)}) {
+        die "Approval visit is no longer current\n"
+            unless $instance->{state} eq 'publishing' && $instance->{sequence} == $decision->{sequence};
+        my ($reservation) = TelosInterview::rows('workflow','transition','reservation',
+            '--id',$interview,'--expected',$decision->{sequence});
+        die "Admission requires the reserved publication operation\n" unless $reservation
+            && $reservation->{name} eq 'publish' && $reservation->{operation_id} eq required('operation-id');
+        die "Delivery authorization changed before publication\n"
+            unless $target eq (Actualization::approval_target() // '');
+    }
+
+    my $base = $instance->{refs};
+    my $spec = $base->{spec_id} // Actualization::identifier('approved-spec',$interview);
+    my $id = qsql($spec);
+    my $rev = ($base->{base_revision} // 0) + 1;
+    my $body = TelosObligations::quote($proposal->{draft});
+    my $title = TelosObligations::quote($base->{title});
+    my $new = "NOT EXISTS (SELECT 1 FROM spec_publications WHERE project=$project AND operation_id=$op)";
+    my $sql;
+    if ($base->{spec_id}) {
+        $sql = StateDB::guard('spec_revision_conflict', "NOT ($new) OR EXISTS
+            (SELECT 1 FROM specs WHERE project=$project AND id=$id AND current_revision=" . ($rev-1) . ")")
+            . "UPDATE specs SET current_revision=$rev WHERE project=$project AND id=$id AND $new;";
+    } else {
+        $sql = "INSERT INTO specs SELECT $id,$project,$title,unixepoch(),1 WHERE $new;";
+    }
+    $sql .= "INSERT INTO spec_revisions SELECT $id,$rev,$body,unixepoch() WHERE $new;";
+    for my $item (@{$proposal->{obligations}}) {
+        $sql .= TelosObligations::obligation_sql($spec,$rev,@$item{qw(id criterion scope)},$new);
+    }
+    my ($i,$a,$digest,$destination) = map { TelosObligations::quote($_) }
+        ($interview,$approval,$proposal->{draft_revision},$target);
+    $sql .= "INSERT INTO delivery_admissions(project,id,interview,approval,proposal,spec_id,revision,target)
+             SELECT $project,$op,$i,$a,$digest,$id,$rev,$destination WHERE $new;
+             INSERT INTO spec_publications SELECT $project,$op,$id,$rev WHERE $new;";
+    $sql .= StateDB::guard('delivery_admission_conflict',"EXISTS (
+        SELECT 1 FROM delivery_admissions WHERE project=$project AND id=$op AND interview=$i AND approval=$a
+            AND proposal=$digest AND spec_id=$id AND revision=$rev AND target=$destination)");
+    return $sql . publication_receipt($op);
 }
 
 sub create_work {
@@ -359,14 +420,19 @@ sub resolve_work {
 }
 
 my %writes = (
-    'spec publish' => \&publish_spec, 'work create' => \&create_work,
+    'spec publish' => \&publish_spec, 'spec admit' => \&admit_spec, 'work create' => \&create_work,
     'work revise' => \&change_work, 'work supersede' => \&change_work, 'work accept' => \&change_work,
     'execution create' => \&create_execution, 'execution update' => \&update_execution,
     'evidence add' => \&add_evidence,
 );
 my %reads = (
-    'spec receipt' => sub { "SELECT spec_id,revision FROM spec_publications WHERE project=$project AND operation_id=" . qsql(required('operation-id')) . ";" },
+    'spec receipt' => sub { publication_receipt(qsql(required('operation-id'))) },
     'spec list' => sub { spec_row('r.revision=s.current_revision') },
+    'delivery list' => sub {
+        my $filter = defined $opt{'spec-id'} ? ' AND a.spec_id=' . qsql(required('spec-id')) : '';
+        return "SELECT a.*,s.current_revision FROM delivery_admissions a JOIN specs s ON s.id=a.spec_id
+            WHERE a.project=$project$filter ORDER BY a.seq;";
+    },
     'spec show' => \&show_spec, 'work list' => \&list_work, 'work show' => \&show_work,
     'work acceptance' => sub { acceptance_row(qsql(required('id'))) },
     resolve => \&resolve_work,
@@ -374,13 +440,16 @@ my %reads = (
     'evidence list' => sub { evidence_rows('e.work_id=' . qsql(required('work-id'))) },
 );
 my $write = $writes{$command};
+TelosObligations::initialize();
 my $sql = ($write // $reads{$command})->();
-StateDB::init($db, "$FindBin::Bin/lib/telos.sql",4);
 my $rows = $write ? StateDB::transaction($db, $sql) : StateDB::query($db, $sql, 1);
 exit 44 if $ENV{SERVITOR_API_ERRORS} && !@$rows && $command =~ /(?:show|resolve|acceptance)\z/;
 die "No matching Telos record\n" if !@$rows && $command =~ /(?:show|resolve|acceptance)\z/;
 my $json = JSON::PP->new->utf8->canonical;
 for my $row (@$rows) {
+    $row = Actualization::delivery_status($row) if $command eq 'delivery list';
+    delete @{$row}{qw(admission proposal target interview approval)}
+        if $command eq 'spec receipt' && !defined $row->{admission};
     $row->{tags} = decode_json($row->{tags}) if exists $row->{tags};
     $row->{evidence_ids} = decode_json($row->{evidence_ids}) if exists $row->{evidence_ids};
     print $json->encode($row), "\n";

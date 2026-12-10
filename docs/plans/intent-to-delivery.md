@@ -1,6 +1,6 @@
 # From operator intent to delivery
 
-**Status** · Proposed
+**Status** · Implemented. See [Approval-driven delivery](../actualization.md#approval-driven-delivery).
 
 In a configured project, the operator submits a brief, answers any clarifying questions, and approves a Telos proposal. Servitor then plans the necessary Work, runs independent items concurrently, verifies the combined candidate, and advances the authorized delivery branch. Approval is the last required operator action in a successful delivery.
 

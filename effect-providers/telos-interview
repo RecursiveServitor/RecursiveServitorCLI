@@ -4,6 +4,7 @@ use warnings;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
 use TelosInterview;
+use Actualization ();
 use Encode qw(encode_utf8);
 use File::Temp;
 use JSON::PP;
@@ -13,11 +14,9 @@ die "Expected observe or apply\n" unless $op eq 'observe' || $op eq 'apply';
 my $intent = decode_json(do { local $/; <STDIN> });
 my ($id,$candidate,$key) = @{$intent}{qw(target candidate operation_id)};
 my ($instance,$history) = TelosInterview::snapshot($id);
-my ($approval) = grep { $_->{operation_id} eq ($intent->{basis}[0] // '') && $_->{name} eq 'approve' } @$history;
-die "Missing approval for candidate\n" unless $approval && $approval->{refs}{candidate} eq $candidate;
-my $proposal = $history->[$approval->{expected}-1];
-my $draft = $proposal->{refs}{draft};
-die "Approved draft differs\n" unless $proposal->{name} eq 'propose' && TelosInterview::draft_revision($draft) eq $candidate;
+my ($approval,$proposal) = TelosInterview::approved($instance,$history,$intent->{basis}[0] // '');
+die "Approved draft differs\n" unless $proposal->{draft_revision} eq $candidate;
+my $draft = $proposal->{draft};
 my $base = $instance->{refs};
 sub observe {
     my ($receipt) = TelosInterview::rows('telos','spec','receipt','--operation-id',$key);
@@ -25,8 +24,14 @@ sub observe {
         my ($spec) = TelosInterview::rows('telos','spec','show','--id',$receipt->{spec_id},'--revision',$receipt->{revision});
         return {state=>'conflict',detail=>'Published revision differs from approved draft or target'} unless $spec->{body} eq $draft
             && (!defined $base->{spec_id} || ($spec->{id} eq $base->{spec_id} && $spec->{revision} == $base->{base_revision}+1))
-            && $spec->{title} eq $base->{title};
+            && $spec->{title} eq $base->{title}
+            && (!defined $proposal->{delivery_target} || (($receipt->{target} // '') eq $proposal->{delivery_target}
+                && ($receipt->{proposal} // '') eq $candidate && ($receipt->{interview} // '') eq $id
+                && ($receipt->{approval} // '') eq $approval->{operation_id}));
         return {state=>'present',target=>$id,candidate=>$candidate,release=>"telos:spec:$spec->{id}:$spec->{revision}"};
+    }
+    if (defined($proposal->{delivery_target}) && ($proposal->{delivery_target} ne (Actualization::approval_target() // ''))) {
+        return {state=>'conflict',detail=>'Delivery authorization changed before publication'};
     }
     if ($base->{spec_id}) {
         my ($head) = TelosInterview::rows('telos','spec','show','--id',$base->{spec_id});
@@ -36,7 +41,10 @@ sub observe {
     return {state=>'absent'};
 }
 my $result = observe();
-if ($op eq 'apply' && $result->{state} eq 'absent') {
+if ($op eq 'apply' && $result->{state} eq 'absent' && defined $proposal->{delivery_target}) {
+    TelosInterview::rows('telos','spec','admit','--interview',$id,'--approval',$approval->{operation_id},'--operation-id',$key);
+    $result = observe();
+} elsif ($op eq 'apply' && $result->{state} eq 'absent') {
     die "Approval visit is no longer current\n" unless $instance->{state} eq 'publishing' && $instance->{sequence} == $approval->{sequence};
     my $file = File::Temp->new;
     print {$file} encode_utf8($draft) or die $!;

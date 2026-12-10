@@ -1,0 +1,65 @@
+{
+  "initial": "assessing",
+  "states": [
+    "assessing",
+    "awaiting_answer",
+    "awaiting_review",
+    "publishing",
+    "published"
+  ],
+  "terminal": [
+    "published"
+  ],
+  "transitions": [
+    {
+      "from": "assessing",
+      "name": "ask",
+      "to": "awaiting_answer",
+      "requires": [
+        "questions"
+      ]
+    },
+    {
+      "from": "assessing",
+      "name": "propose",
+      "to": "awaiting_review",
+      "requires": [
+        "draft",
+        "obligations"
+      ]
+    },
+    {
+      "from": "awaiting_answer",
+      "name": "answer",
+      "to": "assessing",
+      "requires": [
+        "answer"
+      ]
+    },
+    {
+      "from": "awaiting_review",
+      "name": "request-changes",
+      "to": "assessing",
+      "requires": [
+        "changes"
+      ]
+    },
+    {
+      "from": "awaiting_review",
+      "name": "approve",
+      "to": "publishing",
+      "requires": [
+        "candidate"
+      ]
+    },
+    {
+      "from": "publishing",
+      "name": "publish",
+      "to": "published",
+      "requires": [
+        "candidate",
+        "release"
+      ]
+    }
+  ]
+}

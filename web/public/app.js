@@ -578,6 +578,51 @@ resizeFromEdge(
     document.body.style.setProperty(property, size);
   },
 );
+function proposalCriteria(proposal) {
+  try {
+    const criteria = JSON.parse(proposal?.refs.obligations ?? "null")?.obligations;
+    return Array.isArray(criteria) ? criteria : null;
+  } catch {
+    return null;
+  }
+}
+function criteriaView(criteria, previous = null) {
+  const section = el("section"), list = el("ul");
+  const before = new Map((previous ?? []).map((item) => [item.id, item]));
+  for (const item of criteria) {
+    const old = before.get(item.id);
+    const changed = old && (old.scope !== item.scope || old.criterion !== item.criterion);
+    const label = changed ? "Changed · " : previous && !old ? "Added · " : "";
+    const row = el("li", label + item.scope + " · " + item.criterion);
+    if (changed) row.append(el("div", "Previous · " + old.scope + " · " + old.criterion, "meta"));
+    list.append(row);
+    before.delete(item.id);
+  }
+  for (const item of before.values())
+    list.append(el("li", "Removed · " + item.scope + " · " + item.criterion));
+  section.append(el("h3", "Delivery criteria"), list);
+  return section;
+}
+function deliveryView(delivery) {
+  const labels = {
+    queued: "Queued for planning",
+    planning: "Planning",
+    implementing: "Implementing",
+    verifying: "Verifying",
+    delivered: "Delivered",
+    satisfied: "Criteria already satisfied",
+    blocked: "Blocked",
+    superseded: "Superseded",
+  };
+  const section = el("section");
+  section.append(el("p", (labels[delivery.state] ?? readable(delivery.state)) + " · " + delivery.target));
+  if (delivery.reason) section.append(el("p", delivery.reason));
+  if (delivery.instance)
+    section.append(btn(delivery.source ? "Inspect delivery commit " + delivery.source.slice(0, 12) : "Open delivery workflow",
+      () => openNode("workflow:" + delivery.instance)));
+  else if (delivery.source) section.append(el("code", delivery.source));
+  return section;
+}
 function documentView(s, proposal, history) {
   const box = el("div"),
     select = el("select");
@@ -586,19 +631,24 @@ function documentView(s, proposal, history) {
     .filter((h) => h.name === "propose" && h.sequence < proposal.sequence)
     .at(-1);
   const choices = [];
-  if (prev) choices.push(["Previous proposal", prev.refs.draft]);
+  if (prev) choices.push(["Previous proposal", prev.refs.draft, proposalCriteria(prev) ?? []]);
   if (s.base)
-    choices.push(["Published base · r" + s.base.revision, s.base.body]);
+    choices.push(["Published base · r" + s.base.revision, s.base.body, s.base_obligations ?? []]);
   choices.push(["Full document", null]);
   for (const [name] of choices) select.add(new Option(name));
   const content = el("div");
   function render() {
-    const base = choices[select.selectedIndex][1];
+    const [, base, previous] = choices[select.selectedIndex];
     content.replaceChildren(
       base === null
         ? markdown(proposal.refs.draft)
         : diff(base, proposal.refs.draft),
     );
+    const criteria = proposalCriteria(proposal);
+    if (criteria) {
+      if (s.delivery_target) content.append(el("p", "Delivery target · " + s.delivery_target));
+      content.append(criteriaView(criteria, previous));
+    }
   }
   select.onchange = render;
   box.append(select, content);
@@ -647,6 +697,7 @@ function renderInterview(n, s) {
         "primary",
       ),
     );
+  if (s.delivery) detail.append(deliveryView(s.delivery));
   if (s.actions.includes("archive")) {
     detail.append(
       btn("Archive failed interview", () =>
@@ -841,6 +892,8 @@ async function refreshDetail() {
         actions,
         markdown(s.body),
       );
+      if (s.obligations) detail.append(criteriaView(s.obligations));
+      if (s.delivery) detail.append(deliveryView(s.delivery));
     } else detail.append(subjectDetail(n, s));
     if (s.id && ["draft", "interview"].includes(n.kind)) {
       const prefix = key("reply:" + s.id + ":");

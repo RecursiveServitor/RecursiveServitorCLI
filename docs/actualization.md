@@ -1,8 +1,22 @@
 # Actualization
 
-Configure a Git project to turn admitted Telos obligations into a plan, Work items, and a verified delivery to a local branch. The controller reads the latest published revision of one configured spec. Each revision needs its own obligation definitions.
+Configure a Git project once to plan and deliver changes from approved Telos proposals.
 
-## First delivery
+## Approval-driven delivery
+
+Choose an existing local branch that Servitor may advance. Leave it unchecked out while the controller runs. Use a configured provider that supports structured results and can write to its task workspace. Save this policy at the root of the checkout in `.servitor/actualization.json`.
+
+```json
+{"mode":"approved-specs","target":"refs/heads/delivery","provider":"codex","parallel":2}
+```
+
+Start `servitor run` in the project checkout. Open the canvas with `servitor web`, submit a brief, and answer any clarifying questions. The proposal shows the spec, the criteria Servitor will verify, and the delivery branch. Approve the proposal to queue delivery. Servitor creates the Work, runs independent items concurrently, and advances the branch after combined verification. Revised proposals carry their own approved criteria.
+
+Use `servitor telos delivery list` or the published spec on the canvas to inspect delivery status, the resulting commit, or a blocker. A completed delivery retains its evidence at the commit it verified.
+
+## Single-spec delivery
+
+The following walkthrough covers the existing `spec_id` configuration. In this mode, define the criteria for each spec revision explicitly.
 
 Use a [configured provider](../README.md#providers) that supports structured results. This walkthrough creates a disposable repository and uses the bundled `codex` provider. For an existing project, run from the checkout that will host the controller, use its published spec ID and revision, and choose a delivery branch you authorize Servitor to advance.
 

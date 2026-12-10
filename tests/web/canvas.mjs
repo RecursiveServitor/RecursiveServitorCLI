@@ -40,7 +40,7 @@ function transition(id, seq, name, refs) {
     path,
   );
 }
-let browser, server, deliveryServer;
+let browser, server, deliveryServer, intentServer;
 try {
   const broken = join(dir, "broken-project");
   mkdirSync(join(broken, ".git"), { recursive: true });
@@ -661,12 +661,66 @@ try {
   await deliveryPage.locator("#panel").getByRole("heading", { name: "Delivery branch" }).waitFor();
   assert.equal(await deliveryPage.locator('#nodes [data-kind="workflow"]').count(), 1);
   await deliveryPage.close();
+
+  const intentRepo = join(dir, "intent-repo");
+  mkdirSync(intentRepo);
+  execFileSync("git", ["init", "-q"], { cwd: intentRepo });
+  execFileSync("git", [
+    "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+    "commit", "-qm", "base", "--allow-empty",
+  ], { cwd: intentRepo });
+  execFileSync("git", ["branch", "delivery"], { cwd: intentRepo });
+  mkdirSync(join(intentRepo, ".servitor"));
+  writeFileSync(join(intentRepo, ".servitor", "actualization.json"), JSON.stringify({
+    mode: "approved-specs", target: "refs/heads/delivery", provider: "codex",
+  }));
+  const intentCall = (...args) => {
+    const text = execFileSync(cli, args, { cwd: intentRepo, env, encoding: "utf8" }).trim();
+    return text ? JSON.parse(text.split("\n")[0]) : null;
+  };
+  intentServer = spawn(cli, ["web", "--port", "0"], {
+    cwd: intentRepo, env, stdio: ["ignore", "pipe", "inherit"],
+  });
+  const intentLines = createInterface({ input: intentServer.stdout });
+  const [intentUrl] = await once(intentLines, "line");
+  intentLines.close();
+  const intentPage = await ctx.newPage();
+  intentPage.setDefaultTimeout(12000);
+  await intentPage.goto(intentUrl);
+  await intentPage.getByLabel("What do you want to build?").fill("Show usage on request");
+  await intentPage.getByRole("button", { name: "Submit brief", exact: true }).click();
+  await intentPage.waitForFunction(() => decodeURIComponent(location.hash).startsWith("#interview:"));
+  const intentId = decodeURIComponent(new URL(intentPage.url()).hash.slice(1)).slice(10);
+  const criteriaFile = join(dir, "delivery-proposal.json");
+  writeFileSync(criteriaFile, JSON.stringify({
+    draft: "Add help output.",
+    obligations: JSON.stringify({ version: 1, obligations: [
+      { id: "usage", scope: "CLI", criterion: "Print usage when requested." },
+    ] }),
+  }));
+  intentCall("workflow", "transition", "apply", "--id", intentId, "--expected", "0",
+    "--name", "propose", "--operation-id", "mock-proposal", "--refs-file", criteriaFile);
+  await intentPage.reload();
+  await intentPage.getByText("Delivery target · refs/heads/delivery", { exact: true }).waitFor();
+  await intentPage.getByText("CLI · Print usage when requested.", { exact: true }).waitFor();
+  await intentPage.getByRole("button", { name: "Approve this draft" }).click();
+  await intentPage.getByText("publishing · visit 2", { exact: true }).waitFor();
+  for (let i = 0; i < 12; i++) {
+    if (intentCall("telos", "interview", "show", "--id", intentId).state === "published") break;
+    intentCall("step");
+  }
+  await intentPage.reload();
+  await intentPage.getByText("Queued for planning · refs/heads/delivery", { exact: true }).waitFor();
+  await intentPage.getByRole("button", { name: "Open published specification" }).click();
+  await intentPage.getByText("CLI · Print usage when requested.", { exact: true }).waitFor();
+  assert.equal(await intentPage.getByRole("button", { name: "Implement this revision" }).count(), 0);
+  await intentPage.close();
   console.log(
-    "PASS: new brief, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, and implementation queue replay",
+    "PASS: new brief, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, and approval-driven delivery",
   );
 } finally {
   await browser?.close();
-  for (const process of [server, deliveryServer]) {
+  for (const process of [server, deliveryServer, intentServer]) {
     if (!process || process.exitCode !== null) continue;
     const exit = once(process, "exit");
     process.kill();

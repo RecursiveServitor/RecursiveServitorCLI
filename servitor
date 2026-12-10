@@ -617,6 +617,10 @@ sub advance {
         die "Project no longer authorizes this actualization request\n"
             unless Actualization::authorized($instance->{refs});
     }
+    if ($current && $state eq 'publish_requested' && $instance->{refs}{admission}
+        && !$d->{reserved} && !Actualization::reserved($instance)) {
+        die "Project no longer authorizes this delivery\n" unless Actualization::authorized($instance->{refs});
+    }
 
     if ($state eq 'release_abandoned_effect') {
         component('workflow','transition','release','--id',$action->{instance},'--expected',$action->{sequence},
@@ -719,8 +723,10 @@ sub advance {
         $d->{result} = eval { publish_git($d->{publication}) };
         if (my $error = $@) {
             # No ref write is attempted for these deterministic precondition failures.
-            return record($action,'release_publication','publication_conflict',$error)
-                if $error =~ /^(Integration target (?:moved|is checked out|must be)|Integration requires a fresh candidate)/;
+            if ($error =~ /^(Integration target (?:moved|is checked out|must be)|Integration requires a fresh candidate)/) {
+                $d->{publication_conflict} = $error if $instance->{refs}{admission};
+                return record($action,'release_publication','publication_conflict',$error);
+            }
             die $error;
         }
         return record($action,'result_recorded','publication_receipt');
@@ -728,6 +734,10 @@ sub advance {
     if ($state eq 'release_publication') {
         component('workflow','transition','release','--id',$action->{instance},'--expected',$action->{sequence},'--operation-id',$id);
         delete $d->{reserved};
+        if ($d->{publication_conflict}) {
+            Actualization::transition($instance,'cancel',{reason=>$d->{publication_conflict}});
+            return record($action,'superseded','publication_conflict',$d->{publication_conflict});
+        }
         return record($action,'prepared','blocked','Publication precondition failed',5);
     }
     if ($state eq 'handoff_registered') {
@@ -883,6 +893,14 @@ sub advance {
         return record($action,'delivered','telos_evidence');
     }
     if ($state eq 'delivered') {
+        if (TelosInterview::is_interview($instance) && $instance->{revision} == $TelosInterview::delivery_revision
+            && $d->{result}{outcome} eq 'propose') {
+            return if $d->{proposal_error};
+            unless (eval { TelosInterview::proposal($instance,$d->{result}{refs}); 1 }) {
+                chomp($d->{proposal_error} = $@);
+                return record($action,$state,'blocked',$d->{proposal_error},5);
+            }
+        }
         if (defined(my $subject = $d->{result}{refs}{candidate})) {
             my $w = $d->{work};
             my $spec_head = $w ? component('telos','spec','show','--id',$w->{spec_id})->[0]{current_revision} : undef;
@@ -954,7 +972,8 @@ sub step {
     my $all = rows("SELECT instance,sequence,state FROM actions WHERE project=$project");
     my $reconciled = eval {
         my $cfg = Actualization::configuration();
-        $cfg ? Actualization::reconcile($cfg,component('workflow','instance','list')) : undef;
+        my @pending = TelosObligations::admissions('queued');
+        ($cfg || @pending) ? Actualization::reconcile($cfg,component('workflow','instance','list'),\@pending) : undef;
     };
     my $planning_error = $@;
     return $reconciled if $reconciled;

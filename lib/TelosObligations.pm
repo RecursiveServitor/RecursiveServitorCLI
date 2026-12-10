@@ -10,7 +10,7 @@ use Runs;
 use StateDB;
 use TelosInterview ();
 
-my $db = "$Runs::dir/telos-obligations.sqlite3";
+our $db = "$Runs::dir/telos.sqlite3";
 my $json = JSON::PP->new->canonical->utf8;
 sub quote { Runs::quote_sql(utf8::is_utf8($_[0]) ? encode_utf8($_[0]) : $_[0]) }
 sub project { quote(ProjectScope::key()) }
@@ -28,11 +28,56 @@ sub git_commit {
     my ($ref) = @_;
     return head($ref) // die "Cannot resolve source $ref\n";
 }
+sub initialize {
+    StateDB::init($db,dirname(__FILE__) . '/telos.sql',5);
+    my $legacy = "$Runs::dir/telos-obligations.sqlite3";
+    return unless -s $legacy;
+    my $marker = "name='legacy-obligations'";
+    return if @{StateDB::query($db,"SELECT name FROM telos_migrations WHERE $marker;",1)};
+    my $pending = "NOT EXISTS (SELECT 1 FROM telos_migrations WHERE $marker)";
+    StateDB::transaction($db,"ATTACH DATABASE " . quote($legacy) . " AS legacy;
+        INSERT INTO obligations SELECT * FROM legacy.obligations WHERE $pending;
+        INSERT INTO assessments SELECT * FROM legacy.assessments WHERE $pending;
+        INSERT INTO telos_migrations(name) SELECT 'legacy-obligations' WHERE $pending;");
+}
 sub transact {
-    StateDB::init($db,dirname(__FILE__) . '/telos-obligations.sql');
+    initialize();
     return StateDB::transaction($db,$_[0]);
 }
-sub read_rows { -f $db ? StateDB::query($db,$_[0],1) : [] }
+sub read_rows {
+    my ($sql) = @_;
+    return [] unless -f $db || -s "$Runs::dir/telos-obligations.sqlite3";
+    initialize();
+    return StateDB::query($db,$sql,1);
+}
+
+sub admissions {
+    my ($state) = @_;
+    my $where = 'a.project=' . project();
+    $where .= ' AND a.state=' . quote($state) if defined $state;
+    return @{read_rows("SELECT a.*,s.current_revision,s.title FROM delivery_admissions a
+        JOIN specs s ON s.id=a.spec_id WHERE $where ORDER BY a.seq;")};
+}
+
+sub admission {
+    my ($spec,$rev) = @_;
+    return read_rows("SELECT a.*,s.current_revision FROM delivery_admissions a JOIN specs s ON s.id=a.spec_id WHERE a.project=" . project()
+        . ' AND a.spec_id=' . quote($spec) . ' AND a.revision=' . quote($rev) . ';')->[0];
+}
+
+sub definitions {
+    my ($spec,$rev) = @_;
+    return read_rows('SELECT obligation AS id, scope, criterion FROM obligations WHERE project=' . project()
+        . ' AND spec=' . quote($spec) . ' AND revision=' . quote($rev) . ' ORDER BY obligation;');
+}
+
+sub settle_admission {
+    my ($id,$state,$source,$reason) = @_;
+    transact("UPDATE delivery_admissions SET state=" . quote($state) . ',source=' . quote($source)
+        . ',reason=' . quote($reason) . ' WHERE project=' . project() . ' AND id=' . quote($id) . " AND state='queued';");
+    return {admission=>$id,event=>'delivery_admission_settled',state=>$state};
+}
+
 sub has_assessment {
     my $op = quote($_[0]);
     return @{read_rows("SELECT 1 FROM assessments WHERE project=" . project() . " AND operation=$op;")};
@@ -43,12 +88,21 @@ sub define {
     die "Invalid obligation, scope, or criterion\n" unless token($id) && text($scope) && text($criterion)
         && defined($rev) && $rev =~ /\A[1-9][0-9]{0,17}\z/;
     TelosInterview::rows('telos','spec','show','--id',$spec,'--revision',$rev);
-    my $fingerprint = digest([$id,$criterion,$scope]);
-    my ($p,$s,$r,$o,$c,$path,$key) = map { quote($_) } (ProjectScope::key(),$spec,$rev,$id,$criterion,$scope,$fingerprint);
-    my $where = "project=$p AND spec=$s AND revision=$r AND obligation=$o";
-    return transact("INSERT INTO obligations VALUES($p,$s,$r,$o,$c,$path,$key) ON CONFLICT DO NOTHING;"
-        . StateDB::guard('obligation_conflict',"EXISTS(SELECT 1 FROM obligations WHERE $where AND fingerprint=$key)")
+    my $where = "project=" . project() . ' AND spec=' . quote($spec) . ' AND revision=' . quote($rev)
+        . ' AND obligation=' . quote($id);
+    my $editable = 'NOT EXISTS (SELECT 1 FROM delivery_admissions WHERE project=' . project()
+        . ' AND spec_id=' . quote($spec) . ' AND revision=' . quote($rev) . ')';
+    return transact(obligation_sql($spec,quote($rev),$id,$criterion,$scope,$editable)
         . "SELECT * FROM obligations WHERE $where;")->[0];
+}
+
+sub obligation_sql {
+    my ($spec,$revision_sql,$id,$criterion,$scope,$filter) = @_;
+    my ($p,$s,$o,$c,$path,$key) = map { quote($_) } (ProjectScope::key(),$spec,$id,$criterion,$scope,digest([$id,$criterion,$scope]));
+    my $where = "project=$p AND spec=$s AND revision=$revision_sql AND obligation=$o";
+    $filter //= '1';
+    return "INSERT INTO obligations SELECT $p,$s,$revision_sql,$o,$c,$path,$key WHERE $filter ON CONFLICT DO NOTHING;"
+        . StateDB::guard("obligation_" . substr(digest($id),0,24), "EXISTS (SELECT 1 FROM obligations WHERE $where AND fingerprint=$key)");
 }
 
 sub assess {

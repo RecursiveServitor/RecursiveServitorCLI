@@ -20,6 +20,7 @@ Usage: servitor workflow COMMAND [options]
   instance show --id ID
   transition list --id INSTANCE
   transition reserve --id INSTANCE --expected SEQ --operation-id ID [--name NAME]
+  transition reservation --id INSTANCE --expected SEQ
   transition release --id INSTANCE --expected SEQ --operation-id ID
   transition history --id INSTANCE
   transition apply --id INSTANCE --expected SEQ --operation-id ID --name NAME [--ref NAME=VALUE ...]
@@ -47,6 +48,7 @@ my %options = (
     'transition list' => [qw(id=s)],
     'transition history' => [qw(id=s)],
     'transition reserve' => [qw(id=s expected=s operation-id=s name=s)],
+    'transition reservation' => [qw(id=s expected=s)],
     'transition release' => [qw(id=s expected=s operation-id=s)],
     'transition apply' => [qw(id=s expected=s operation-id=s name=s ref=s@ refs-file=s)],
     'child start' => [qw(id=s expected=s child=s definition=s revision=s until=s require=s@ ref=s@)],
@@ -451,6 +453,10 @@ my %writes = (
     'handoff attach' => \&attach_handoff,
 );
 my %reads = (
+    'transition reservation' => sub {
+        return "SELECT operation_id,name FROM visit_reservations WHERE project=$project AND instance="
+            . value('id') . ' AND sequence=' . number('expected',0) . ';';
+    },
     'child list' => sub { children_query(value('id'),defined $opt{expected} ? number('expected',0) : undef) . ' ORDER BY c.visit,c.child;' },
     'definition list' => sub { definition_rows(latest_definition()) },
     'definition show' => sub { definition_rows('d.id=' . value('id') . ' AND ' .

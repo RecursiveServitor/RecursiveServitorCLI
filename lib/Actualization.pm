@@ -35,17 +35,33 @@ sub configuration {
     my $cfg = ServitorRunner::read_record($path);
     die "Actualization requires a Git Project\n" unless ProjectScope::key() =~ /\Agit:/;
     die "Invalid actualization configuration\n" unless ref($cfg) eq 'HASH'
-        && TelosObligations::token($cfg->{spec_id}) && parse_ref($cfg->{target})
+        && (exists($cfg->{mode}) ? ($cfg->{mode} // '') eq 'approved-specs' && !exists($cfg->{spec_id})
+            : TelosObligations::token($cfg->{spec_id})) && parse_ref($cfg->{target})
         && TelosObligations::token($cfg->{provider}) && -x "$root/providers/$cfg->{provider}";
     $cfg->{parallel} //= 2;
     die "Invalid actualization parallel limit\n" unless $cfg->{parallel} =~ /\A[1-9][0-9]?\z/;
     return $cfg;
 }
+sub approval_target {
+    my $cfg = configuration();
+    return ($cfg && $cfg->{mode}) ? $cfg->{target} : undef;
+}
+
+sub authorized_policy {
+    my ($cfg,$refs) = @_;
+    return $cfg && $cfg->{target} eq $refs->{target} && $cfg->{provider} eq $refs->{provider}
+        && ($refs->{admission} ? $cfg->{mode} : ($cfg->{spec_id} // '') eq $refs->{spec_id});
+}
+
 sub authorized {
     my ($refs) = @_;
     my $cfg = configuration();
-    return unless $cfg && $cfg->{spec_id} eq $refs->{spec_id} && $cfg->{target} eq $refs->{target}
-        && $cfg->{provider} eq $refs->{provider};
+    return unless authorized_policy($cfg,$refs);
+    if ($refs->{admission}) {
+        my $a = TelosObligations::admission($refs->{spec_id},$refs->{spec_revision});
+        return unless $a && $a->{id} eq $refs->{admission} && $a->{state} eq 'queued'
+            && !rejection_reason($cfg,$a);
+    }
     return 1 unless $refs->{parent};
     my $parent = one('workflow','instance','show','--id',$refs->{parent});
     return $parent->{state} eq 'executing';
@@ -135,8 +151,16 @@ sub policy {
     delete $config->{states}{implementing};
     $config->{states}{integrating}{publish_ref}=$r->{target};
     $config->{states}{testing}{prompt}.=' Validate the combined candidate against all criteria carried in this Work.';
+    my $prompt = <<'PROMPT';
+Inspect the tracked source at refs.base_commit and the admitted specification at refs.spec. Read refs.gaps as an array of obligation records and refs.active_work as existing Work.
+Return outcome ok and refs.plan as a JSON-encoded string. The decoded object must use this shape:
+{"version":1,"items":[{"id":"implementation","mode":"implement","instructions":"One work description","criteria":"One acceptance description","priority":0,"obligations":["example-id"],"requires":[],"resources":[]}],"dispositions":[]}
+Replace example-id with the exact string from a gap record's obligation field. All list fields in the example are required, even when empty. Use short ASCII tokens for IDs and resources, a single string for each of instructions and criteria, and an integer priority from -999999 through 999999. Each item must list at least one valid gap ID. List actual predecessor item IDs in requires.
+Keep coupled requirements together and decompose only truly independent outcomes. Mode is implement or verify. Use verify when the source may already satisfy the criterion and evidence is needed.
+Account for each gap not covered by an item with a disposition containing obligation (the exact gap ID), kind (covered, blocked, or no_change), and reason. A covered disposition also requires work (the pinned ref of eligible open Work). Do not edit the checkout or launch executors.
+PROMPT
     $config->{states}{planning} = {provider=>$r->{provider},tags=>['prioritizer'],outcomes=>{ok=>'propose',executor_error=>'execution_failed'},
-        prompt=>q{Produce refs.plan as a JSON-encoded object with version 1, items and dispositions arrays. Inspect the tracked source at refs.base_commit and the admitted specification at refs.spec. refs.gaps holds the scoped obligation snapshot; refs.active_work holds existing Work. Every new item has id, mode (implement or verify), instructions, criteria, priority (integer, higher first), obligations, requires (other item IDs), and resources (exclusive names) arrays. Decompose only truly independent outcomes. Use a verify item when a gap lacks enough evidence to warrant implementation. For each gap not covered by an item, emit a disposition with obligation, kind (covered, blocked, or no_change), reason, and work for covered. Do not edit the checkout or start executors.}};
+        prompt=>$prompt};
     return $config;
 }
 
@@ -149,11 +173,15 @@ sub manifest {
     my %gap = map { $_->{obligation}=>$_ } @{read_json($r->{gaps})};
     my (%items,%covered);
     for my $p (@{$plan->{items}}) {
-        die "Invalid plan item\n" unless ref($p) eq 'HASH' && TelosObligations::token($p->{id})
-            && !$items{$p->{id}} && ($p->{mode} // '') =~ /\A(?:implement|verify)\z/
-            && TelosObligations::text($p->{instructions}) && TelosObligations::text($p->{criteria})
-            && defined($p->{priority}) && $p->{priority} =~ /\A-?[0-9]{1,6}\z/
-            && ref($p->{obligations}) eq 'ARRAY' && @{$p->{obligations}}
+        die "Invalid plan item ID or duplicate ID\n" unless ref($p) eq 'HASH'
+            && TelosObligations::token($p->{id}) && !$items{$p->{id}};
+        my $id = $p->{id};
+        die "Invalid mode for plan item $id\n" unless ($p->{mode} // '') =~ /\A(?:implement|verify)\z/;
+        die "Plan item $id requires instructions and criteria as text\n"
+            unless TelosObligations::text($p->{instructions}) && TelosObligations::text($p->{criteria});
+        die "Invalid priority for plan item $id\n" unless defined($p->{priority}) && $p->{priority} =~ /\A-?[0-9]{1,6}\z/;
+        die "Plan item $id must list exact obligation IDs from the gap snapshot\n"
+            unless ref($p->{obligations}) eq 'ARRAY' && @{$p->{obligations}}
             && !grep { !TelosObligations::token($_) || !$gap{$_} } @{$p->{obligations}};
         for my $field (qw(requires resources)) {
             my %seen;
@@ -198,20 +226,155 @@ sub snapshot_gaps {
         @{TelosObligations::projection($cfg->{spec_id},$spec->{revision},$source)}];
 }
 
-sub reconcile {
-    my ($cfg,$instances) = @_;
-    return unless $cfg;
+sub batch_id { return 'actualization-' . identifier('approved-delivery',$_[0]); }
+
+sub reserved {
+    my ($instance) = @_;
+    return one('workflow','transition','reservation','--id',$instance->{id},'--expected',$instance->{sequence});
+}
+
+sub rejection_reason {
+    my ($cfg,$a) = @_;
+    return 'Superseded by a newer specification revision' if $a->{current_revision} != $a->{revision};
+    return 'Delivery authorization changed' unless $cfg && $cfg->{mode} && $cfg->{target} eq $a->{target};
+    return;
+}
+
+sub batch_reason {
+    my ($refs) = @_;
+    return $refs->{reason} // $refs->{findings} // $refs->{report}
+        // ($refs->{failure} ? "Executor failed: $refs->{failure}" : undef);
+}
+
+sub terminal_reason {
+    my ($i,$refs) = @_;
+    my $reason = batch_reason($refs);
+    if (!$reason && $i->{state} eq 'observed') {
+        $reason = join '; ', map { "$_->{obligation}: $_->{reason}" } @{read_json($refs->{manifest})->{dispositions}};
+    }
+    return $reason || $i->{state};
+}
+
+sub delivery_status {
+    my ($a) = @_;
+    return unless $a;
+    my $status = {map { $_=>$a->{$_} } qw(id spec_id revision target state source reason)};
+    $status->{instance} = batch_id($a->{id}) if $a->{state} eq 'delivered';
+    return $status if $a->{state} ne 'queued';
+    my $i = one('workflow','instance','list','--id',batch_id($a->{id}));
+    my $cfg = eval { configuration() };
+    my $reason = $@ || rejection_reason($cfg,$a);
+    if ($i) {
+        $status->{instance} = $i->{id};
+        my %stage = (planning=>'planning',admitting=>'planning',materializing=>'planning',
+            executing=>'implementing',testing=>'verifying',reviewing=>'verifying',integrating=>'verifying',done=>'verifying');
+        $status->{state} = $stage{$i->{state}} // 'blocked';
+        $reason //= terminal_reason($i,all_refs($i)) if $status->{state} eq 'blocked';
+        my ($action) = grep { $_->{sequence} == $i->{sequence} && defined $_->{blocker} }
+            call('servitor','action','list','--instance',$i->{id});
+        $reason //= $action->{blocker} if $action;
+    } elsif (!$reason && !TelosObligations::head($a->{target})) {
+        $reason = 'Delivery branch does not exist';
+    }
+    if ($reason) {
+        chomp $reason;
+        @$status{qw(state reason)} = ('blocked',$reason);
+    }
+    return $status;
+}
+
+sub assess_delivered {
+    my ($i,$r,$source) = @_;
+    my $m = read_json($r->{manifest});
+    my %implemented = map { $_=>1 } map { @{$_->{obligations}} } @{$m->{items}};
+    my %satisfied = map { $_->{obligation}=>1 } grep { $_->{status} eq 'satisfied' }
+        @{TelosObligations::projection($r->{spec_id},$r->{spec_revision},$source)};
+    for my $obligation (@{read_json($r->{gaps})}) {
+        my $id = $obligation->{obligation};
+        next unless $implemented{$id} && !$satisfied{$id};
+        my $op = identifier($i->{id},$id,'assessment');
+        next if TelosObligations::has_assessment($op);
+        TelosObligations::assess($obligation,$source,'satisfied',"workflow:$i->{id}:$i->{sequence}",$op);
+        return {instance=>$i->{id},event=>'obligation_assessed',obligation=>$id};
+    }
+    return;
+}
+
+sub terminal_admission {
+    my ($i,$a) = @_;
+    my $r = all_refs($i);
+    if ($i->{state} eq 'done') {
+        my $commit = $r->{integrated_commit} // die "Missing durable integration receipt\n";
+        my $receipt = assess_delivered($i,$r,$commit);
+        return $receipt if $receipt;
+        my $remains = grep { $_->{status} ne 'satisfied' }
+            @{TelosObligations::projection($a->{spec_id},$a->{revision},$commit)};
+        my $note = $remains ? 'Some obligations remain open. See the plan dispositions.' : undef;
+        return TelosObligations::settle_admission($a->{id},'delivered',$commit,$note);
+    }
+    my $reason = terminal_reason($i,$r);
+    my $state = ($i->{state} eq 'cancelled' && $reason =~ /^Superseded/) ? 'superseded' : 'blocked';
+    return TelosObligations::settle_admission($a->{id},$state,undef,$reason);
+}
+
+sub reconcile_approvals {
+    my ($cfg,$instances,$pending) = @_;
     my %instance = map { $_->{id} => $_ } @$instances;
-    my @parents = grep { $_->{definition} eq $parent && $_->{refs}{spec_id} eq $cfg->{spec_id}
-        && $_->{refs}{target} eq $cfg->{target} } @$instances;
+    for my $a (@$pending) {
+        my $i = $instance{batch_id($a->{id})} or next;
+        return terminal_admission($i,$a) if is_terminal($i);
+        my $reason = rejection_reason($cfg,$a);
+        $reason //= 'Delivery provider changed' if $cfg && $cfg->{provider} ne $i->{refs}{provider};
+        if (!$reason && $i->{state} eq 'integrating') {
+            my $tip = TelosObligations::head($a->{target});
+            $reason = 'Delivery target moved before publication' unless defined($tip) && $tip eq $i->{refs}{base_commit};
+        }
+        if ($reason) {
+            next if $i->{state} eq 'integrating' && reserved($i);
+            return transition($i,'cancel',{reason=>$reason});
+        }
+        my $receipt = reconcile_spec({%$cfg,spec_id=>$a->{spec_id}},$instances,$a);
+        return $receipt if $receipt;
+    }
+
+    for my $a (@$pending) {
+        next if $instance{batch_id($a->{id})};
+        my $reason = rejection_reason($cfg,$a);
+        return TelosObligations::settle_admission($a->{id},'superseded',undef,$reason)
+            if $reason && $a->{revision} != $a->{current_revision};
+        next if $reason;
+        next if grep { $_->{definition} eq $parent && $_->{refs}{target} eq $a->{target} && !is_terminal($_) } @$instances;
+        return reconcile_spec({%$cfg,spec_id=>$a->{spec_id}},$instances,$a);
+    }
+    return;
+}
+
+sub reconcile {
+    my ($cfg,$instances,$pending) = @_;
+    my %instance = map { $_->{id} => $_ } @$instances;
     for my $i (@$instances) {
         next unless $i->{definition} eq $child && !is_terminal($i);
         my $owner = $instance{$i->{refs}{parent}};
+        next if $i->{state} eq 'integrating' && $owner && $owner->{state} eq 'cancelled' && reserved($i);
         return transition($i,'cancel',{reason=>'Owning actualization request was cancelled'})
             if $owner && $owner->{state} eq 'cancelled';
     }
+    if (@$pending) {
+        my $receipt = reconcile_approvals($cfg,$instances,$pending);
+        return $receipt if $receipt;
+    }
+    return reconcile_spec($cfg,$instances) if $cfg && !$cfg->{mode};
+    return;
+}
+
+sub reconcile_spec {
+    my ($cfg,$instances,$admission) = @_;
+    my %instance = map { $_->{id} => $_ } @$instances;
+    my @parents = grep { $_->{definition} eq $parent && $_->{refs}{spec_id} eq $cfg->{spec_id}
+        && $_->{refs}{target} eq $cfg->{target}
+        && ($admission ? ($_->{refs}{admission} // '') eq $admission->{id} : !$_->{refs}{admission}) } @$instances;
     my $target = TelosObligations::git_commit($cfg->{target});
-    my $spec = one('telos','spec','show','--id',$cfg->{spec_id});
+    my $spec = $admission // one('telos','spec','show','--id',$cfg->{spec_id});
     my $gaps = snapshot_gaps($cfg,$spec,$target);
     my %final_work = map { $_->{refs}{work} => 1 }
         grep { $_->{definition} eq $child && is_terminal($_) } @$instances;
@@ -221,18 +384,8 @@ sub reconcile {
         next unless $i->{state} eq 'done';
         my $r = all_refs($i);
         next unless ($r->{integrated_commit} // '') eq $target;
-        my $m = read_json($r->{manifest});
-        my %implemented = map { $_=>1 } map { @{$_->{obligations}} } @{$m->{items}};
-        my %satisfied = map { $_->{obligation}=>$_ } grep { $_->{status} eq 'satisfied' }
-            @{TelosObligations::projection($r->{spec_id},$r->{spec_revision},$target)};
-        my $old = read_json($r->{gaps});
-        for my $o (@$old) {
-            next unless $implemented{$o->{obligation}} && !$satisfied{$o->{obligation}};
-            my $op = identifier($i->{id},$o->{obligation},'assessment');
-            next if TelosObligations::has_assessment($op);
-            TelosObligations::assess($o,$target,'satisfied',"workflow:$i->{id}:$i->{sequence}",$op);
-            return {instance=>$i->{id},event=>'obligation_assessed',obligation=>$o->{obligation}};
-        }
+        my $receipt = assess_delivered($i,$r,$target);
+        return $receipt if $receipt;
     }
 
     for my $i (@parents) {
@@ -255,6 +408,7 @@ sub reconcile {
                 start($p->{instance},$child,{
                     title=>$p->{id}, parent=>$i->{id}, work=>$work_ref, spec=>$r->{spec},
                     spec_id=>$r->{spec_id},target=>$r->{target},
+                    ($admission ? (admission=>$admission->{id},spec_revision=>$r->{spec_revision}) : ()),
                     provider=>$r->{provider}, mode=>$p->{mode}, delivery_branch=>TelosDelivery::target($p->{instance}),
                     resources=>refs_json($p->{resources}), obligations=>refs_json($p->{obligations}),
                     dependencies=>refs_json([map {
@@ -289,8 +443,13 @@ sub reconcile {
                 : transition($pending,'start_work',{base_commit=>$base});
         }
         next if grep { !is_terminal($_) } @children;
-        return transition($i,'block',{reason=>'At least one Work item did not integrate'})
-            if grep { $_->{state} ne 'done' } @children;
+        if (my @failed = grep { $_->{state} ne 'done' } @children) {
+            my $reason = 'At least one Work item did not integrate';
+            $reason .= ': ' . join('; ',map {
+                "$_->{refs}{title}: " . (batch_reason(all_refs($_)) // $_->{state})
+            } @failed) if $admission;
+            return transition($i,'block',{reason=>$reason});
+        }
         return transition($i,'block',{reason=>'Delivery target moved during implementation'})
             if $target ne $r->{base_commit};
         my @tips = map { all_refs($_)->{integrated_commit} // die "Missing integration receipt\n" } @children;
@@ -307,10 +466,13 @@ sub reconcile {
         return transition($i,'assembled',{candidate=>$candidate,base_commit=>$candidate,work=>$work_ref});
     }
 
-    return unless @$gaps;
     return if grep { !is_terminal($_) } @parents;
+    unless (@$gaps) {
+        return TelosObligations::settle_admission($admission->{id},'satisfied',$target,undef) if $admission;
+        return;
+    }
     my $key = identifier($cfg->{spec_id},$spec->{revision},$cfg->{target},$target,$gaps);
-    my $id = "actualization-$key";
+    my $id = $admission ? batch_id($admission->{id}) : "actualization-$key";
     return if $instance{$id};
     for my $definition ($parent,$child) {
         TelosInterview::install_definition($definition,1,"$root/workflows/$definition-v1.json");
@@ -319,6 +481,7 @@ sub reconcile {
         title=>"Actualize $spec->{title}", spec=>"telos:spec:$cfg->{spec_id}:$spec->{revision}",
         spec_id=>$cfg->{spec_id},spec_revision=>$spec->{revision},base_commit=>$target,
         target=>$cfg->{target},provider=>$cfg->{provider},parallel=>$cfg->{parallel},
+        ($admission ? (admission=>$admission->{id}) : ()),
         gaps=>refs_json($gaps),active_work=>refs_json([map {
             {ref=>$_->{ref},spec_revision=>$_->{spec_revision},instructions=>$_->{instructions},criteria=>$_->{criteria}}
         } @work]),

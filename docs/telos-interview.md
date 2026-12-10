@@ -42,6 +42,6 @@ servitor telos interview request-changes --id lending --expected 3 --operation-i
 servitor telos interview approve --id lending --expected 5 --operation-id approve-1 --draft-revision "$draft_revision"
 ```
 
-Generate one operation ID per decision and retain it across retries. A successful response is the Workflow transition receipt. The same operation and inputs replay after the interview has advanced. Conflicting reuse or a stale visit fails. An approval carries the SHA-256 digest of the displayed UTF-8 draft. The interface should echo that value unchanged.
+Generate one operation ID per decision and retain it across retries. A successful response is the Workflow transition receipt. The same operation and inputs replay after the interview has advanced. Conflicting reuse or a stale visit fails. An approval carries the digest shown in the snapshot. For approval-driven delivery, this digest covers the draft, its criteria, and the target branch. The interface should echo that value unchanged. After publication, inspect progress with `servitor telos delivery list`.
 
 The interpreter can propose on the first assessment or ask further questions after any answer or change request. Waiting for the operator consumes no executor. Telos records the published revision and the publication operation in one transaction. If a spec advances independently, publication preserves that revision and reports the conflict. Start a new interview against the current revision to reconcile the competing changes.

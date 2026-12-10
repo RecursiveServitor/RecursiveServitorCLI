@@ -4,6 +4,8 @@ use warnings;
 use FindBin;
 use lib $FindBin::Bin;
 use TelosInterview;
+use Actualization ();
+use TelosObligations ();
 use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
 use Encode qw(decode FB_CROAK);
 use JSON::PP;
@@ -42,7 +44,15 @@ sub markdown {
     return $text;
 }
 sub start {
-    my $refs = {brief=>markdown('brief-file'),interpreter_provider=>$o{provider} // 'codex'};
+    my $prior;
+    if (defined $o{id}) {
+        ($prior) = TelosInterview::rows('workflow','instance','list','--id',need('id'));
+        die "Instance belongs to another workflow\n" if $prior && !TelosInterview::is_interview($prior);
+    }
+    my $cfg = $prior ? undef : Actualization::configuration();
+    my $target = $prior ? $prior->{refs}{delivery_target} : $cfg && $cfg->{mode} ? $cfg->{target} : undef;
+    my $provider = defined($target) ? ($prior ? $prior->{refs}{interpreter_provider} : $cfg->{provider}) : 'codex';
+    my $refs = {brief=>markdown('brief-file'),interpreter_provider=>$o{provider} // $provider};
     die "Unknown interpreter provider\n" unless $refs->{interpreter_provider} =~ /\A[a-z0-9]+(?:[-_][a-z0-9]+)*\z/
         && -x "$TelosInterview::root/providers/$refs->{interpreter_provider}";
     if (defined $o{'spec-id'}) {
@@ -59,10 +69,19 @@ sub start {
         open my $fh,'<','/proc/sys/kernel/random/uuid' or die $!;
         chomp($o{id}=<$fh>);
     }
-    TelosInterview::install();
+    my $revision = defined($target) ? $TelosInterview::delivery_revision : $TelosInterview::revision;
+    if (defined $target) {
+        $refs->{delivery_target} = $target;
+        if ($refs->{spec_id}) {
+            # Keep the original briefing snapshot on a replay, even after later annotations.
+            $refs->{base_obligations} = $prior ? $prior->{refs}{base_obligations}
+                : JSON::PP->new->canonical->encode(TelosObligations::definitions(@{$refs}{qw(spec_id base_revision)}));
+        }
+    }
+    TelosInterview::install($revision);
     my $file = TelosInterview::refs_file($refs);
     my ($receipt) = TelosInterview::rows('workflow','instance','start','--id',need('id'),'--definition',$TelosInterview::definition,
-        '--revision',$TelosInterview::revision,'--refs-file',$file->filename);
+        '--revision',$revision,'--refs-file',$file->filename);
     delete $receipt->{refs};
     return $receipt;
 }
@@ -75,20 +94,31 @@ sub visit {
     my ($i,$history) = TelosInterview::snapshot($id);
     my $last = $history->[-1];
     if ($cmd eq 'show') {
-        my $refs = delete $i->{refs};
+        my $refs = $i->{refs};
         $i->{brief} = $refs->{brief};
         $i->{title} = $refs->{title};
+        $i->{delivery_target} = $refs->{delivery_target} if defined $refs->{delivery_target};
+        $i->{base_obligations} = JSON::PP->new->decode($refs->{base_obligations})
+            if defined $refs->{base_obligations};
         $i->{base} = {spec_id=>$refs->{spec_id},revision=>0+$refs->{base_revision},body=>$refs->{base_body}//''} if defined $refs->{spec_id};
         $i->{actions} = [];
         if ($i->{state} eq 'awaiting_answer') {
             $i->{questions} = $last->{refs}{questions};
             $i->{actions} = ['answer'];
         } elsif ($i->{state} eq 'awaiting_review') {
-            $i->{draft} = $last->{refs}{draft};
-            $i->{draft_revision} = TelosInterview::draft_revision($i->{draft});
-            $i->{actions} = ['request-changes','approve'];
+            my $proposal = eval { TelosInterview::proposal($i,$last->{refs}) };
+            $i->{actions} = ['request-changes'];
+            if ($proposal) {
+                $i->{$_} = $proposal->{$_} for keys %$proposal;
+                push @{$i->{actions}}, 'approve';
+            } else {
+                $i->{blocker} = $@;
+            }
         } elsif ($i->{state} eq 'published') {
             $i->{spec_ref} = $last->{refs}{release};
+            if ($refs->{delivery_target} && $i->{spec_ref} =~ /\Atelos:spec:([^:]+):([0-9]+)\z/) {
+                $i->{delivery} = Actualization::delivery_status(TelosObligations::admission($1,$2));
+            }
         } elsif ($i->{state} eq 'publishing' || $i->{state} eq 'assessing') {
             my ($action) = grep { $_->{sequence} == $i->{sequence} } TelosInterview::rows('servitor','action','list','--instance',$id);
             if ($action && $action->{data}{archive}) {
@@ -99,6 +129,7 @@ sub visit {
                 $i->{actions} = ['archive'] if TelosInterview::can_archive($i,$action);
             }
         }
+        delete $i->{refs};
         $i->{history} = $history if $o{history};
         return $i;
     }
@@ -108,9 +139,15 @@ sub visit {
     if ($cmd eq 'approve') {
         my ($draft) = grep { $_->{sequence} == $seq && $_->{name} eq 'propose' } @$history;
         my $candidate = need('draft-revision');
-        unless ($draft && $candidate eq TelosInterview::draft_revision($draft->{refs}{draft})) {
+        my $proposal = $draft && eval { TelosInterview::proposal($i,$draft->{refs}) };
+        unless ($proposal && $candidate eq $proposal->{draft_revision}) {
             exit 49 if $ENV{SERVITOR_API_ERRORS};
             die "Draft revision does not match the proposal\n";
+        }
+        if ($seq == $i->{sequence} && defined($proposal->{delivery_target})
+            && ($proposal->{delivery_target} ne (Actualization::approval_target() // ''))) {
+            exit 49 if $ENV{SERVITOR_API_ERRORS};
+            die "Delivery authorization changed before approval\n";
         }
         $refs = {candidate=>$candidate};
     } else {

@@ -11,12 +11,25 @@ use JSON::PP;
 our $root = dirname(dirname(abs_path(__FILE__)));
 our $definition = 'telos-interview';
 our $revision = 1;
+our $delivery_revision = 2;
+
+sub is_interview {
+    my ($instance) = @_;
+    return $instance->{definition} eq $definition
+        && ($instance->{revision} == $revision || $instance->{revision} == $delivery_revision);
+}
 
 sub policy {
     my ($instance) = @_;
-    return unless $instance->{definition} eq $definition && $instance->{revision} == $revision;
+    return unless is_interview($instance);
     open my $role, '<:encoding(UTF-8)', "$root/workflows/telos-interpreter-v1.md" or die $!;
     my $prompt = do { local $/; <$role> };
+    if ($instance->{revision} == $delivery_revision) {
+        $prompt .= <<'PROMPT';
+
+For propose, also return refs.obligations as a JSON-encoded object with version 1 and a nonempty obligations array. Each entry has id (a stable ASCII identifier), scope, and criterion (an observable, testable requirement). Derive these from the agreed intent and show all criteria for this revision, including retained ones. Preserve the IDs of retained criteria from refs.base_obligations. Ask for clarification when meaningful criteria are missing. Do not prescribe Work decomposition or queue jobs.
+PROMPT
+    }
     return {
         definition=>$definition,
         states=>{
@@ -30,10 +43,10 @@ sub policy {
 
 sub can_archive {
     my ($instance,$action) = @_;
-    return $instance->{definition} eq $definition && $instance->{state} eq 'assessing'
+    return is_interview($instance) && $instance->{state} eq 'assessing'
         && $action && $action->{sequence} == $instance->{sequence}
         && $action->{state} eq 'delivered'
-        && ($action->{data}{result}{outcome} // '') eq 'executor_error';
+        && (($action->{data}{result}{outcome} // '') eq 'executor_error' || $action->{data}{proposal_error});
 }
 
 sub rows {
@@ -58,15 +71,18 @@ sub refs_file {
 }
 
 sub install {
+    my ($wanted) = @_;
     install_definition($definition,$revision,"$root/workflows/telos-interview-v1.json");
+    install_definition($definition,$delivery_revision,"$root/workflows/telos-interview-v2.json")
+        if ($wanted // $revision) == $delivery_revision;
 }
 
 sub install_definition {
     my ($definition,$revision,$path) = @_;
-    my @defs = rows('workflow','definition','list');
-    unless (grep { $_->{id} eq $definition } @defs) {
+    my ($head) = grep { $_->{id} eq $definition } rows('workflow','definition','list');
+    if (($head ? $head->{revision} : 0) < $revision) {
         # A concurrent start can win the publication. Compare the pinned revision below.
-        eval { rows('workflow','definition','publish','--id',$definition,'--expected',0,'--file',$path); 1 };
+        eval { rows('workflow','definition','publish','--id',$definition,'--expected',$revision-1,'--file',$path); 1 };
     }
     my ($stored) = rows('workflow','definition','show','--id',$definition,'--revision',$revision);
     open my $fh,'<:raw',$path or die $!;
@@ -84,10 +100,43 @@ sub install_definition {
 sub snapshot {
     my ($id) = @_;
     my ($instance) = rows('workflow','instance','show','--id',$id);
-    die "Unknown interview definition\n" unless $instance->{definition} eq $definition && $instance->{revision} == $revision;
+    die "Unknown interview definition\n" unless is_interview($instance);
     my @history = grep { $_->{sequence} <= $instance->{sequence} } rows('workflow','transition','history','--id',$id);
     return ($instance,\@history);
 }
 
 sub draft_revision { return 'sha256:' . sha256_hex(encode_utf8($_[0])) }
+
+sub proposal {
+    my ($instance,$refs) = @_;
+    my $draft = $refs->{draft};
+    die "Expected a draft\n" unless defined($draft) && !ref($draft) && $draft =~ /\S/ && index($draft,"\0") < 0;
+    return {draft=>$draft,draft_revision=>draft_revision($draft)} if $instance->{revision} == $revision;
+    require TelosObligations;
+    my $criteria = eval { decode_json(encode_utf8($refs->{obligations} // '')) };
+    die "Proposal must include version 1 obligations\n" unless ref($criteria) eq 'HASH'
+        && keys(%$criteria) == 2 && !ref($criteria->{version}) && ($criteria->{version} // '') eq '1'
+        && ref($criteria->{obligations}) eq 'ARRAY' && @{$criteria->{obligations}};
+    my %ids;
+    for my $item (@{$criteria->{obligations}}) {
+        die "Proposal requires unique obligation IDs, scopes and testable criteria\n"
+            unless ref($item) eq 'HASH' && keys(%$item) == 3 && TelosObligations::token($item->{id})
+                && !$ids{$item->{id}}++ && TelosObligations::text($item->{scope})
+                && TelosObligations::text($item->{criterion});
+    }
+    my $target = $instance->{refs}{delivery_target} // die "Proposal is missing its delivery target\n";
+    my $digest = TelosObligations::digest([2,$draft,$criteria,$target]);
+    return {draft=>$draft,draft_revision=>"sha256:$digest",delivery_target=>$target,obligations=>$criteria->{obligations}};
+}
+
+sub approved {
+    my ($instance,$history,$operation) = @_;
+    my ($approval) = grep { $_->{operation_id} eq $operation && $_->{name} eq 'approve' } @$history;
+    die "Missing approval for candidate\n" unless $approval;
+    my ($source) = grep { $_->{sequence} == $approval->{expected} && $_->{name} eq 'propose' } @$history;
+    die "Missing approved proposal\n" unless $source;
+    my $proposal = proposal($instance,$source->{refs});
+    die "Approved draft differs\n" unless $proposal->{draft_revision} eq $approval->{refs}{candidate};
+    return ($approval,$proposal);
+}
 1;

@@ -109,4 +109,36 @@ CREATE TABLE IF NOT EXISTS work_revision_tags (
     PRIMARY KEY (work_id, revision),
     FOREIGN KEY (work_id, revision) REFERENCES work_revisions(work_id, revision)
 );
-PRAGMA user_version=4;
+CREATE TABLE IF NOT EXISTS obligations (
+    project TEXT NOT NULL, spec TEXT NOT NULL, revision INTEGER NOT NULL,
+    obligation TEXT NOT NULL, criterion TEXT NOT NULL, scope TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    PRIMARY KEY(project,spec,revision,obligation)
+);
+CREATE TABLE IF NOT EXISTS assessments (
+    seq INTEGER PRIMARY KEY, project TEXT NOT NULL, spec TEXT NOT NULL, revision INTEGER NOT NULL,
+    obligation TEXT NOT NULL, fingerprint TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL,
+    evidence TEXT NOT NULL, operation TEXT NOT NULL, UNIQUE(project,operation)
+);
+CREATE INDEX IF NOT EXISTS assessment_subject ON assessments(project,spec,obligation,fingerprint,source,seq);
+CREATE TABLE IF NOT EXISTS telos_migrations (name TEXT PRIMARY KEY NOT NULL);
+CREATE TABLE IF NOT EXISTS delivery_admissions (
+    seq INTEGER PRIMARY KEY,
+    project TEXT NOT NULL,
+    id TEXT NOT NULL,
+    interview TEXT NOT NULL,
+    approval TEXT NOT NULL,
+    proposal TEXT NOT NULL,
+    spec_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    target TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued'
+        CHECK(state IN ('queued','delivered','satisfied','blocked','superseded')),
+    source TEXT,
+    reason TEXT,
+    UNIQUE(project,id),
+    UNIQUE(project,interview),
+    UNIQUE(project,spec_id,revision),
+    FOREIGN KEY(spec_id,revision) REFERENCES spec_revisions(spec_id,revision)
+);
+CREATE INDEX IF NOT EXISTS delivery_admissions_project ON delivery_admissions(project,state,seq);
+PRAGMA user_version=5;

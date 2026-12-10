@@ -22,6 +22,7 @@ my $scope=ProjectScope::key();
 my $project=Runs::quote_sql($scope);
 my (%nodes,@edges,%instances,%seen);
 my $actualization = eval { Actualization::configuration() };
+my %admissions = map { ("telos:spec:$_->{spec_id}:$_->{revision}" => $_) } TelosObligations::admissions();
 sub rows {
     my ($db,$sql)=@_;
     my $path="$Runs::dir/$db.sqlite3";
@@ -41,8 +42,10 @@ sub edge {
 }
 for my $s (rows('telos',"SELECT s.id,s.title,r.revision,s.current_revision FROM specs s JOIN spec_revisions r ON s.id=r.spec_id WHERE s.project=$project ORDER BY s.created_at,r.revision")) {
     my ($id,$rev)=@$s{qw(id revision)};
-    my $key=node("telos:spec:$id:$rev",'spec',$s->{title},$rev==$s->{current_revision}?'published':'superseded',
-        id=>$id,revision=>$rev,($actualization && $actualization->{spec_id} eq $id ? (actualization=>JSON::PP::true) : ()));
+    my $ref = "telos:spec:$id:$rev";
+    my $automatic = $admissions{$ref} || ($actualization && ($actualization->{spec_id} // '') eq $id);
+    my $key=node($ref,'spec',$s->{title},$rev==$s->{current_revision}?'published':'superseded',
+        id=>$id,revision=>$rev,($automatic ? (actualization=>JSON::PP::true) : ()));
     edge("telos:spec:$id:".($rev-1),$key,'revised') if $rev>1;
 }
 for my $w (rows('telos',"SELECT id,revision,current_revision,spec_id,spec_revision,state,ref,substr(instructions,1,100) AS title FROM telos_work WHERE project=$project ORDER BY created_at,revision")) {
@@ -152,6 +155,10 @@ if (defined $selected) {
     my $record=$n;
     if ($kind eq 'spec' || $kind eq 'work') {
         ($record)=TelosInterview::rows('telos',$kind,'show','--id',$id,'--revision',$n->{revision});
+        if ($kind eq 'spec' && (my $admission = $admissions{$selected})) {
+            $record->{delivery} = Actualization::delivery_status($admission);
+            $record->{obligations} = TelosObligations::definitions($id,$n->{revision});
+        }
         if ($kind eq 'work' && $n->{state} eq 'accepted') {
             ($record->{acceptance})=TelosInterview::rows('telos','work','acceptance','--id',$id);
         }

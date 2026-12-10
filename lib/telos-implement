@@ -52,7 +52,7 @@ if ($prior) {
     }
 } else {
     my $configured = Actualization::configuration();
-    if ($configured && $configured->{spec_id} eq $spec) {
+    if (($configured && ($configured->{spec_id} // '') eq $spec) || TelosObligations::admission($spec,$rev)) {
         exit 66 if $ENV{SERVITOR_API_ERRORS};
         die "The configured actualization loop plans this specification from its obligations\n";
     }
