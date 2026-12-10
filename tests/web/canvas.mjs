@@ -538,9 +538,18 @@ try {
   await page.locator(".node[data-kind=evidence]").waitFor();
   await page.getByRole("button", { name: "Fit", exact: true }).click();
   await page.locator(".node[data-kind=evidence]").click();
-  await page.getByText("artifact:review", { exact: true }).first().waitFor();
-  await page.getByRole("button", { name: "Close detail" }).click();
+  const evidenceReference = page.getByText("artifact:review", { exact: true }).first();
+  await evidenceReference.waitFor();
   await page.setViewportSize({ width: 1200, height: 800 });
+  await visibility.click();
+  const pendingFilter = page.getByLabel("Pending", { exact: true });
+  await pendingFilter.uncheck();
+  await page.locator(".node[data-kind=evidence]").waitFor({ state: "hidden" });
+  await evidenceReference.waitFor();
+  await pendingFilter.check();
+  await page.locator(".node[data-kind=evidence]").waitFor();
+  await visibility.press("Escape");
+  await page.getByRole("button", { name: "Close detail" }).click();
   await page.getByRole("button", { name: "Fit", exact: true }).click();
   const task = page.locator(".node[data-kind=work]").first();
   const left = () => task.evaluate((el) => el.style.left);
@@ -1020,8 +1029,8 @@ try {
   const progressBatch = { key: "workflow:batch", kind: "workflow", title: "Parallel delivery", state: "executing" };
   let progressProject = "visibility-fixture";
   await progressPage.route(graphUrl, (route) => {
-    const nodes = [progressBatch];
-    const edges = [];
+    const nodes = [progressBatch, { key: "evidence:result", kind: "evidence", title: "Result", state: "recorded" }];
+    const edges = [{ from: "run:track-7", to: "evidence:result", relation: "produced" }];
     for (const [i, state] of progressStates.entries()) {
       const track = { key: "workflow:track-" + i, kind: "workflow", title: "Track " + i, state };
       const work = { key: "work:track-" + i, kind: "work", title: "Work " + i, state: "open" };
@@ -1049,6 +1058,8 @@ try {
   await progress.getByText("3 Running", { exact: true }).waitFor();
   assert.deepEqual(await progress.locator("span").allTextContents(), progressLabels);
   assert.equal(await progressPage.locator('.node[data-kind="run"]').count(), 0);
+  const resultNode = progressPage.locator('.node[data-key="evidence:result"]');
+  assert.equal(await resultNode.count(), 0);
   assert.equal(await progressPage.locator('.node[data-kind="workflow"][data-running]').count(), 3);
   assert.equal(await progressPage.locator('.node[data-kind="work"][data-running]').count(), 0);
   await progressPage.getByText("Running · implementing", { exact: true }).waitFor();
@@ -1111,6 +1122,9 @@ try {
   assert.equal(await progressPage.locator('.node[data-key="run:track-7"]').count(), 0);
   await filter("Completed").check();
   await progressPage.locator('.node[data-key="run:track-7"]').waitFor();
+  await resultNode.waitFor();
+  await filter("Activity").uncheck();
+  await resultNode.waitFor({ state: "hidden" });
   await menu.press("Escape");
   assert.equal(await menu.evaluate((summary) => summary === document.activeElement), true);
   await progressPage.reload();

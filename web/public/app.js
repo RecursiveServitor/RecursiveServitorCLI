@@ -486,6 +486,19 @@ function nodeVisible(node, running, waiting) {
   }
   return category === "running" || !category || visibility[category];
 }
+function visibleNodes(running, waiting) {
+  const keys = new Set(graph.nodes.filter((node) => nodeVisible(node, running, waiting)).map((node) => node.key));
+  const linkedEvidence = new Set();
+  for (const { from, to } of graph.edges) {
+    if (!keys.has(from) || !keys.has(to)) continue;
+    const sourceEvidence = index.get(from).kind === "evidence";
+    const targetEvidence = index.get(to).kind === "evidence";
+    if (sourceEvidence !== targetEvidence) linkedEvidence.add(sourceEvidence ? from : to);
+  }
+  for (const key of keys)
+    if (index.get(key).kind === "evidence" && !linkedEvidence.has(key)) keys.delete(key);
+  return keys;
+}
 function updateProgress(running, waiting) {
   const tracks = new Set(graph.nodes.filter((n) =>
     !n.archived && ["interview", "workflow", "work"].includes(n.kind)).map((n) => n.key));
@@ -547,7 +560,7 @@ function draw(arrange) {
   waiting.hidden = !visibility.activity || !decisions.length;
   waiting.replaceChildren(...decisions.map((n) => btn(n.title, () => openNode(n.key))));
   const { running, traces } = activity;
-  shown = new Set(graph.nodes.filter((node) => nodeVisible(node, running, activity.waiting)).map((node) => node.key));
+  shown = visibleNodes(running, activity.waiting);
   const reflow = arrange === "always" || (arrange === "visibility" &&
     (previous.size !== shown.size || [...shown].some((key) => !previous.has(key))));
   const from = reflow ? new Map([...previous].map((key) => [key, { ...displayPosition(key) }])) : null;
@@ -653,7 +666,7 @@ async function openNode(k, center = false) {
   current = null;
   detail.replaceChildren(el("p", "Loading…", "meta"));
   draw();
-  if (center) focusNode(k);
+  if (center && shown.has(k)) focusNode(k);
   await refreshDetail();
 }
 function connectionItems(n) {
