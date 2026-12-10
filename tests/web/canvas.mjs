@@ -86,7 +86,11 @@ try {
   await composer.locator("textarea").evaluate((field) => { field.dataset.original = "yes"; });
   await page.getByLabel("What do you want to build?").fill("Loan renewals");
   const submitBrief = composer.getByRole("button", { name: "Submit brief", exact: true });
-  assert.equal(await submitBrief.textContent(), "↑");
+  const submitBounds = await submitBrief.boundingBox();
+  const arrowBounds = await submitBrief.locator("svg path").boundingBox();
+  assert.ok(arrowBounds.height >= 16);
+  assert.ok(Math.abs(arrowBounds.x + arrowBounds.width / 2 - (submitBounds.x + submitBounds.width / 2)) < 1);
+  assert.ok(Math.abs(arrowBounds.y + arrowBounds.height / 2 - (submitBounds.y + submitBounds.height / 2)) < 1);
   await submitBrief.click();
   await page.waitForFunction(() => location.hash.startsWith("#interview"));
   await page.waitForFunction(() => {

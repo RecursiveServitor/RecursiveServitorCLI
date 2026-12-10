@@ -345,10 +345,6 @@ textarea::placeholder {
   padding: 0;
   border-radius: 50%;
 }
-#composer-send span {
-  font-size: 23px;
-  line-height: 1;
-}
 .spec-attachment {
   display: inline-flex;
   max-width: 100%;
