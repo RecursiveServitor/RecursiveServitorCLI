@@ -116,13 +116,23 @@ header button {
   fill: none;
   stroke: #647b66;
   stroke-width: 1.4;
+  opacity: 0.22;
 }
-#edges path[data-emphasis="dimmed"] {
-  opacity: 0.25;
+#edges path[data-emphasis] {
+  opacity: 1;
+}
+#edges path[data-emphasis="context"] {
+  stroke: #91a293;
+  stroke-width: 1.8;
 }
 #edges path[data-emphasis="prerequisite"] {
-  stroke: var(--green);
+  stroke: #8ec8ec;
   stroke-width: 2.4;
+}
+#edges path[data-emphasis="dependent"] {
+  stroke: #e0ad73;
+  stroke-width: 2.4;
+  stroke-dasharray: 6 3;
 }
 .node {
   position: absolute;

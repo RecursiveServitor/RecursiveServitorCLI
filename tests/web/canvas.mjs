@@ -877,6 +877,7 @@ try {
   const azure = "workflow:fixture-azure";
   const safety = "workflow:fixture-safety";
   const batch = "workflow:fixture-batch";
+  const publish = "workflow:fixture-publish";
   let azureState = "failed";
   await prerequisitePage.route("**/api/graph", (route) => route.fulfill({ json: {
     project: "prerequisite-ui-fixture",
@@ -885,12 +886,14 @@ try {
       { key: azure, kind: "workflow", title: "azure-cutover", state: azureState },
       { key: safety, kind: "workflow", title: "refresh-safety", state: "done" },
       { key: review, kind: "workflow", title: "release-evidence", state: "waiting" },
+      { key: publish, kind: "workflow", title: "publish", state: "waiting" },
     ],
     edges: [
       { from: batch, to: azure, relation: "planned" },
       { from: azure, to: review, relation: "prerequisite" },
       { from: safety, to: review, relation: "prerequisite" },
       { from: batch, to: review, relation: "planned" },
+      { from: review, to: publish, relation: "prerequisite" },
     ],
   } }));
   await prerequisitePage.route("**/api/nodes/*", (route) => route.fulfill({ json: { state: "waiting" } }));
@@ -902,12 +905,17 @@ try {
   assert.equal(await context.evaluate((node) => node.open), false);
   assert.equal(await context.getByRole("button", { name: /Delivery batch/ }).count(), 0);
   const highlightedEdges = prerequisitePage.locator('#edges path[data-emphasis="prerequisite"]');
-  const dimmedEdges = prerequisitePage.locator('#edges path[data-emphasis="dimmed"]');
+  const dependentEdges = prerequisitePage.locator('#edges path[data-emphasis="dependent"]');
+  const contextEdges = prerequisitePage.locator('#edges path[data-emphasis="context"]');
+  const dimmedEdges = prerequisitePage.locator('#edges path:not([data-emphasis])');
   assert.deepEqual(await highlightedEdges.allTextContents(), ["prerequisite", "prerequisite"]);
-  assert.deepEqual(await dimmedEdges.allTextContents(), ["planned", "planned"]);
-  assert.equal(await dimmedEdges.first().evaluate((node) => getComputedStyle(node).opacity), "0.25");
-  assert.ok(await highlightedEdges.first().evaluate((node) =>
-    parseFloat(getComputedStyle(node).strokeWidth) > 1.4));
+  assert.deepEqual(await dependentEdges.allTextContents(), ["prerequisite"]);
+  assert.deepEqual(await contextEdges.allTextContents(), ["planned"]);
+  assert.deepEqual(await dimmedEdges.allTextContents(), ["planned"]);
+  assert.equal(await dimmedEdges.first().evaluate((edge) => getComputedStyle(edge).opacity), "0.22");
+  assert.notEqual(await highlightedEdges.first().evaluate((edge) => getComputedStyle(edge).stroke),
+    await dependentEdges.first().evaluate((edge) => getComputedStyle(edge).stroke));
+  assert.notEqual(await dependentEdges.first().evaluate((edge) => getComputedStyle(edge).strokeDasharray), "none");
 
   await context.getByText("Context", { exact: true }).click();
   await context.getByRole("button", { name: /Delivery batch/ }).waitFor();
@@ -917,8 +925,13 @@ try {
   await prereqs.getByRole("button", { name: "azure-cutover Done" }).press("Enter");
   await prerequisitePage.getByRole("heading", { name: "azure-cutover", exact: true }).waitFor();
   assert.equal(await highlightedEdges.count(), 0);
-  assert.equal(await dimmedEdges.count(), 0);
+  assert.equal(await dependentEdges.count(), 1);
+  assert.equal(await contextEdges.count(), 1);
+  assert.equal(await dimmedEdges.count(), 3);
   assert.equal(await prerequisitePage.locator(".connection-context").evaluate((node) => node.open), false);
+  await prerequisitePage.getByRole("button", { name: "Close detail", exact: true }).click();
+  assert.equal(await dimmedEdges.count(), 5);
+  assert.equal(await prerequisitePage.locator("#edges path[data-emphasis]").count(), 0);
   await prerequisitePage.close();
   console.log(
     "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, workflow decisions, and prerequisite status and focus",

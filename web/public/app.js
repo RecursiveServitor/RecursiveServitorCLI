@@ -195,6 +195,11 @@ const portSides = ["left", "right", "top", "bottom"];
 function isPrerequisite(edge, node) {
   return edge.relation === "prerequisite" && edge.to === node;
 }
+function edgeEmphasis(edge, node) {
+  if (!node || (edge.from !== node && edge.to !== node)) return "";
+  if (edge.relation !== "prerequisite") return "context";
+  return isPrerequisite(edge, node) ? "prerequisite" : "dependent";
+}
 function drawEdges() {
   const svg = $("edges"),
     ns = "http://www.w3.org/2000/svg";
@@ -214,9 +219,8 @@ function drawEdges() {
       ];
     }),
   );
-  const focused = graph.edges.some((e) => isPrerequisite(e, selected) && bounds.has(e.from) && bounds.has(e.to));
   const otherEdges = document.createDocumentFragment();
-  const prerequisiteEdges = document.createDocumentFragment();
+  const selectedEdges = document.createDocumentFragment();
   for (const e of graph.edges) {
     const a = bounds.get(e.from),
       b = bounds.get(e.to);
@@ -246,11 +250,11 @@ function drawEdges() {
     const title = document.createElementNS(ns, "title");
     title.textContent = e.relation;
     line.append(title);
-    const emphasized = focused && isPrerequisite(e, selected);
-    if (focused) line.dataset.emphasis = emphasized ? "prerequisite" : "dimmed";
-    (emphasized ? prerequisiteEdges : otherEdges).append(line);
+    const emphasis = edgeEmphasis(e, selected);
+    if (emphasis) line.dataset.emphasis = emphasis;
+    (emphasis ? selectedEdges : otherEdges).append(line);
   }
-  svg.replaceChildren(otherEdges, prerequisiteEdges);
+  svg.replaceChildren(otherEdges, selectedEdges);
   for (const { button, ports } of bounds.values())
     button.dataset.ports = [...ports].join(" ");
 }
