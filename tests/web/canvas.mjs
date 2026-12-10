@@ -247,8 +247,11 @@ try {
   ]);
   assert.equal(await top.nth(2).locator("ol > li").count(), 2);
   assert.equal(await questions.locator(":scope > p").last().textContent(), "Send one answer.");
+  const idleBrief = composer.getByRole("textbox", { name: "What do you want to build?" });
+  await idleBrief.fill("Unsent new brief.");
   await page.getByRole("button", { name: "Answer", exact: true }).click();
   const answer = composer.getByLabel("Answer", { exact: true });
+  assert.equal(await composer.getByText("Please decide.").count(), 0);
   await answer.fill("Seven days.");
   await answer.evaluate((field) => field.setSelectionRange(2, 5));
   linkAdded = true;
@@ -267,7 +270,9 @@ try {
   await page.locator('[data-kind="brief"]').first().press("Enter");
   await page.waitForFunction(() => decodeURIComponent(location.hash).startsWith("#brief:"));
   assert.equal(await answer.inputValue(), "Seven days.");
-  assert.equal(await composer.locator("#composer-target").textContent(), "Loan renewals");
+  await composer.getByRole("button", { name: "Open interview Loan renewals" }).click();
+  await questions.getByText("Please decide.", { exact: true }).waitFor();
+  assert.equal(await answer.inputValue(), "Seven days.");
   await page.unroute(graphUrl);
   await page.unroute(detailUrl);
   await page.route(
@@ -284,8 +289,8 @@ try {
     .waitFor();
   await page.reload();
   await page.getByRole("button", { name: "Retry", exact: true }).click();
-  await page.waitForFunction(() => document.querySelector("#brief").value === "");
-  await composer.getByText("This visit has ended.", { exact: false }).waitFor();
+  await idleBrief.waitFor();
+  assert.equal(await idleBrief.inputValue(), "Unsent new brief.");
   await page.locator('[data-kind="interview"]').first().press("Enter");
   const first = "# Renewal\nRetain logging.\nExtend by seven days.";
   transition(id, 2, "propose", { draft: first });
@@ -301,9 +306,11 @@ try {
     .fill("Count from the original due date.");
   await composer.getByRole("button", { name: "Send requested changes" }).click();
   await second.getByRole("button", { name: "Approve this draft" }).click();
-  await composer.getByText("This visit has ended.", { exact: false }).waitFor();
-  assert.equal(await composer.getByRole("textbox", { name: "Requested changes" }).inputValue(), "");
+  await idleBrief.waitFor();
+  assert.equal(await idleBrief.inputValue(), "Unsent new brief.");
+  await idleBrief.fill("");
   await second.getByText(/conflicts with the recorded visit/).waitFor();
+  await second.getByText("This visit ended. Your draft is saved.").waitFor();
   assert.equal(await second.getByRole("textbox", { name: "Requested changes" }).inputValue(), "My unsent feedback");
   transition(id, 4, "propose", {
     draft: first + "\nCount from original due date.",

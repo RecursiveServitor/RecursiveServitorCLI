@@ -424,8 +424,14 @@ function updateComposer() {
   const target = composeTarget;
   const node = target && index.get("interview:" + target.id);
   const expected = target?.action === "answer" ? "awaiting_answer" : "awaiting_review";
-  const stale = isReply(target) &&
-    (node?.state !== expected || node.sequence !== target.sequence || node.archived);
+  // The detail request can see a newer visit than the last graph poll.
+  const stale = isReply(target) && (!node || node.archived ||
+    node.sequence > target.sequence ||
+    (node.sequence === target.sequence && node.state !== expected));
+  if (stale && node && !$("brief").value) {
+    setComposer(null);
+    return;
+  }
   $("composer-stale").hidden = !stale;
   $("composer-send").disabled = !!stale;
 }
@@ -447,27 +453,33 @@ function setComposer(target, focus = false, text) {
   const attachment = $("composer-target");
   attachment.textContent = target?.title ?? "";
   attachment.hidden = !target || action === "new";
-  if (action === "revise") {
-    const revision = "r" + target.revision;
+  if (action === "revise" || isReply(target)) {
+    const revision = action === "revise" ? "r" + target.revision : "";
+    const attachedKey = action === "revise" ? target.key
+      : action === "answer" ? "interview:" + target.id
+      : "draft:" + target.sequence + ":" + target.id;
+    const subject = action === "revise" ? "specification"
+      : action === "answer" ? "interview" : "proposal";
     const chip = el("div", null, "spec-attachment");
-    const spec = btn(null, () => openNode(target.key), "attachment-open");
-    spec.setAttribute("aria-label", "Open specification " + target.title + " · " + revision);
-    spec.setAttribute("aria-controls", "panel");
-    spec.append(el("span", target.title), el("span", revision, "attachment-revision"));
-    const detach = btn("×", () => {
-      // Keep editing the same draft while switching its submission to a new brief.
-      const key = briefKey(target);
-      setComposer(key ? { action: "new", key } : null, true, $("brief").value);
-    }, "attachment-remove");
-    detach.setAttribute("aria-label", "Detach specification");
-    detach.title = "Detach specification";
-    chip.append(spec, detach);
+    const open = btn(target.title, () => openNode(attachedKey), "attachment-open");
+    open.setAttribute("aria-label", "Open " + subject + " " + target.title +
+      (revision ? " · " + revision : ""));
+    open.setAttribute("aria-controls", "panel");
+    const badge = revision || (action === "request-changes" ? "Proposal" : "");
+    if (badge) open.append(el("span", badge, "attachment-revision"));
+    chip.append(open);
+    if (revision) {
+      const detach = btn("×", () => {
+        // Keep editing the same draft while switching its submission to a new brief.
+        const key = briefKey(target);
+        setComposer(key ? { action: "new", key } : null, true, $("brief").value);
+      }, "attachment-remove");
+      detach.setAttribute("aria-label", "Detach specification");
+      detach.title = "Detach specification";
+      chip.append(detach);
+    }
     attachment.replaceChildren(chip);
   }
-  const question = $("composer-question");
-  question.replaceChildren();
-  question.hidden = action !== "answer";
-  if (action === "answer") question.append(markdown(target.questions));
   const field = $("brief");
   field.placeholder = placeholder;
   field.value = text ?? read(sessionStorage, draftKey(target), "");
@@ -659,7 +671,7 @@ function renderInterview(n, s) {
       } else {
         const label = action === "answer" ? "Answer" : "Request changes";
         buttons.append(btn(label, () => setComposer({
-          action, id: s.id, sequence: s.sequence, title: s.title, questions: s.questions,
+          action, id: s.id, sequence: s.sequence, title: s.title,
         }, true)));
       }
     }
@@ -855,7 +867,7 @@ async function submit(item) {
     if (item.draftKey && read(sessionStorage, item.draftKey, "") === submittedText) {
       save(sessionStorage, item.draftKey, null);
       if (draftKey(composeTarget) === item.draftKey) {
-        if (composeTarget?.action === "new") setComposer(null);
+        if (composeTarget?.action === "new" || isReply(composeTarget)) setComposer(null);
         else $("brief").value = "";
       }
     }

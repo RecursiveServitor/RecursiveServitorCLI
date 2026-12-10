@@ -291,15 +291,6 @@ header button {
   overflow-wrap: anywhere;
   margin: 4px 0;
 }
-#composer-question {
-  max-height: min(120px, 20dvh);
-  overflow: auto;
-  font-size: 13px;
-  margin-top: 6px;
-}
-#composer-question .doc > :first-child {
-  margin-top: 0;
-}
 #composer label {
   font:
     normal clamp(23px, 4vw, 31px) / 1.2 Georgia,
