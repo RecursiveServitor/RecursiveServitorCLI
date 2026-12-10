@@ -428,6 +428,16 @@ try {
     .getByRole("button", { name: "Open published specification" })
     .click();
   const pinnedSpec = new URL(page.url()).hash;
+  await openCanvas(page);
+  const publicationFilter = page.getByLabel("Completed", { exact: true });
+  await publicationFilter.uncheck();
+  assert.equal(await page.locator('.node[data-key=' + JSON.stringify("interview:" + id) + ']').count(), 0);
+  const projectedPublication = page.locator("#edges path[data-projected] title")
+    .filter({ hasText: "published as (via hidden nodes)" });
+  await projectedPublication.waitFor({ state: "attached" });
+  await publicationFilter.check();
+  assert.equal(await projectedPublication.count(), 0);
+  await page.locator("#canvas-menu > summary").press("Escape");
   await page.getByRole("button", { name: "Revise specification" }).click();
   const revisionBrief = composer.getByRole("textbox", { name: "Revision brief" });
   await revisionBrief.fill("Previously saved revision draft.");
@@ -1055,7 +1065,11 @@ try {
   assert.equal(await prerequisitePage.locator('.node[data-key="workflow:fixture-release"]').count(), 0);
   assert.equal(await prerequisitePage.locator('.node[data-key="workflow:fixture-publish"]').count(), 1);
   assert.equal(await dependentEdges.count(), 1);
+  assert.equal(await dependentEdges.locator("title").textContent(), "prerequisite");
+  const projectedPrerequisite = prerequisitePage.locator('#edges path[data-projected] title');
+  assert.deepEqual(await projectedPrerequisite.allTextContents(), ["prerequisite (via hidden nodes)"]);
   await pendingTrackFilter.check();
+  assert.equal(await projectedPrerequisite.count(), 0);
   await prerequisitePage.locator("#canvas-menu > summary").press("Escape");
   assert.equal(await dimmedEdges.count(), 3);
   assert.equal(await context.evaluate((node) => node.open), false);

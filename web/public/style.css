@@ -145,6 +145,9 @@ header .project-label {
   stroke-width: 2.4;
   stroke-dasharray: 6 3;
 }
+#edges path[data-projected] {
+  stroke-dasharray: 2 4;
+}
 .node {
   position: absolute;
   text-align: left;

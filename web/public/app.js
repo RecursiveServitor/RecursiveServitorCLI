@@ -371,6 +371,48 @@ function edgeEmphasis(edge, node) {
   if (edge.relation !== "prerequisite") return "context";
   return isPrerequisite(edge, node) ? "prerequisite" : "dependent";
 }
+function projectPrerequisites(edges, outgoing) {
+  const recorded = new Map();
+  for (const { from, to, relation } of graph.edges) {
+    if (relation !== "prerequisite") continue;
+    if (!recorded.has(from)) recorded.set(from, []);
+    recorded.get(from).push(to);
+  }
+  for (const from of shown) {
+    const seen = new Set([from]);
+    const pending = (recorded.get(from) ?? []).filter((to) => !shown.has(to));
+    while (pending.length) {
+      const to = pending.pop();
+      if (seen.has(to) || !index.has(to) || index.get(to).archived) continue;
+      seen.add(to);
+      if (!shown.has(to)) {
+        for (const next of recorded.get(to) ?? []) pending.push(next);
+        continue;
+      }
+      if (!outgoing.has(from)) outgoing.set(from, new Set());
+      const neighbors = outgoing.get(from);
+      if (neighbors.has(to)) continue;
+      neighbors.add(to);
+      edges.push({ from, to, relation: "prerequisite", projected: true });
+    }
+  }
+}
+function projectPublications(edges) {
+  const publications = new Map();
+  for (const { from, to, relation } of graph.edges) {
+    if (relation !== "published" || shown.has(from) || index.get(from)?.kind !== "interview" ||
+        index.get(from).archived || !shown.has(to) || index.get(to)?.kind !== "spec") continue;
+    if (!publications.has(from)) publications.set(from, []);
+    publications.get(from).push(to);
+  }
+  for (const { from, to: interview, relation } of graph.edges) {
+    if (relation !== "opened" || !shown.has(from) || index.get(from)?.kind !== "brief") continue;
+    for (const to of publications.get(interview) ?? []) {
+      if (!edges.some((edge) => edge.from === from && edge.to === to && edge.relation === "published"))
+        edges.push({ from, to, relation: "published", projected: true });
+    }
+  }
+}
 function visibleCanvasEdges() {
   const edges = graph.edges.filter(({ from, to }) => shown.has(from) && shown.has(to));
   const outgoing = new Map();
@@ -379,6 +421,8 @@ function visibleCanvasEdges() {
     if (!outgoing.has(from)) outgoing.set(from, new Set());
     outgoing.get(from).add(to);
   }
+  projectPrerequisites(edges, outgoing);
+  projectPublications(edges);
   return edges.filter(({ from, to, relation }) => {
     if (relation !== "prerequisite" || from === to) return true;
     const children = outgoing.get(from);
@@ -447,7 +491,9 @@ function drawEdges() {
       `M ${x} ${y} C ${x + cx} ${y + cy}, ${u - cx} ${v - cy}, ${u} ${v}`,
     );
     const title = document.createElementNS(ns, "title");
-    title.textContent = e.relation;
+    if (e.projected) line.dataset.projected = "";
+    const relation = e.projected && e.relation === "published" ? "published as" : e.relation;
+    title.textContent = relation + (e.projected ? " (via hidden nodes)" : "");
     line.append(title);
     const emphasis = edgeEmphasis(e, selected);
     if (emphasis) line.dataset.emphasis = emphasis;
