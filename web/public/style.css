@@ -90,7 +90,7 @@ header button {
 #canvas {
   position: fixed;
   inset: 60px 0 0;
-  overflow: hidden;
+  overflow: clip;
   touch-action: none;
   user-select: none;
   background-color: #151c18;
@@ -173,6 +173,9 @@ header button {
 .node[aria-current="true"] {
   outline: 2px solid var(--green);
   outline-offset: 3px;
+}
+.node:focus-visible {
+  z-index: 1;
 }
 .node strong {
   display: block;
@@ -454,15 +457,14 @@ aside {
   height: 36px;
 }
 .panelbar {
-  position: sticky;
-  top: 0;
+  flex: none;
   background: #202822;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 8px 18px;
   border-bottom: 1px solid var(--line);
-  z-index: 1;
+  border-radius: 13px 13px 0 0;
 }
 .panelbar button {
   font-size: 23px;
@@ -604,6 +606,39 @@ select {
   }
   #detail {
     padding: 0 15px 20px;
+  }
+}
+@media (max-height: 520px) {
+  #composer[data-docked] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 8px;
+    padding: 14px 12px 8px;
+  }
+  #composer[data-docked] > :is(label, #composer-target, #composer-stale) {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  #composer[data-docked] textarea {
+    margin: 0;
+    max-height: max(46px, min(33dvh, calc(100dvh - 270px)));
+  }
+  #composer[data-docked] .formbar {
+    align-self: end;
+    flex-wrap: nowrap;
+  }
+  .attachment-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .panelbar {
+    padding: 3px 12px;
+  }
+  .panelbar button {
+    line-height: 1;
+    padding: 4px 10px;
   }
 }
 .doc a {

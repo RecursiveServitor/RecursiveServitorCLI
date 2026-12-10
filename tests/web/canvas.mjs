@@ -253,9 +253,23 @@ try {
   assert.equal(await questions.locator(":scope > p").last().textContent(), "Send one answer.");
   const idleBrief = composer.getByRole("textbox", { name: "What do you want to build?" });
   await idleBrief.fill("Unsent new brief.");
+  await page.setViewportSize({ width: 360, height: 320 });
   await page.getByRole("button", { name: "Answer", exact: true }).click();
   const answer = composer.getByLabel("Answer", { exact: true });
   assert.equal(await composer.getByText("Please decide.").count(), 0);
+  for (const viewport of [{ width: 360, height: 320 }, { width: 667, height: 375 }]) {
+    await page.setViewportSize(viewport);
+    await grip.press("End");
+    await page.waitForFunction(() => {
+      const box = document.querySelector("#composer").getBoundingClientRect();
+      const header = document.querySelector("header").getBoundingClientRect();
+      const panel = document.querySelector("#panel").getBoundingClientRect();
+      const scroller = document.querySelector("#panel-scroll");
+      return box.top >= header.bottom && panel.bottom <= box.top && scroller.clientHeight >= 40;
+    });
+  }
+  await grip.press("Home");
+  await page.setViewportSize(viewport);
   await answer.fill("Seven days.");
   await answer.evaluate((field) => field.setSelectionRange(2, 5));
   linkAdded = true;
@@ -292,9 +306,34 @@ try {
     .getByText("Submission awaiting acknowledgement.", { exact: false })
     .waitFor();
   await page.reload();
+  let releaseGraph;
+  const holdGraph = new Promise((resolve) => { releaseGraph = resolve; });
+  await page.route("**/answer", async (route) => {
+    const response = await route.fetch();
+    await page.route(graphUrl, async (read) => {
+      await holdGraph;
+      await read.continue();
+    }, { times: 1 });
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.route("**/api/interviews", async (route) => {
+    await route.fulfill({ status: 400, json: { message: "Synthetic brief request" } });
+  }, { times: 1 });
   await page.getByRole("button", { name: "Retry", exact: true }).click();
-  await idleBrief.waitFor();
-  assert.equal(await idleBrief.inputValue(), "Unsent new brief.");
+  try {
+    await idleBrief.waitFor();
+    assert.equal(await idleBrief.inputValue(), "Unsent new brief.");
+    const [post] = await Promise.all([
+      page.waitForRequest((request) =>
+        request.method() === "POST" && request.url().endsWith("/api/interviews"),
+      ),
+      submitBrief.click(),
+    ]);
+    assert.equal(post.postDataJSON().brief, "Unsent new brief.");
+  } finally {
+    releaseGraph();
+  }
+  await page.getByText("Synthetic brief request", { exact: true }).waitFor();
   await page.locator('[data-kind="interview"]').first().press("Enter");
   const first = "# Renewal\nRetain logging.\nExtend by seven days.";
   transition(id, 2, "propose", { draft: first });
@@ -333,6 +372,7 @@ try {
     } else await route.continue();
   });
   const firstApproval = page.waitForRequest((request) => request.url().endsWith("/approve"));
+  await page.setViewportSize({ width: 360, height: 320 });
   await page.getByRole("button", { name: "Approve this draft" }).click();
   await firstApproval;
   const approving = page.getByRole("button", { name: "Approving…" });
@@ -350,6 +390,7 @@ try {
   );
   assert.deepEqual(approvals, [approvals[0], approvals[0]]);
   await page.unroute("**/approve");
+  await page.setViewportSize(viewport);
   for (
     let i = 0;
     i < 30 &&
@@ -507,6 +548,23 @@ try {
   await page.reload();
   await task.waitFor();
   assert.equal(await left(), moved);
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((key) => key.endsWith(":layout"));
+    const layout = JSON.parse(localStorage.getItem(key));
+    layout.view.x = layout.view.y = -10_000;
+    localStorage.setItem(key, JSON.stringify(layout));
+  });
+  await page.reload();
+  await task.waitFor();
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.press("Tab");
+    assert.ok(await page.evaluate(() => {
+      const node = document.activeElement;
+      const box = node.getBoundingClientRect();
+      return node.matches(".node") &&
+        node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    }));
+  }
   const failed = "fixture-failed-interview";
   const reject = join(dir, "at");
   writeFileSync(reject, "#!/bin/sh\nexit 1\n", { mode: 0o700 });

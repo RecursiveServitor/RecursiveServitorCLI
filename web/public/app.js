@@ -110,13 +110,15 @@ function remember() {
 }
 function focusNode(k) {
   const p = loc(k);
+  const top = canvas.getBoundingClientRect().top;
   const width = panel.hidden || innerWidth <= 700
     ? canvas.clientWidth
     : panel.getBoundingClientRect().left;
   view.x = width / 2 - (p.x + 104) * view.z;
-  view.y =
-    canvas.clientHeight * (panel.hidden || innerWidth > 700 ? 0.46 : 0.18) -
-    (p.y + 42) * view.z;
+  const height = panel.hidden || innerWidth > 700
+    ? composer.getBoundingClientRect().top - top
+    : canvas.clientHeight * 0.36;
+  view.y = height / 2 - (p.y + 42) * view.z;
   camera();
   remember();
 }
@@ -433,7 +435,7 @@ function updateComposer() {
     return;
   }
   $("composer-stale").hidden = !stale;
-  $("composer-send").disabled = !!stale;
+  $("composer-send").disabled = !!stale || !!submitting;
 }
 function setComposer(target, focus = false, text) {
   composeTarget = target;
@@ -461,7 +463,8 @@ function setComposer(target, focus = false, text) {
     const subject = action === "revise" ? "specification"
       : action === "answer" ? "interview" : "proposal";
     const chip = el("div", null, "spec-attachment");
-    const open = btn(target.title, () => openNode(attachedKey), "attachment-open");
+    const open = btn(null, () => openNode(attachedKey), "attachment-open");
+    open.append(el("span", target.title, "attachment-title"));
     open.setAttribute("aria-label", "Open " + subject + " " + target.title +
       (revision ? " · " + revision : ""));
     open.setAttribute("aria-controls", "panel");
@@ -852,6 +855,12 @@ function retryBar() {
   notice("Submission awaiting acknowledgement. ");
   $("notice").append(btn("Retry", () => submit(pending)));
 }
+function releaseSubmission(item) {
+  if (submitting !== item) return;
+  submitting = null;
+  updateApprovalButton();
+  updateComposer();
+}
 async function submit(item) {
   if (submitting) return;
   const prior = read(sessionStorage, "pending", null);
@@ -864,6 +873,7 @@ async function submit(item) {
   const selectionAtSubmit = selected;
   save(sessionStorage, "pending", item);
   updateApprovalButton();
+  updateComposer();
   try {
     await request(item.url, item.body);
     if (item.url.endsWith("/approve")) {
@@ -876,6 +886,7 @@ async function submit(item) {
       save(sessionStorage, "pending", null);
       closePanel();
       notice("Interview archived.");
+      releaseSubmission(item);
       await refresh();
       return;
     }
@@ -895,6 +906,8 @@ async function submit(item) {
       }
     }
     notice("");
+    // The write is acknowledged. A slow read should never hold the submit lock.
+    releaseSubmission(item);
     await refresh();
     if (item.url === "interviews" && project === projectAtSubmit && selected === selectionAtSubmit)
       await openNode("interview:" + item.id);
@@ -907,8 +920,7 @@ async function submit(item) {
       await refresh();
     } else retryBar();
   } finally {
-    submitting = null;
-    updateApprovalButton();
+    releaseSubmission(item);
   }
 }
 composer.onsubmit = async (e) => {
@@ -1050,6 +1062,17 @@ canvas.onpointercancel = canvas.onpointerup = (e) => {
     muteClick = false;
   }, 0);
 };
+canvas.addEventListener("focusin", (event) => {
+  const node = event.target.closest(".node:focus-visible");
+  if (!node) return;
+  const bounds = node.getBoundingClientRect();
+  const hit = document.elementFromPoint(
+    bounds.left + bounds.width / 2, bounds.top + bounds.height / 2,
+  );
+  if (node.contains(hit)) return;
+  if (!panel.hidden && innerWidth <= 700) closePanel();
+  focusNode(node.dataset.key);
+});
 canvas.onkeydown = (e) => {
   const b = e.target.closest(".node");
   if (
