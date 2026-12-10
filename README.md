@@ -285,6 +285,7 @@ progress. See `servitor workflow --help` for the full interface.
 foreground. The controller composes Workflow, the queue, Telos, and execution through
 scheduled providers or local executables. See the [Servitor guide](docs/servitor.md) for the policy,
 executor protocol, inspection commands, and recovery behavior.
+Use the [workflow Retry and recovery guide](docs/servitor.md#workflow-retry-and-recovery) to retry a failed node or choose the project’s recovery provider.
 See the [Telos interview CLI](docs/telos-interview.md) for non-interactive specification interviews and the [actualization walkthrough](docs/actualization.md) for obligation-driven delivery.
 
 ### Scheduled dispatch receipts

@@ -6,13 +6,15 @@ The project opens on a freely navigable graph of intent, spec revisions, derived
 
 From a project checkout, run `servitor web [--port PORT]`. The command starts a foreground Node.js HTTP server bound to 127.0.0.1 and prints its URL once it is listening. Use 4317 by default and accept port 0 for an OS-assigned port. A bind error exits nonzero. Opening the URL or restarting the server has no workflow side effects.
 
-Use Node's standard library and checked-in HTML, CSS and JavaScript. Cloning the repository and putting its bin directory on PATH is sufficient on a machine with the CLI prerequisites and Node installed. There is no npm install, build, CDN, or database setup for the web component. Only the web command requires Node. The server fixes its project working directory at startup and resolves the servitor executable and static assets relative to its installation.
+The web server requires Node.js 22 or later. It uses the checked-in assets and Node’s standard library. Put the checkout’s `bin` directory on PATH and install the CLI prerequisites. Structured Copilot runs have a separate dependency on the pinned SDK. [Copilot setup](../README.md#copilot-permissions)
 
 The project controller runs independently with `servitor run`. The web server can inspect interviews and record decisions while the controller is stopped. Automatic stages continue when the controller runs. The UI describes an assessment as pending until it has evidence of progress.
 
 ## Operator experience
 
 A workflow stage with a [decision request](servitor.md#workflow-decisions) marks its node **Waiting for you**. Use **Activity** to find open requests. Drag a waiting node onto the composer or use **Attach decision** from its details. Button choices stay with the request and its subject. Choices that accept text use the composer and keep separate drafts for each request.
+
+Failed workflow nodes offer **Retry** on the canvas and in their details. When Servitor cannot establish the previous outcome, the node shows **Investigating**. Recovery questions appear on that node and use the same decision controls. [Workflow retry and recovery](servitor.md#workflow-retry-and-recovery)
 
 - **Composer.** The textbox starts at the center of an empty canvas. After the first brief, the textbox docks at the bottom and stays within reach during navigation. Its icon button submits to the displayed destination. Drag a spec node onto the textbox or use **Revise specification** to attach that exact revision. Click an attachment to open its details. You can type a brief first, then attach a spec to turn it into a revision. The **×** button detaches the spec and keeps the brief text. The composer saves separate drafts per visit and disables submission to a visit that has advanced elsewhere.
 - **Growing graph.** Place the interview beside its brief. A pending question marks the interview as waiting for the operator. **Answer** routes the composer to that interview visit. The questions stay in the details panel. A proposed spec branches from that interview and opens into a readable document on selection. On publication, retain the interview and connect it to the exact published revision. When a project workflow actually derives work, its tasks appear around their source revision. Independent briefs can form separate clusters.
@@ -44,7 +46,7 @@ Use same-origin JSON requests under `/api`. IDs are opaque and URL-encoded as pa
 | --- | --- | --- |
 | GET /api/graph | — | telos graph |
 | GET /api/nodes/{key} | — | telos graph --node KEY |
-| POST /api/interviews | id, brief, and either title or spec_id + expected_revision | telos interview start |
+| POST /api/interviews | id, brief, and either title or spec_id + expected_revision | project brief --file - |
 | GET /api/interviews/{id} | Optional history=1 | telos interview show, optionally --history |
 | POST /api/interviews/{id}/answer | expected, operation_id, answer | telos interview answer |
 | POST /api/interviews/{id}/request-changes | expected, operation_id, changes | telos interview request-changes |
@@ -53,9 +55,12 @@ Use same-origin JSON requests under `/api`. IDs are opaque and URL-encoded as pa
 | GET /api/specs | — | telos spec list, projected to id, title and current_revision |
 | GET /api/specs/{id}/revisions/{revision} | — | telos spec show --id ID --revision REV |
 | POST /api/implementations | spec_id, spec_revision, operation_id | telos implement |
-| POST /api/actualizations/{id}/retry | Empty JSON object | actualization retry --instance ID |
+| GET /api/decisions/{id} | — | workflow decision show --id ID |
+| POST /api/decisions/{id}/response | expected, choice, operation_id, and subject or text when required | workflow decision respond --id ID --file - |
+| POST /api/workflow/nodes/{action}/retry | expected, attempt, operation_id | workflow retry --id ACTION --expected VISIT --attempt ATTEMPT --operation-id UUID |
+| POST /api/actualizations/{id}/retry | Empty JSON object for the compatibility planning action | actualization retry --instance ID |
 
-If a planning retry loses its acknowledgement, use **Retry** in the banner to recover the same queued attempt. A stale planning snapshot returns HTTP 409 with the reason.
+`project brief` starts the workflow configured at `entry_points.brief` or the default Telos interview when that entry is absent. For a workflow retry, take the action UUID, expected visit, and attempt UUID from the graph’s `retry` descriptor and supply a new operation UUID. If acknowledgement is lost, **Retry** in the banner replays the same request. A stale visit or attempt returns HTTP 409.
 
 An assessment whose executor failed can be archived from its detail panel. The controller retires the failed action while retaining its result and the interview history. Archived interviews stay off the canvas, including in Activity. Inspect them through a saved detail URL or `servitor telos interview show --id ID --history`. To archive from the CLI, use `servitor telos interview archive --id ID --expected SEQ`.
 

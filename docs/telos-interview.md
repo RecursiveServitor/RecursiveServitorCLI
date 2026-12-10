@@ -11,13 +11,13 @@ servitor telos interview start --id lending --title 'Library lending' --brief-fi
 servitor telos interview show --id lending
 ```
 
-For an edit, replace `--title` with `--spec-id SPEC --expected REV`. This pins the original spec and its Markdown. Use `--provider NAME` to choose an installed interpreter provider (default `codex`). Supplying an instance ID makes start replayable. Omitting it generates an ID. The start receipt describes the initial visit even on replay.
+For an edit, replace `--title` with `--spec-id SPEC --expected REV`. This pins the original spec and its Markdown. Use `--provider NAME` to choose an installed interpreter provider. Ordinary interviews default to `codex`. An approval-driven interview uses the configured default provider or the planning provider when no default is set. Supplying an instance ID makes start replayable. Omitting it generates an ID. The start receipt describes the initial visit even on replay.
 
-The bundled [workflow definition](../workflows/telos-interview-v1.json) is installed on first use and pinned to revision 1. `show` returns the interview ID, definition revision, state, sequence, brief, title, optional base spec, and the operator actions available at that sequence. Use `--history` for the chronological transcript. Show is read-only and does not advance the interview.
+Servitor installs the applicable interview definition on first use and pins it to the interview. Ordinary CLI interviews use [revision 1](../workflows/telos-interview-v1.json). Approval-driven interviews use [revision 2](../workflows/telos-interview-v2.json). `show` returns the interview ID, definition revision, state, sequence, brief, title, optional base spec, and the operator actions available at that sequence. Use `--history` for the chronological transcript. Show is read-only and does not advance the interview.
 
 | State | Snapshot and available actions |
 | --- | --- |
-| `assessing` | Servitor dispatches the interpreter with the initial brief, base spec and transcript. A failed executor can expose an `archive` action. |
+| `assessing` | Servitor dispatches the interpreter with the initial brief, base spec and transcript. Use the [workflow Retry action](servitor.md#workflow-retry-and-recovery) to try a failed assessment again. The snapshot can also expose an `archive` action. |
 | `awaiting_answer` | Display `questions` as Markdown. Submit one Markdown answer covering the round. |
 | `awaiting_review` | Display `draft` and retain `draft_revision`. Request changes or approve that revision. |
 | `publishing` | Servitor publishes the approved bytes. A reconciliation error appears in `blocker`. |

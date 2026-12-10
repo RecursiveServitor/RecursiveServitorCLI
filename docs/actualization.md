@@ -165,22 +165,27 @@ Run `define` for every applicable criterion on the new revision, even when reusi
 | --- | --- |
 | `step` reports `idle` | Read the latest published revision, list its obligations at the current delivery tip, and list Workflow instances. An empty projection means there are no definitions for that revision. If every obligation is satisfied, there is nothing to plan. A terminal attempt can also leave the controller idle. |
 | `step` reports `waiting` | Read any blocker in the receipt. Run `servitor status` for pause state and outstanding actions, and `servitor action list --instance "$instance"` for visit-specific actions. Use `servitor resume` if the controller is paused and you intend to resume launches and publication. |
-| An action is `preparation_blocked` | Use `servitor action show ACTION_ID` to read the blocker. Correct its cause and let the controller retry that visit. For uncertain executor entry or an outstanding Git effect, use the [controller recovery instructions](servitor.md#integration-and-recovery). |
+| An action is `preparation_blocked` | Use `servitor action show ACTION_ID` to read the blocker. Correct its cause and let the controller retry that visit. For a failed run or unclear outcome, follow [Retry and recovery](#retry-and-recovery). |
 | The parent is terminal, such as `blocked`, `rejected`, `observed`, or `cancelled` | Read its transition history and actions for the reason or plan dispositions. The same spec revision, delivery ref, delivery commit and gap snapshot reuse the recorded request identity. Restarting the controller or changing only provider or parallelism leaves that identity intact. A new applicable assessment, a new admitted revision, or a moved target can produce a new request if gaps remain. |
 
-## Retry a failed planning attempt
+## Retry and recovery
 
-In the web canvas, open the published specification and choose **Open delivery workflow**. Select **Retry planning** on the blocked or rejected workflow. The canvas opens the replacement and keeps the original available for inspection. Use **Inspect failed run** to see the run and its recorded failure reference when available. The controller picks up the queued attempt when running.
+Open the failed workflow node and select **Retry**. This applies to planning, implementation, testing, review, and other workflow stages. A retry of a known failure keeps the same node, pinned inputs, and role instructions. Leave the controller running to pick up the queued attempt.
 
-If the planner's executor failed or its plan was rejected before Work was created, find the blocked or rejected actualization instance with `servitor workflow instance list`. Use the actualization instance ID, which starts with `actualization-`.
+When Servitor cannot establish what an attempt accomplished, the node shows **Investigating**. The recovery executor checks the available evidence. Any question for the operator appears on the same node and can be answered through the composer. If the investigation stops with an unresolved outcome, **Retry** starts another investigation. Choose the recovery provider with `recovery.provider` in `.servitor/workflows.json`. The default is `codex`. [Workflow retry and recovery](servitor.md#workflow-retry-and-recovery)
+
+From the CLI, read the node’s retry descriptor with `servitor telos graph` and use its action ID, visit, and attempt ID.
 
 ```sh
-servitor actualization retry --instance INSTANCE_ID
+servitor workflow retry --id "$action" --expected "$visit" \
+  --attempt "$attempt" --operation-id "$operation_id"
 ```
 
-Continue with your existing controller and provider settings. The command records a fresh planning attempt for the same spec revision and target, and keeps the failed attempt in history. Running the same retry command again returns the same replacement ID. The command requires the same target tip and gap evidence and a free delivery lane. Approved proposals keep their original delivery admission. A batch that reached implementation needs its own recovery path.
+Generate a UUID for `operation_id` when you request a retry. If the acknowledgement is lost, resend the same inputs and operation ID to recover the receipt. For an invalid structured result, `servitor run show RUN_ID` identifies the saved diagnostics, including the rejected result.
 
-If a provider returned an invalid structured result, `servitor run show RUN_ID` reports the failure and the recovery file. That file includes the rejected result and any separate provider diagnostics.
+### Retry a failed planning attempt
+
+An older delivery record may show **Retry planning** after a terminal planning failure or a rejected plan before Work was created. That path creates a replacement workflow and keeps the original in history. Its CLI equivalent is `servitor actualization retry --instance INSTANCE_ID`. The replacement requires an unchanged target tip and gap evidence, current authorization, and a free delivery lane.
 
 ## Planner and integration contract
 

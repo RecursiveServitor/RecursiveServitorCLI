@@ -4,7 +4,7 @@ Runtime commit `68cffde` passed 433 tests across 29 test files. The [ownership c
 
 ## Fresh project
 
-[Glasshouse Ledger v0.1.0](https://github.com/RecursiveServitor/GlasshouseLedger/releases/tag/v0.1.0) is an offline greenhouse management game. The planner chose one Work item so that weather, player choices, persistence and the final ledger could be tested together across a complete season. The project took 18 minutes 4 seconds from workflow creation to publication. It had one implementation attempt, two independent review sessions and zero rework cycles. The executor sessions ran sequentially.
+[Glasshouse Ledger v0.1.0](https://github.com/RecursiveServitor/GlasshouseLedger/releases/tag/v0.1.0) is an offline greenhouse management game. The release link requires access to the private repository. The planner chose one Work item so that weather, player choices, persistence and the final ledger could be tested together across a complete season. The project took 18 minutes 4 seconds from workflow creation to publication. It had one implementation attempt, two independent review sessions and zero rework cycles. The executor sessions ran sequentially.
 
 | Stage | Executor time | Input tokens | Cached subset | Output tokens |
 | --- | ---: | ---: | ---: | ---: |

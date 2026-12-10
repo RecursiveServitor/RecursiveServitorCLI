@@ -4,24 +4,20 @@
 
 In a configured project, the operator submits a brief, answers any clarifying questions, and approves a Telos proposal. Servitor then plans the necessary Work, runs independent items concurrently, verifies the combined candidate, and advances the authorized delivery branch. Approval is the last required operator action in a successful delivery.
 
-Today, approval publishes a spec. Actualization starts from a configured spec ID and the obligation definitions already recorded for its current revision. This change joins those two entry points. [Interview CLI](../telos-interview.md) · [Actualization](../actualization.md)
-
 ## Project setup and authority
 
-Authorize automatic delivery once per project. Extend the existing project configuration with a mode that applies to newly approved interview proposals across the project. A minimal shape is:
+Select the bundled delivery workflow in `.servitor/workflows.json`.
 
 ```json
 {
-  "mode": "approved-specs",
-  "target": "refs/heads/delivery",
-  "provider": "codex",
-  "parallel": 2
+  "version": 1,
+  "workflows": {"delivery": "builtin:telos-delivery"}
 }
 ```
 
-The target is an existing local branch suitable for the current publication gate. The provider supports structured results. The parallel limit applies to active Work items in a batch, as it does today. The controller must be running to process interviews and deliveries.
+The bundled definition uses the local `delivery` branch. Create or choose an existing target branch and leave it unchecked out while the controller runs. Copy the bundled artifact into the project to change its target, stage providers, or Work concurrency. Start the controller to activate the subscription before publishing revisions you intend to deliver. [Approval-driven delivery](../actualization.md#approval-driven-delivery)
 
-Projects with the existing `spec_id` configuration keep their current behavior. A project can select either the existing single-spec mode or the new approval-driven mode. Ordinary spec publication, imported specs, and approvals recorded before the mode was enabled have no automatic delivery receipt. They keep their existing inspection and explicit delivery paths.
+Existing projects can continue using `.servitor/actualization.json` with `mode: "approved-specs"` or a pinned `spec_id`. The approval-driven configuration maps to the bundled subscription. Single-spec projects can continue to define obligations explicitly. A direct publication without a delivery admission remains available for explicitly configured subscribers or manual delivery.
 
 The operator sees the intended delivery target alongside the proposal. Project policy supplies the authority to advance that branch. The approval authorizes planning against the particular reviewed intent under that policy. Publication, a pending request, and an active batch all check that the recorded delivery authorization still applies. If it is removed or points to a different target, record the reason and preserve the original target. Any new approval for a different target must show that target to the operator. Existing publication fencing governs an effect that already won its reservation.
 
@@ -64,13 +60,13 @@ Publish through the existing interview publication effect. In one Telos transact
 | Delivery admission | Project, published spec ref, proposal digest, approval operation, authorized target, and a stable admission identity and order. |
 | Publication receipt | The original operation and references needed to recover all of the above. |
 
-The current obligation store and spec store use separate databases. Put the canonical obligation rows and the admission in the same transaction boundary as spec publication for this path. Preserve the existing obligation inspection and assessment commands and migrate existing records with restart-safe semantics. The atomic transaction is the boundary that makes a complete approved revision visible to actualization. A crash or target-revision conflict cannot publish a partially admitted revision.
+The publication transaction commits the spec revision, its approved obligations, the admission, and the publication event. The delivery workflow subscribes to `telos.spec.published` and matches revisions carrying the required approval, criteria, and admission. A crash or revision conflict cannot make a partially admitted revision eligible for delivery.
 
 Recover a publication receipt using the original operation after a restart or lost response. Replaying a committed operation returns the same spec revision and delivery admission. A new operation with a stale visit or spec base fails. Existing in-flight interviews continue under their pinned definition and approval rules. Enabling the new project mode never retroactively authorizes their drafts.
 
 ## Planning and delivery
 
-The controller plans from durable delivery admissions, even if it missed the publication event. The admission identifies the exact spec revision to plan. At dispatch, resolve the current delivery branch tip and evaluate that revision's approved obligations against it. An unknown criterion can yield a verification item. A satisfied set closes the admission with an observable result. A planner disposition that records a blocker stays visible and does not manufacture satisfaction.
+The controller reconciles durable publication events and admissions after restart. The admission identifies the exact spec revision to plan. At dispatch, resolve the current delivery branch tip and evaluate that revision's approved obligations against it. An unknown criterion can yield a verification item. A satisfied set closes the admission with an observable result. A planner disposition that records a blocker stays visible and does not manufacture satisfaction.
 
 Reuse the existing actualization batch for planner validation, Work materialization, prerequisite handling, bounded parallel execution, and combined test and review. Use the existing Git publication gate for the verified candidate. Record the resulting commit and obligation assessments against that exact source. Delivery requires no separate Work acceptance click. The existing Work acceptance record remains available when a project uses it.
 
