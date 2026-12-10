@@ -6,6 +6,7 @@ use Encode qw(encode_utf8);
 use File::Temp;
 use JSON::PP;
 use ProjectScope;
+use ProjectWorkflows ();
 use ProviderAdapter ();
 use Runs;
 use ServitorRunner;
@@ -52,7 +53,7 @@ sub same_providers {
     return !grep { $cfg->{providers}{$_} ne $providers->{$_} } @provider_stages;
 }
 
-sub configuration {
+sub legacy_configuration {
     my $path = Runs::project() . '/.servitor/actualization.json';
     return unless -e $path;
     my $cfg = ServitorRunner::read_record($path);
@@ -82,6 +83,62 @@ sub configuration {
     die "Invalid actualization parallel limit\n" unless $cfg->{parallel} =~ /\A[1-9][0-9]?\z/;
     return $cfg;
 }
+sub is_parent {
+    my ($i) = @_;
+    return $i->{definition} eq $parent || ($i->{refs}{delivery_role}//'') eq 'batch';
+}
+sub is_child {
+    my ($i) = @_;
+    return $i->{definition} eq $child || ($i->{refs}{delivery_role}//'') eq 'work';
+}
+sub validate_subscription {
+    my ($artifact,$sub) = @_;
+    my $op = $sub->{prepare};
+    die "Invalid delivery subscription preparation\n" unless ref($op) eq 'HASH'
+        && ($op->{operation}//'') eq 'telos.delivery' && parse_ref($op->{target})
+        && ($op->{parallel}//'') =~ /\A[1-9][0-9]?\z/
+        && ($sub->{inputs}{admission}//'') eq 'admission' && ($sub->{inputs}{spec}//'') eq 'subject'
+        && TelosObligations::token($op->{child}) && $artifact->{children}{$op->{child}};
+}
+sub providers_in {
+    my ($artifact,$sub) = @_;
+    my $states = $artifact->{policy}{states};
+    my $work = $artifact->{children}{$sub->{prepare}{child}}{policy}{states};
+    return {planning=>$states->{planning}{provider},implementation=>$work->{implementing}{provider},
+        testing=>$work->{testing}{provider},review=>$work->{reviewing}{provider}};
+}
+sub configuration {
+    my ($registry) = @_;
+    $registry //= ProjectWorkflows::configuration();
+    my $selection = ProjectWorkflows::delivery_selection($registry);
+    return legacy_configuration() unless $selection;
+    die "Actualization requires a Git Project\n" unless ProjectScope::key() =~ /\Agit:/;
+    my $policy = $selection->{subscription}{prepare};
+    my $providers = providers_in(@$selection{qw(artifact subscription)});
+    return {mode=>'approved-specs',target=>$policy->{target},parallel=>$policy->{parallel},
+        providers=>$providers,selection=>$selection->{selection}};
+}
+sub compatibility_workflow {
+    my $path = Runs::project() . '/.servitor/actualization.json';
+    return unless -e $path;
+    my $cfg = legacy_configuration();
+    return unless $cfg->{mode};
+    my $artifact = ProjectWorkflows::artifact('builtin:telos-delivery');
+    my ($sub) = @{$artifact->{subscriptions}};
+    @{$sub->{prepare}}{qw(target parallel)} = @$cfg{qw(target parallel)};
+    my $work = $artifact->{children}{$sub->{prepare}{child}}{policy}{states};
+    my $states = $artifact->{policy}{states};
+    set_legacy_providers($states,$work,$cfg->{providers});
+    $artifact->{compatibility} = 1;
+    return $artifact;
+}
+sub set_legacy_providers {
+    my ($states,$work,$providers) = @_;
+    $states->{planning}{provider} = $providers->{planning};
+    $work->{implementing}{provider} = $providers->{implementation};
+    $states->{testing}{provider} = $work->{testing}{provider} = $providers->{testing};
+    $states->{reviewing}{provider} = $work->{reviewing}{provider} = $providers->{review};
+}
 sub approval_target {
     my $cfg = configuration();
     return ($cfg && $cfg->{mode}) ? $cfg->{target} : undef;
@@ -89,8 +146,10 @@ sub approval_target {
 
 sub authorized_policy {
     my ($cfg,$refs) = @_;
-    return $cfg && $cfg->{target} eq $refs->{target} && same_providers($cfg,$refs)
+    return unless $cfg && $cfg->{target} eq $refs->{target}
         && ($refs->{admission} ? $cfg->{mode} : ($cfg->{spec_id} // '') eq $refs->{spec_id});
+    return ($cfg->{selection} // '') eq $refs->{delivery_selection} if defined $refs->{delivery_selection};
+    return same_providers($cfg,$refs);
 }
 
 sub authorized {
@@ -285,7 +344,7 @@ sub retry_id { return 'actualization-' . identifier('retry-planning',$_[0]); }
 sub open_work {
     my ($spec_id,$instances) = @_;
     my %final_work = map { $_->{refs}{work} => 1 }
-        grep { $_->{definition} eq $child && is_terminal($_) } @$instances;
+        grep { is_child($_) && is_terminal($_) } @$instances;
     return grep { !$final_work{$_->{ref}} } call('telos','work','list','--spec-id',$spec_id,'--state','open');
 }
 
@@ -297,7 +356,10 @@ sub work_snapshot {
 
 sub latest_batch {
     my ($id,$instances) = @_;
-    my $batch = $instances->{batch_id($id)} or return;
+    my $batch = $instances->{batch_id($id)};
+    ($batch) = grep { is_parent($_) && ($_->{refs}{admission}//'') eq $id && !$_->{refs}{retry_of} }
+        values %$instances unless $batch;
+    return unless $batch;
     while (my $next = $instances->{retry_id($batch->{id})}) {
         $batch = $next;
     }
@@ -306,7 +368,7 @@ sub latest_batch {
 
 sub planning_retryable {
     my ($instance,$last) = @_;
-    return $instance->{definition} eq $parent && $last
+    return is_parent($instance) && $last
         && (($instance->{state} eq 'blocked' && $last->{source} eq 'planning' && $last->{name} eq 'execution_failed')
             || ($instance->{state} eq 'rejected' && $last->{source} eq 'admitting' && $last->{name} eq 'reject'));
 }
@@ -325,7 +387,7 @@ sub retry_planning {
     my @instances = call('workflow','instance','list');
     my %instance = map { $_->{id}=>$_ } @instances;
     my $old = $instance{$id};
-    unless ($old && $old->{definition} eq $parent) {
+    unless ($old && is_parent($old)) {
         exit 44 if $ENV{SERVITOR_API_ERRORS};
         die "Unknown actualization batch\n";
     }
@@ -344,10 +406,14 @@ sub retry_planning {
     retry_conflict("Obligation evidence changed. Inspect current delivery before retrying.")
         unless TelosObligations::digest($pending) eq TelosObligations::digest(read_json($r->{gaps}));
     retry_conflict("A delivery is already active for this target") if grep {
-        $_->{definition} eq $parent && $_->{refs}{target} eq $r->{target} && !is_terminal($_)
+        is_parent($_) && $_->{refs}{target} eq $r->{target} && !is_terminal($_)
     } @instances;
     my $active = work_snapshot(open_work($r->{spec_id},\@instances));
-    start($retry,$parent,{%$r,retry_of=>$id,active_work=>$active});
+    if ($r->{delivery_role}) {
+        my $policy = ProjectWorkflows::pinned_policy($id) // die "Missing pinned delivery policy\n";
+        ProjectWorkflows::pin_policy($retry,$policy);
+    }
+    start($retry,$old->{definition},{%$r,retry_of=>$id,active_work=>$active});
     return {instance=>$retry,retry_of=>$id};
 }
 
@@ -442,6 +508,48 @@ sub terminal_admission {
     return TelosObligations::settle_admission($a->{id},$state,undef,$reason);
 }
 
+sub prepare_subscription {
+    my ($body,$cfg) = @_;
+    my $spec = $body->{refs}{spec};
+    my $admission = TelosObligations::admission_by_id($body->{refs}{admission});
+    die "Delivery subscription requires an approved spec revision\n" unless $admission
+        && $spec eq "telos:spec:$admission->{spec_id}:$admission->{revision}";
+    my @instances = call('workflow','instance','list');
+    my %instance = map { $_->{id}=>$_ } @instances;
+    if (my $old = latest_batch($admission->{id},\%instance)) {
+        return {existing=>$old->{id}};
+    }
+    return {skip=>1} if $admission->{state} ne 'queued';
+    my $op = $body->{subscription}{prepare};
+    my $selected = $cfg && $cfg->{target} eq $op->{target}
+        && ($body->{compatibility} ? !defined($cfg->{selection}) : ($cfg->{selection}//'') eq $body->{selection});
+    unless ($selected) {
+        return if $body->{compatibility};
+        return {skip=>1,receipt=>TelosObligations::settle_admission(
+            $admission->{id},'blocked',undef,'Delivery workflow authorization changed before planning')};
+    }
+    if (my $reason = rejection_reason($cfg,$admission)) {
+        return unless $admission->{revision} != $admission->{current_revision};
+        return {skip=>1,receipt=>TelosObligations::settle_admission($admission->{id},'superseded',undef,$reason)};
+    }
+    return if grep { is_parent($_) && $_->{refs}{target} eq $op->{target} && !is_terminal($_) } @instances;
+    my $target = TelosObligations::git_commit($op->{target});
+    my $gaps = snapshot_gaps($admission,$admission,$target);
+    unless (@$gaps) {
+        return {skip=>1,receipt=>TelosObligations::settle_admission($admission->{id},'satisfied',$target,undef)};
+    }
+    if ($body->{compatibility}) {
+        my $states = $body->{policy}{states};
+        my $work = $body->{policy}{children}{$op->{child}}{states};
+        set_legacy_providers($states,$work,$cfg->{providers});
+    }
+    return {refs=>{%{$body->{refs}},title=>"Actualize $admission->{title}",spec_id=>$admission->{spec_id},
+        spec_revision=>$admission->{revision},base_commit=>$target,target=>$op->{target},parallel=>$op->{parallel},
+        delivery_role=>'batch',delivery_child=>$op->{child},
+        (defined $cfg->{selection} ? (delivery_selection=>$cfg->{selection}) : provider_refs($cfg->{providers})->%*),
+        gaps=>refs_json($gaps),active_work=>work_snapshot(open_work($admission->{spec_id},\@instances))}};
+}
+
 sub reconcile_approvals {
     my ($cfg,$instances,$pending) = @_;
     my %instance = map { $_->{id} => $_ } @$instances;
@@ -453,7 +561,7 @@ sub reconcile_approvals {
         }
         return terminal_admission($i,$a) if is_terminal($i);
         my $reason = rejection_reason($cfg,$a);
-        $reason //= 'Delivery provider changed' if $cfg && !same_providers($cfg,$i->{refs});
+        $reason //= 'Delivery provider or workflow changed' if $cfg && !authorized_policy($cfg,$i->{refs});
         if (!$reason && $i->{state} eq 'integrating') {
             my $tip = TelosObligations::head($a->{target});
             $reason = 'Delivery target moved before publication' unless defined($tip) && $tip eq $i->{refs}{base_commit};
@@ -467,12 +575,12 @@ sub reconcile_approvals {
     }
 
     for my $a (@$pending) {
-        next if $a->{state} ne 'queued' || $instance{batch_id($a->{id})};
+        next if $a->{state} ne 'queued' || defined($a->{publication_sequence}) || latest_batch($a->{id},\%instance);
         my $reason = rejection_reason($cfg,$a);
         return TelosObligations::settle_admission($a->{id},'superseded',undef,$reason)
             if $reason && $a->{revision} != $a->{current_revision};
         next if $reason;
-        next if grep { $_->{definition} eq $parent && $_->{refs}{target} eq $a->{target} && !is_terminal($_) } @$instances;
+        next if grep { is_parent($_) && $_->{refs}{target} eq $a->{target} && !is_terminal($_) } @$instances;
         return reconcile_spec({%$cfg,spec_id=>$a->{spec_id}},$instances,$a);
     }
     return;
@@ -482,7 +590,7 @@ sub reconcile {
     my ($cfg,$instances,$pending) = @_;
     my %instance = map { $_->{id} => $_ } @$instances;
     for my $i (@$instances) {
-        next unless $i->{definition} eq $child && !is_terminal($i);
+        next unless is_child($i) && !is_terminal($i);
         my $owner = $instance{$i->{refs}{parent}};
         next if $i->{state} eq 'integrating' && $owner && $owner->{state} eq 'cancelled' && reserved($i);
         return transition($i,'cancel',{reason=>'Owning actualization request was cancelled'})
@@ -499,7 +607,7 @@ sub reconcile {
 sub reconcile_spec {
     my ($cfg,$instances,$admission) = @_;
     my %instance = map { $_->{id} => $_ } @$instances;
-    my @parents = grep { $_->{definition} eq $parent && $_->{refs}{spec_id} eq $cfg->{spec_id}
+    my @parents = grep { is_parent($_) && $_->{refs}{spec_id} eq $cfg->{spec_id}
         && $_->{refs}{target} eq $cfg->{target}
         && ($admission ? ($_->{refs}{admission} // '') eq $admission->{id} : !$_->{refs}{admission}) } @$instances;
     my $target = TelosObligations::git_commit($cfg->{target});
@@ -532,11 +640,24 @@ sub reconcile_spec {
             for my $p (@{$m->{items}}) {
                 next if $instance{$p->{instance}};
                 my $work_ref = work($r,$p->{work_id},$p->{instructions},$p->{criteria});
-                start($p->{instance},$child,{
+                my $definition = $child;
+                my %binding;
+                if ($i->{refs}{delivery_role}) {
+                    my $policy = ProjectWorkflows::pinned_policy($i->{id});
+                    my $child_policy = $policy->{children}{$i->{refs}{delivery_child}} // die "Missing pinned child policy\n";
+                    $definition = $child_policy->{definition};
+                    ProjectWorkflows::pin_policy($p->{instance},$child_policy);
+                    %binding = (delivery_role=>'work',
+                        (defined $i->{refs}{delivery_selection} ? (delivery_selection=>$i->{refs}{delivery_selection})
+                            : provider_refs(recorded_providers($i->{refs}))->%*));
+                } else {
+                    %binding = %{provider_refs(recorded_providers($i->{refs}))};
+                }
+                start($p->{instance},$definition,{
                     title=>$p->{id}, parent=>$i->{id}, work=>$work_ref, spec=>$r->{spec},
                     spec_id=>$r->{spec_id},target=>$r->{target},
                     ($admission ? (admission=>$admission->{id},spec_revision=>$r->{spec_revision}) : ()),
-                    %{provider_refs(recorded_providers($i->{refs}))},
+                    %binding,
                     mode=>$p->{mode}, delivery_branch=>TelosDelivery::target($p->{instance}),
                     resources=>refs_json($p->{resources}), obligations=>refs_json($p->{obligations}),
                     dependencies=>refs_json([map {
@@ -551,7 +672,7 @@ sub reconcile_spec {
         return transition($i,'observe',{}) unless @{$m->{items}};
         my %by_id = map { $_->{id}=>$_ } @{$m->{items}};
         my @children = map { $instance{$_->{instance}} // die "Missing materialized Work instance\n" } @{$m->{items}};
-        my @active = grep { $_->{definition} eq $child && $_->{state} ne 'awaiting_inputs' && !is_terminal($_) } @$instances;
+        my @active = grep { is_child($_) && $_->{state} ne 'awaiting_inputs' && !is_terminal($_) } @$instances;
         my %resources = map { $_=>1 } map { @{read_json($_->{refs}{resources})} } @active;
         for my $p (sort { $b->{priority}<=>$a->{priority} || $a->{id} cmp $b->{id} } @{$m->{items}}) {
             my $pending = $instance{$p->{instance}};

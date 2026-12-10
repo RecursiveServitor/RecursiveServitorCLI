@@ -6,6 +6,7 @@ use lib $FindBin::Bin;
 use Getopt::Long qw(GetOptions :config no_auto_abbrev no_ignore_case);
 use JSON::PP;
 use TelosObligations;
+use Actualization ();
 
 my $usage = <<'HELP';
 Usage: servitor telos obligation COMMAND [options]
@@ -30,7 +31,7 @@ if ($cmd eq 'define') {
         my %coverage;
         if (@$rows) {
             for my $i (TelosInterview::rows('workflow','instance','list','--active')) {
-                next unless $i->{definition} eq 'telos-planned-work' && $i->{state} ne 'blocked'
+                next unless Actualization::is_child($i) && $i->{state} ne 'blocked'
                     && $i->{refs}{spec} eq "telos:spec:$spec:$rev";
                 my $ids = decode_json($i->{refs}{obligations});
                 push @{$coverage{$_}},$i->{refs}{work} for @$ids;

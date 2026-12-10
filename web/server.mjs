@@ -186,7 +186,7 @@ async function api(req, url) {
     }
     if (resource === "actualizations") {
       if (parts.length !== 3 || op !== "retry") throw new ApiError(404, "not_found", "Unknown route.");
-      if (Object.keys(b).length || !/^actualization-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))
+      if (Object.keys(b).length || !/^(?:actualization-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|subscription-[a-f0-9]{64})$/.test(id))
         throw invalid("Expected an actualization instance ID and an empty request.");
       return one("actualization", "retry", "--instance", id);
     }

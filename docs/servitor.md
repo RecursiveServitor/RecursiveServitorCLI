@@ -328,6 +328,8 @@ Select `builtin:telos-interview` to use the [bundled interview artifact](../work
 
 Inspect publications with `servitor telos event list` and subscription outcomes with `servitor project subscriptions`. A project workflow can publish a spec through the `builtin:telos-publish-spec` effect. Bind the effect's `inputs.body` and `inputs.title` to workflow refs for a new spec. For a revision, bind `inputs.body`, `inputs.spec_id`, and `inputs.base_revision`. The stage's incoming transition carries the pinned `candidate` and its `published` outcome receives the exact spec ref as `release`.
 
+The [bundled delivery artifact](../workflows/telos-delivery.json) uses the same start mechanism. Its subscription binds the published spec revision and admission to the `telos.delivery` preparation operation. That operation checks the approval and target lane and supplies the source commit and gaps before the instance starts. The selected artifact supplies the parent and child definitions and stage policies. The subscription receipt links the publication to the batch even if the controller restarts between recording intent and acknowledging the start.
+
 ## Workflow decisions
 
 Set `decision` on a stage to request operator input. The stage waits without allocating an executor. The request can carry a `subject_ref`, `prompt_ref`, and `preview_ref` that resolve from the workflow's pinned refs.

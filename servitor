@@ -187,13 +187,24 @@ sub policy {
         if (ref($stage) eq 'HASH' && exists $stage->{decision}) {
             die "A decision stage requires a decision object and has no executor\n"
                 unless ref($stage->{decision}) eq 'HASH'
-                    && !grep { exists $stage->{$_} } qw(provider executor publish_ref effect);
+                    && !grep { exists $stage->{$_} } qw(provider executor publish_ref publish_ref_input effect);
             next;
         }
         die "Each stage requires outcomes and a provider, executor, publish_ref, or effect\n"
             unless ref($stage) eq 'HASH' && ref($stage->{outcomes}) eq 'HASH'
-                && (grep { defined $stage->{$_} } qw(executor publish_ref effect)) <= 1
-                && (defined($stage->{provider}) || defined($stage->{executor}) || defined($stage->{publish_ref}) || defined($stage->{effect}));
+                && (grep { defined $stage->{$_} } qw(executor publish_ref publish_ref_input effect)) <= 1
+                && (grep { defined $stage->{$_} } qw(provider executor publish_ref publish_ref_input effect));
+        if (exists $stage->{publish_ref_input}) {
+            die "Invalid publication input ref\n" unless TelosObligations::token($stage->{publish_ref_input});
+        }
+        if (exists $stage->{outcomes_by_input}) {
+            my $bindings = $stage->{outcomes_by_input};
+            die "Invalid outcome input bindings\n" unless ref($bindings) eq 'HASH';
+            for my $input (keys %$bindings) {
+                die "Invalid outcome input binding\n" unless TelosObligations::token($input) && ref($bindings->{$input}) eq 'HASH'
+                    && !grep { ref($_) ne 'HASH' } values %{$bindings->{$input}};
+            }
+        }
         for my $field (qw(tags prerequisites)) {
             next unless exists $stage->{$field};
             die "Invalid $field list\n" unless ref($stage->{$field}) eq 'ARRAY'
@@ -329,6 +340,19 @@ sub prepare {
     for my $edge (@$history) {
         $refs{$_} = $edge->{refs}{$_} for keys %{$edge->{refs}};
     }
+    if (defined $stage->{publish_ref_input}) {
+        my $ref = $stage->{publish_ref_input};
+        $stage = {%$stage,publish_ref=>$instance->{refs}{$ref} // die "Missing publication input '$ref'\n"};
+    }
+    if ($stage->{outcomes_by_input}) {
+        my %outcomes = %{$stage->{outcomes}};
+        for my $input (sort keys %{$stage->{outcomes_by_input}}) {
+            my $value = $instance->{refs}{$input} // next;
+            my $overrides = $stage->{outcomes_by_input}{$input}{$value} // next;
+            @outcomes{keys %$overrides} = values %$overrides;
+        }
+        $stage = {%$stage,outcomes=>\%outcomes};
+    }
     if ($stage->{decision}) {
         my $requests = component('workflow','decision','list','--id',$instance->{id},'--open');
         return if @$requests;
@@ -359,6 +383,7 @@ sub prepare {
         outcomes => $stage->{outcomes}, provider => $stage->{provider} // 'local',
         queue_ref => $refs{work} // "servitor:$id", launch_id => $id,
     };
+    $data->{verify_candidate_tree} = 1 if Actualization::is_parent($instance) || Actualization::is_child($instance);
     $data->{tags} = $stage->{tags} // [];
     $data->{prerequisites} = $stage->{prerequisites} // [];
     my $scheduled = !defined($stage->{executor}) && !defined($stage->{publish_ref}) && !defined($stage->{effect});
@@ -425,7 +450,7 @@ sub prepare {
         die "Publication requires a mapping for integrated\n" unless exists $stage->{outcomes}{integrated};
         $data->{publication} = build_publication($stage,$history,\%refs,$work);
         die "Actualization target advanced since the planning snapshot\n"
-            if $instance->{definition} eq $Actualization::parent
+            if Actualization::is_parent($instance)
             && $data->{publication}{expected} ne $instance->{refs}{base_commit};
         if (defined(my $edge = $stage->{outcomes}{integrated})) {
             my ($transition) = grep { $_->{name} eq $edge } @{component('workflow','transition','list','--id',$instance->{id})};
@@ -443,7 +468,7 @@ sub prepare {
         my $existing = rows("SELECT 1 FROM task_workspaces WHERE project=$project AND task=$tid")->[0];
         unless ($existing) {
             my $cfg = TaskWorkspace::configuration();
-            my $actualizing = $instance->{definition} eq $Actualization::parent || $instance->{definition} eq $Actualization::child;
+            my $actualizing = Actualization::is_parent($instance) || Actualization::is_child($instance);
             my $source = $actualizing ? $refs{base_commit}
                 : $instance->{definition} eq $TelosDelivery::definition ? $instance->{refs}{base_commit}
                 : defined $cfg->{source_ref} ? $refs{$cfg->{source_ref}} // die "Missing workspace source reference\n"
@@ -579,7 +604,7 @@ sub finish_workspace_use {
         die "Reported candidate disagrees with workspace checkpoint\n" if defined($reported) && $reported ne $receipt->{revision};
         $d->{result}{refs}{candidate} = $receipt->{revision};
     }
-    if ($next eq 'result_recorded' && (grep { ($d->{definition} // '') eq $_ }
+    if ($next eq 'result_recorded' && ($d->{verify_candidate_tree} || grep { ($d->{definition}//'') eq $_ }
             ($TelosDelivery::definition,$Actualization::parent,$Actualization::child))
         && ($d->{visit} eq 'testing' || $d->{visit} eq 'reviewing')
         && $d->{result}{outcome} ne 'executor_error') {
@@ -703,7 +728,7 @@ sub advance {
     my $run_dir = "$directory/launches/$launch";
     return transfer_dispatch($action,$run_dir) if $state eq 'reassigning';
     if ($current && ($state eq 'prepared' || $state eq 'launch_requested')
-        && ($instance->{definition} eq $Actualization::parent || $instance->{definition} eq $Actualization::child)) {
+        && (Actualization::is_parent($instance) || Actualization::is_child($instance))) {
         die "Project no longer authorizes this actualization request\n"
             unless Actualization::authorized($instance->{refs});
     }
@@ -1063,9 +1088,6 @@ sub step {
         return $result if $result;
     }
     my $all = rows("SELECT instance,sequence,state FROM actions WHERE project=$project");
-    my $subscriptions = eval { ProjectWorkflows::reconcile(ProjectWorkflows::configuration(),\&selected_policy) };
-    my $subscription_error = $@;
-    return $subscriptions if $subscriptions;
     my $reconciled = eval {
         my $cfg = Actualization::configuration();
         my @pending = TelosObligations::admissions('queued','blocked');
@@ -1073,6 +1095,9 @@ sub step {
     };
     my $planning_error = $@;
     return $reconciled if $reconciled;
+    my $subscriptions = eval { ProjectWorkflows::reconcile(ProjectWorkflows::runtime_configuration(),\&selected_policy) };
+    my $subscription_error = $@;
+    return $subscriptions if $subscriptions;
     my %exists = map { ($_->{instance} . "\0" . $_->{sequence}) => 1 } @$all;
     for my $instance (@{component('workflow','instance','list','--active')}) {
         next if $exists{$instance->{id} . "\0" . $instance->{sequence}};

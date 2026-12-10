@@ -779,7 +779,7 @@ function renderInterview(n, s) {
 }
 function subjectDetail(n, s) {
   const box = el("div");
-  if (s.progress && ["telos-actualization", "telos-planned-work"].includes(s.definition)) {
+  if (s.progress) {
     box.append(el("p", readable(n.state), "meta"));
     const failedRun = s.progress.failure && "run:" + s.progress.failure;
     const hasFailedRun = index.has(failedRun);

@@ -55,7 +55,7 @@ sub start {
     my $provider = 'codex';
     if (defined $target) {
         $provider = $prior ? $prior->{refs}{interpreter_provider}
-            : ($cfg->{provider} // $cfg->{providers}{planning});
+            : ($cfg->{provider} // $cfg->{providers}{planning} // 'codex');
     }
     my $refs = {brief=>markdown('brief-file'),interpreter_provider=>$o{provider} // $provider};
     die "Unknown interpreter provider\n" unless ProviderAdapter::available($refs->{interpreter_provider});

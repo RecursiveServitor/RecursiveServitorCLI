@@ -4,17 +4,28 @@ Configure a Git project once to plan and deliver changes from approved Telos pro
 
 ## Approval-driven delivery
 
-Choose an existing local branch that Servitor may advance. Leave it unchecked out while the controller runs. Use a configured provider that supports structured results and can write to its task workspace. Save this policy at the root of the checkout in `.servitor/actualization.json`.
+Select the bundled delivery workflow in `.servitor/workflows.json`.
+
+```json
+{
+  "version": 1,
+  "workflows": {"delivery": "builtin:telos-delivery"}
+}
+```
+
+The [bundled artifact](../workflows/telos-delivery.json) subscribes to `telos.spec.published` for revisions with approved criteria and a delivery admission. It uses the local `delivery` branch by default. Choose an existing local branch that Servitor may advance and leave it unchecked out while the controller runs. To change the branch, providers, or Work concurrency limit, copy the artifact into the project and point the selection at the copy. The subscription preparation declares the target and concurrency, and the parent and child stage policies select their own providers. Start the controller to activate the subscription before publishing revisions you want delivered.
+
+Existing approval-driven configurations in `.servitor/actualization.json` still work. Servitor translates their branch, providers, and parallelism into the same bundled subscription. For example, an existing checkout can continue to use:
 
 ```json
 {"mode":"approved-specs","target":"refs/heads/delivery","provider":"codex","parallel":2}
 ```
 
-Start `servitor run` in the project checkout. Open the canvas with `servitor web`, submit a brief, and answer any clarifying questions. The proposal shows the spec, the criteria Servitor will verify, and the delivery branch. Approve the proposal to queue delivery. Servitor creates the Work, runs independent items concurrently, and advances the branch after combined verification. Revised proposals carry their own approved criteria.
+Start `servitor run` in the project checkout. Open the canvas with `servitor web`, submit a brief, and answer any clarifying questions. The proposal shows the spec, the criteria Servitor will verify, and the delivery branch. Approve the proposal to queue delivery. Servitor creates the Work, runs independent items concurrently, and advances the branch after combined verification. Revised proposals carry their own approved criteria. Keep the existing approval-driven interview entry point when you want that proposal and approval experience.
 
 Use `servitor telos delivery list` or the published spec on the canvas to inspect delivery status, the resulting commit, or a blocker. A completed delivery retains its evidence at the commit it verified.
 
-## Choose a provider per stage
+## Provider overrides in existing configuration
 
 Use the `providers` object to select a different adapter for each stage. The names resolve through [the project's provider directory](../README.md#providers).
 
@@ -34,7 +45,7 @@ Use the `providers` object to select a different adapter for each stage. The nam
 
 Set `provider` to supply a default for any omitted stage. A configuration with only `provider` uses that adapter throughout. Supply all four stage names when you omit the default. Testing and review each use their configured adapter for individual Work and for the combined candidate that gates delivery. For an approval-driven interview, Servitor uses the default provider when given and the planning provider otherwise. An explicit `telos interview start --provider NAME` overrides that choice for the interview.
 
-Servitor records the resolved stage names when it starts a batch and carries them into its Work workflows and planning retries. Changing a stage's effective provider after a batch starts revokes authorization for that delivery.
+Servitor records the stage providers when it starts a batch and carries them into its Work workflows and planning retries. For a selected artifact, provider edits apply to later subscriptions. A running batch keeps its pinned policies. Projects using `.servitor/actualization.json` retain the existing rule that changing a provider revokes authorization for the running batch.
 
 ## Single-spec delivery
 

@@ -54,8 +54,14 @@ sub read_rows {
 sub admissions {
     my $where = 'a.project=' . project();
     $where .= ' AND a.state IN (' . join(',',map { quote($_) } @_) . ')' if @_;
-    return @{read_rows("SELECT a.*,s.current_revision,s.title FROM delivery_admissions a
+    return @{read_rows("SELECT a.*,s.current_revision,s.title,
+        (SELECT p.sequence FROM publications p WHERE p.project=a.project AND p.admission=a.id) AS publication_sequence
+        FROM delivery_admissions a
         JOIN specs s ON s.id=a.spec_id WHERE $where ORDER BY a.seq;")};
+}
+sub admission_by_id {
+    return read_rows("SELECT a.*,s.current_revision,s.title FROM delivery_admissions a
+        JOIN specs s ON s.id=a.spec_id WHERE a.project=" . project() . ' AND a.id=' . quote($_[0]) . ';')->[0];
 }
 sub publication_events {
     my ($after,$through,$limit) = @_;

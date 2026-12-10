@@ -722,7 +722,7 @@ try {
     "--ref", "failure=Invalid structured provider result");
   const failedPlanningUrl = intentUrl + "#" + encodeURIComponent("workflow:" + planning.instance);
   const planningCount = () => intentCall("telos", "graph").nodes
-    .filter((node) => node.kind === "workflow" && node.id.startsWith("actualization-")).length;
+    .filter((node) => node.kind === "workflow" && node.delivery_role === "batch").length;
   await intentPage.setViewportSize({ width: 390, height: 520 });
   await intentPage.reload();
   await intentPage.getByRole("button", { name: "Open delivery workflow" }).click();

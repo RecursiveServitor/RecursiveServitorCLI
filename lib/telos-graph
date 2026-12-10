@@ -56,13 +56,15 @@ for my $w (rows('telos',"SELECT id,revision,current_revision,spec_id,spec_revisi
 }
 for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.state,
     (SELECT substr(ref,1,100) FROM instance_refs WHERE project=i.project AND instance=i.id AND name='title') title,
+    (SELECT ref FROM instance_refs WHERE project=i.project AND instance=i.id AND name='delivery_role') delivery_role,
     (SELECT substr(ref,1,120) FROM instance_refs WHERE project=i.project AND instance=i.id AND name='brief') brief
     FROM instances i WHERE project=$project ORDER BY started_at,id")) {
     my $id=$r->{id};
     my $kind=$r->{definition} eq 'telos-interview'?'interview':'workflow';
     my $state=$r->{definition} eq $TelosDelivery::definition && $r->{state} eq 'defining_work' ? 'queued' : $r->{state};
-    $state='waiting' if $r->{definition} eq 'telos-planned-work' && $state eq 'awaiting_inputs';
-    my $key=node("$kind:$id",$kind,$r->{title}//$r->{definition},$state,id=>$id,sequence=>$r->{sequence});
+    $state='waiting' if ($r->{definition} eq 'telos-planned-work' || ($r->{delivery_role}//'') eq 'work') && $state eq 'awaiting_inputs';
+    my $key=node("$kind:$id",$kind,$r->{title}//$r->{definition},$state,id=>$id,sequence=>$r->{sequence},
+        (defined $r->{delivery_role} ? (delivery_role=>$r->{delivery_role}) : ()));
     $instances{$id}=$key;
     if ($kind eq 'interview' || defined $r->{brief}) {
         node("brief:$id",'brief',$r->{brief}//$r->{title},'submitted',id=>$id,
@@ -202,7 +204,7 @@ if (defined $selected) {
         $record->{sessions}=[TelosInterview::rows('run','sessions',$id)];
     } elsif ($kind eq 'workflow') {
         ($record)=TelosInterview::rows('workflow','instance','show','--id',$id);
-        if ($record->{definition} eq $Actualization::parent || $record->{definition} eq $Actualization::child) {
+        if (Actualization::is_parent($record) || Actualization::is_child($record)) {
             my @history = TelosInterview::rows('workflow','transition','history','--id',$id);
             $record->{progress}=Actualization::all_refs($record,\@history);
             if (Actualization::planning_retryable($record,$history[-1])) {

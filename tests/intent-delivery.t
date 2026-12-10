@@ -10,6 +10,7 @@ use Test::More;
 use Time::HiRes qw(time sleep);
 
 my $cli = abs_path("$FindBin::Bin/../bin/servitor");
+my $renamed = $ENV{SERVITOR_RENAMED_DELIVERY};
 my $dir = tempdir(CLEANUP=>1);
 END { chdir '/' }
 local $ENV{XDG_STATE_HOME} = "$dir/state";
@@ -75,7 +76,7 @@ my $req=decode_json($line);
 my ($path)=map { $ARGV[$_+1] } grep { $ARGV[$_] eq '--output-last-message' } 0..$#ARGV;
 my ($visit,$refs,$work)=@$req{qw(visit refs work)};
 my %adapter = (assessing=>'prioritizer',planning=>'prioritizer',implementing=>'implementer',
-    testing=>'validator',reviewing=>'reviewer');
+    testing=>'validator',reviewing=>($ENV{SERVITOR_RENAMED_DELIVERY} ? 'copied-reviewer' : 'reviewer'));
 die "Wrong adapter for $visit: $ENV{SERVITOR_WORKER}" unless $ENV{SERVITOR_WORKER} =~ m{/\Q$adapter{$visit}\E\z};
 my ($outcome,$result)=('ok',{});
 if ($visit eq 'assessing') {
@@ -118,7 +119,7 @@ if ($visit eq 'assessing') {
 } elsif ($visit eq 'testing' || $visit eq 'reviewing') {
     die "Verifier lacks the prepublication boundary" unless $input =~ /delivery branch still points to its previous commit at this stage/;
     my $candidate=$refs->{candidate};
-    my @names=$req->{definition} eq 'telos-actualization' ? qw(alpha beta gamma) : ($work->{instructions});
+    my @names=($refs->{delivery_role}//'') eq 'batch' ? qw(alpha beta gamma) : ($work->{instructions});
     for my $name (@names) { system('git','cat-file','-e',"$candidate:$name.txt")==0 or die "Missing $name in candidate" }
     $result->{candidate}=$candidate;
     if ($visit eq 'testing') { $result->{report}='Verified candidate' }
@@ -131,7 +132,7 @@ MOCK
 chmod(0700,"$dir/at","$dir/codex")==2 or die $!;
 make_path('.servitor/providers');
 my %providers = (planning=>'prioritizer',implementation=>'implementer',testing=>'validator',review=>'reviewer');
-for my $provider (values %providers) {
+for my $provider (values %providers,'copied-reviewer') {
     put(".servitor/providers/$provider", <<'ALIAS');
 #!/bin/sh
 exec "$SERVITOR_BUILTIN_PROVIDERS/codex" "$@"
@@ -140,19 +141,38 @@ ALIAS
 }
 sub configure {
     my ($branch,%overrides)=@_;
+    if ($renamed) {
+        open my $source,'<:raw',"$FindBin::Bin/../workflows/telos-delivery.json" or die $!;
+        my $artifact = decode_json(do { local $/; <$source> });
+        $artifact->{id} = 'copied-campaign';
+        $artifact->{children}{work}{id} = 'copied-work';
+        $artifact->{subscriptions}[0]{prepare}{target} = "refs/heads/$branch";
+        $artifact->{policy}{states}{planning}{provider} = 'prioritizer';
+        $artifact->{policy}{states}{testing}{provider} = 'validator';
+        $artifact->{policy}{states}{reviewing}{provider} = $overrides{reviewer} // 'copied-reviewer';
+        my $work = $artifact->{children}{work}{policy}{states};
+        $work->{implementing}{provider} = 'implementer';
+        $work->{testing}{provider} = 'validator';
+        $work->{reviewing}{provider} = $overrides{reviewer} // 'copied-reviewer';
+        put('.servitor/copied-delivery.json',encode_json($artifact));
+        put('.servitor/workflows.json',encode_json({version=>1,workflows=>{campaign=>'.servitor/copied-delivery.json'}}));
+        return;
+    }
     put('.servitor/actualization.json',encode_json({
         mode=>'approved-specs',target=>"refs/heads/$branch",providers=>\%providers,parallel=>2,%overrides,
     }));
 }
 my @start = (qw(telos interview start --id intent --title Output --brief-file),"$dir/brief");
-configure('delivery',providers=>{%providers,review=>'missing-adapter'});
-ok(reject(@start),'unknown adapter in a stage is rejected before starting an interview');
-configure('delivery',providers=>{planning=>'prioritizer'});
-ok(reject(@start),'without a default every stage requires a provider');
-configure('delivery',providers=>{%providers,reveiw=>'reviewer'});
-ok(reject(@start),'unknown stage is rejected before starting an interview');
-configure('delivery',provider=>'prioritizer',providers=>{implementation=>'implementer',testing=>'validator',review=>'reviewer'});
-is(one(@start)->{revision},2,'stage overrides can inherit the default provider');
+unless ($renamed) {
+    configure('delivery',providers=>{%providers,review=>'missing-adapter'});
+    ok(reject(@start),'unknown adapter in a stage is rejected before starting an interview');
+    configure('delivery',providers=>{planning=>'prioritizer'});
+    ok(reject(@start),'without a default every stage requires a provider');
+    configure('delivery',providers=>{%providers,reveiw=>'reviewer'});
+    ok(reject(@start),'unknown stage is rejected before starting an interview');
+    configure('delivery',provider=>'prioritizer',providers=>{implementation=>'implementer',testing=>'validator',review=>'reviewer'});
+    is(one(@start)->{revision},2,'stage overrides can inherit the default provider');
+}
 configure('delivery');
 is(one(@start)->{revision},2,'map-only configuration preserves the same interview on replay');
 until_step(sub { interview()->{state} eq 'awaiting_answer' });
@@ -200,8 +220,24 @@ is_deeply([@$published_event{qw(subject criteria approval admission)}],
 is_deeply(one(@approve,$review->{draft_revision}),$approval,'approval replays after publication');
 ok(one(qw(telos graph --node),$spec_ref)->{delivery},'canvas detail exposes the durable admission');
 
+if ($renamed) {
+    local $ENV{PATH}="$dir/cut:$ENV{PATH}";
+    local @ENV{qw(SERVITOR_TEST_SQLITE SERVITOR_TEST_CUT SERVITOR_TEST_CUT_MARKER)} =
+        ($sqlite,'subscription_started',"$dir/subscription-cut");
+    for (1..12) {
+        open my $step,'-|',$cli,'step' or die $!;
+        1 while <$step>;
+        close $step;
+        last if -f "$dir/subscription-cut";
+    }
+    ok(-f "$dir/subscription-cut",'interrupted after the copied workflow started but before its subscription receipt');
+}
 until_step(sub { ($_[0]{event} // '') eq 'planning_requested' });
-configure('delivery',provider=>'prioritizer',providers=>{implementation=>'implementer',testing=>'validator',review=>'reviewer'});
+if ($renamed) {
+    configure('delivery',reviewer=>'reviewer');
+} else {
+    configure('delivery',provider=>'prioritizer',providers=>{implementation=>'implementer',testing=>'validator',review=>'reviewer'});
+}
 my $done=until_step(sub {
     my ($d)=rows(qw(telos delivery list));
     return $d if $d && $d->{state} eq 'delivered';
@@ -214,9 +250,20 @@ is($done->{source},$tip,'delivery receipt identifies the exact commit');
 is(git(qw(rev-parse HEAD)),$base,'delivery leaves the checkout branch in place');
 for my $name (qw(alpha beta gamma)) { is(git('show',"$tip:$name.txt"),$name,"combined result contains $name") }
 is(one(@obligation,$tip)->{status},'satisfied','approved criteria verified at the integrated source');
-my @parents=grep { $_->{definition} eq 'telos-actualization' } rows(qw(workflow instance list));
+my @parents=grep { ($_->{refs}{delivery_role}//'') eq 'batch' } rows(qw(workflow instance list));
 is(scalar @parents,1,'restart leaves exactly one batch');
-is_deeply(decode_json($parents[0]{refs}{providers}),\%providers,'the batch records all four provider selections');
+is(one(qw(project subscriptions))->{instance},$parents[0]{id},'default delivery starts through the publication subscription');
+if ($renamed) {
+    like($parents[0]{definition},qr/^copied-campaign-/,'the renamed definition owns the delivery');
+    my @children = grep { ($_->{refs}{parent}//'') eq $parents[0]{id} } rows(qw(workflow instance list));
+    is(scalar @children,3,'the renamed definition owns all planned work');
+    ok(!grep($_->{definition} !~ /^copied-work-/,@children),'the copy also selects its own child definition');
+    is(one(qw(project subscriptions))->{selection},'campaign','the copy uses an ordinary project subscription');
+    my ($action) = grep { $_->{data}{visit} eq 'reviewing' } rows(qw(action list --instance),$parents[0]{id});
+    is($action->{data}{provider},'copied-reviewer','the in-flight copy keeps its pinned review provider after an edit');
+} else {
+    is_deeply(decode_json($parents[0]{refs}{providers}),\%providers,'the batch records all four provider selections');
+}
 is(scalar rows(qw(telos spec list)),1,'restart leaves exactly one published spec');
 is(scalar rows(qw(telos delivery list)),1,'restart leaves exactly one admission');
 ok(reject(qw(telos obligation define --spec-id),$published->{id},qw(--revision 1 --id unreviewed --scope test --criterion extra)),
@@ -224,6 +271,12 @@ ok(reject(qw(telos obligation define --spec-id),$published->{id},qw(--revision 1
 is(interview()->{delivery}{source},$tip,'interview links to the delivered commit');
 one(qw(telos spec publish --title Imported --body-file),"$dir/brief");
 is(scalar rows(qw(telos delivery list)),1,'ordinary spec publication does not create an admission');
+if ($renamed) {
+    one('step') for 1..3;
+    is(scalar(grep { $_->{state} eq 'started' } rows(qw(project subscriptions))),1,'plain publication cannot start the copied delivery');
+    done_testing();
+    exit;
+}
 
 git(qw(update-ref refs/heads/delivery),git('commit-tree',"$tip^{tree}",'-p',$tip,'-m','External change'),$tip);
 one('step') for 1..3;
