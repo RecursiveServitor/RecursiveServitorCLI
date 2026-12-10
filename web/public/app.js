@@ -659,15 +659,20 @@ function renderInterview(n, s) {
     const buttons = el("div", null, "buttons");
     for (const action of s.actions) {
       if (action === "approve") {
-        buttons.append(btn("Approve this draft", () => submit({
-          url: "interviews/" + enc(s.id) + "/approve",
+        const url = "interviews/" + enc(s.id) + "/approve";
+        const approve = btn("Approve this draft", () => submit({
+          url,
           body: {
             operation_id: crypto.randomUUID(),
             expected: s.sequence,
             draft_revision: s.draft_revision,
           },
           id: s.id,
-        }), "primary"));
+        }), "primary");
+        approve.id = "approve-draft";
+        approve.dataset.approval = signature([project, url, s.sequence]);
+        updateApprovalButton(approve);
+        buttons.append(approve);
       } else {
         const label = action === "answer" ? "Answer" : "Request changes";
         buttons.append(btn(label, () => setComposer({
@@ -827,7 +832,20 @@ async function refreshDetail() {
     if (token === detailToken) notice(e.message);
   }
 }
-let submitting = false;
+let submitting = null;
+const acknowledgedApprovals = new Set();
+function updateApprovalButton(button = $("approve-draft")) {
+  if (!button) return;
+  const pending = submitting ?? read(sessionStorage, "pending", null);
+  const approval = button.dataset.approval;
+  const acknowledged = acknowledgedApprovals.has(approval);
+  const matches = pending && signature([project, pending.url, pending.body.expected]) === approval;
+  const busy = matches && !!submitting && !acknowledged;
+  button.disabled = !!pending || acknowledged;
+  button.setAttribute("aria-busy", String(!!busy));
+  button.textContent = acknowledged ? "Approval sent" : busy ? "Approving…"
+    : matches ? "Approval awaiting confirmation" : "Approve this draft";
+}
 function retryBar() {
   const pending = read(sessionStorage, "pending", null);
   if (!pending) return;
@@ -841,12 +859,17 @@ async function submit(item) {
     retryBar();
     return;
   }
-  submitting = true;
+  submitting = item;
   const projectAtSubmit = project;
   const selectionAtSubmit = selected;
   save(sessionStorage, "pending", item);
+  updateApprovalButton();
   try {
     await request(item.url, item.body);
+    if (item.url.endsWith("/approve")) {
+      acknowledgedApprovals.add(signature([projectAtSubmit, item.url, item.body.expected]));
+      updateApprovalButton();
+    }
     if (busy) await busy;
     if (project !== projectAtSubmit) return;
     if (item.archive) {
@@ -884,7 +907,8 @@ async function submit(item) {
       await refresh();
     } else retryBar();
   } finally {
-    submitting = false;
+    submitting = null;
+    updateApprovalButton();
   }
 }
 composer.onsubmit = async (e) => {

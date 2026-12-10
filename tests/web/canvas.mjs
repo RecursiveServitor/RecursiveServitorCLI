@@ -322,10 +322,34 @@ try {
   await page
     .getByText("+ Count from original due date.", { exact: true })
     .waitFor();
+  const approvals = [];
+  let releaseApproval;
+  const holdApproval = new Promise((resolve) => { releaseApproval = resolve; });
+  await page.route("**/approve", async (route) => {
+    approvals.push(route.request().postDataJSON());
+    if (approvals.length === 1) {
+      await holdApproval;
+      await route.abort("failed");
+    } else await route.continue();
+  });
+  const firstApproval = page.waitForRequest((request) => request.url().endsWith("/approve"));
   await page.getByRole("button", { name: "Approve this draft" }).click();
+  await firstApproval;
+  const approving = page.getByRole("button", { name: "Approving…" });
+  assert.ok(await approving.isDisabled());
+  assert.equal(await approving.getAttribute("aria-busy"), "true");
+  await approving.evaluate((button) => { button.click(); button.click(); });
+  releaseApproval();
+  const awaitingApproval = page.getByRole("button", { name: "Approval awaiting confirmation" });
+  await awaitingApproval.waitFor();
+  assert.ok(await awaitingApproval.isDisabled());
+  assert.equal(approvals.length, 1);
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
   await page.waitForFunction(() =>
     document.querySelector("#detail").textContent.includes("publishing"),
   );
+  assert.deepEqual(approvals, [approvals[0], approvals[0]]);
+  await page.unroute("**/approve");
   for (
     let i = 0;
     i < 30 &&
