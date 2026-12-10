@@ -66,3 +66,5 @@ See the [agent ergonomics plan](agent-ergonomics.md) for dispatch receipts, comm
 See the [tag-based role binding spec](roles-from-tags.md) for role selection, instruction pinning, and reassignment.
 
 See the [intent-to-delivery spec](intent-to-delivery.md) for automatic planning after proposal approval.
+
+See the [project workflows spec](project-workflows.md) for reusable delivery operations, publication subscriptions, and operator decisions in the canvas.
