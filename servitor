@@ -41,6 +41,7 @@ Usage: servitor COMMAND [options]
   project brief --file PATH
   project composer [--file PATH]
   project subscriptions
+  workflow check SELECTION [--probe STAGE [--refs-file PATH]]
   workspace list
   decision list [--subject REV] [--work REF]
   effect abandon --id ACTION --target TARGET --candidate REV --authority REF --reason TEXT
@@ -60,7 +61,7 @@ if ($command =~ /\A(?:-h|--help)\z/ || (@ARGV && $ARGV[0] eq '--help')) {
     print $help;
     exit;
 }
-$command .= ' ' . (shift(@ARGV) // '') if $command =~ /\A(?:action|event|workspace|effect|decision|actualization|project)\z/;
+$command .= ' ' . (shift(@ARGV) // '') if $command =~ /\A(?:action|event|workspace|effect|decision|actualization|project|workflow)\z/;
 my %options = (
     'decision list' => [qw(subject=s work=s json)],
     'effect abandon' => [qw(id=s target=s candidate=s authority=s reason=s)],
@@ -72,14 +73,14 @@ my %options = (
     'actualization retry' => [qw(instance=s)],
     'project brief' => [qw(file=s)],
     'project composer' => [qw(file=s json)],
-    'project subscriptions' => [],
+    'project subscriptions' => [], 'workflow check' => [qw(probe=s refs-file=s)],
     'action reassign' => [qw(expected-launch=s provider=s executor=s)],
     'action show' => [qw(json)], 'action history' => [qw(json)], 'event list' => [qw(after=s json)],
 );
 my %opt;
 die $help unless exists $options{$command}
     && GetOptionsFromArray(\@ARGV, \%opt, @{$options{$command}});
-my $takes_action = $command =~ /\Aaction (?:show|history|reassign)\z/;
+my $takes_action = $command eq 'workflow check' || $command =~ /\Aaction (?:show|history|reassign)\z/;
 my $arg = shift @ARGV if $takes_action;
 die $help if @ARGV || ($takes_action && !defined $arg);
 
@@ -1823,7 +1824,23 @@ sub drain_controller {
     return 130;
 }
 
-if ($command eq 'status') {
+if ($command eq 'workflow check') {
+    require WorkflowCheck;
+    my $report = eval {
+        die "--refs-file requires --probe\n" if defined $opt{'refs-file'} && !defined $opt{probe};
+        my $refs = defined $opt{'refs-file'} ? read_project_input($opt{'refs-file'}) : {};
+        die "Probe refs must be an object of string values\n" unless ref($refs) eq 'HASH'
+            && !grep { !defined || ref || index($_,"\0") >= 0 } values %$refs;
+        WorkflowCheck::checked($FindBin::Bin,$arg,$opt{probe},$refs,\&selected_policy);
+    };
+    if (!$report) {
+        my $error = $@;
+        chomp $error;
+        $report = {selection=>$arg,ok=>JSON::PP::false,error=>$error};
+    }
+    line($report);
+    exit($report->{ok} ? 0 : 1);
+} elsif ($command eq 'status') {
     line({paused => paused(), draining => drain_state() eq 'requested' ? 1 : 0, actions => [map { action_receipt($_) } @{actions("state NOT IN ('applied','superseded','recorded')")}]});
 } elsif ($command eq 'project subscriptions') {
     line($_) for ProjectWorkflows::receipts();

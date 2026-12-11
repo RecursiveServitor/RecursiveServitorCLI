@@ -12,6 +12,7 @@ use JSON::PP;
 
 my $help = <<'HELP';
 Usage: servitor workflow COMMAND [options]
+  check SELECTION [--probe STAGE [--refs-file PATH]]
   definition publish --id ID --expected REV --file PATH
   definition list
   definition show --id ID [--revision REV]
@@ -71,6 +72,9 @@ my %options = (
 if (@ARGV && ($ARGV[0] =~ /\A(?:-h|--help)\z/ || $ARGV[-1] eq '--help')) {
     print $help;
     exit;
+}
+if (@ARGV && $ARGV[0] eq 'check') {
+    exec "$FindBin::Bin/servitor",'workflow',@ARGV or die "Workflow check: $!\n";
 }
 if (@ARGV && $ARGV[0] eq 'retry') {
     shift @ARGV;

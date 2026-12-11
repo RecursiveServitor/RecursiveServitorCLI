@@ -365,6 +365,31 @@ Inspect publications with `servitor telos event list` and subscription outcomes 
 
 The [bundled delivery artifact](../workflows/telos-delivery.json) uses the same start mechanism. Its subscription binds the published spec revision and admission to the `telos.delivery` preparation operation. That operation checks the approval and target lane and supplies the source commit and gaps before the instance starts. The selected artifact supplies the parent and child definitions and stage policies. The subscription receipt links the publication to the batch even if the controller restarts between recording intent and acknowledging the start.
 
+## Check a workflow before submission
+
+```sh
+servitor workflow check quality
+servitor workflow check quality --probe auditing
+servitor workflow check quality --probe auditing --refs-file fixture.json
+```
+
+Pass a selection from `.servitor/workflows.json` or a bundled workflow name such as
+`builtin:telos-interview`. The check validates the workflow and child definitions,
+policy stages, transition bindings, required reference names, and adapter availability.
+It emits one JSON report and exits nonzero when a check fails.
+
+The optional startup probe runs one local executor with a synthetic visit in a
+disposable snapshot of a Git checkout. It requires Bubblewrap, Linux namespaces,
+and Node.js. The probe includes tracked and unignored working files, uses isolated
+Servitor state, and has no network access. A refs file can supply additional synthetic
+inputs as a JSON object of string values.
+
+The supported startup boundary is Servitor's Copilot SDK launcher. The probe
+exercises its actual result-contract reader, then stops before importing the SDK
+or launching Copilot. Each stage reports whether it was validated and whether its
+startup was exercised. A probe that stops early or uses a different adapter path
+reports that it did not reach the supported boundary.
+
 ## Workflow decisions
 
 Set `decision` on a stage to request operator input. The stage waits without allocating an executor. The request can carry a `subject_ref`, `prompt_ref`, and `preview_ref` that resolve from the workflow's pinned refs.
