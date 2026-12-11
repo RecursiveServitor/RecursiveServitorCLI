@@ -1062,7 +1062,11 @@ try {
       { key: batch, kind: "workflow", title: "Delivery batch", state: "executing" },
       { key: azure, kind: "workflow", title: "azure-cutover", state: azureState },
       { key: safety, kind: "workflow", title: "refresh-safety", state: "done" },
-      { key: review, kind: "workflow", title: "release-evidence", state: "waiting" },
+      { key: review, kind: "workflow", title: "release-evidence",
+        ...(azureState === "failed" ? {
+          state: "blocked", blocked_by: { key: azure, title: "azure-cutover" },
+          wait: { kind: "blocked", blockers: [{ key: azure, title: "azure-cutover" }] },
+        } : { state: "waiting" }) },
       { key: publish, kind: "workflow", title: "publish", state: "done" },
       { key: "activity:fixture-release", kind: "activity", title: "reviewing", state: "applied" },
       ...(showAudit ? [{ key: "workflow:audit", kind: "workflow", title: "Audit", state: "waiting" }] : []),
@@ -1084,6 +1088,7 @@ try {
   await prerequisitePage.goto(intentUrl + "#" + encodeURIComponent(review));
   const prereqs = prerequisitePage.locator('[data-connection-drawer="prerequisite"]');
   await prereqs.getByText("Prerequisites · 2", { exact: true }).waitFor();
+  await prerequisitePage.getByRole("button", { name: "Blocked by azure-cutover", exact: true }).waitFor();
   await prerequisitePage.setViewportSize({ width: 1280, height: 720 });
   await openCanvas(prerequisitePage);
   const bounds = await prerequisitePage.locator("#canvas-menu .menu-content").boundingBox();
@@ -1417,8 +1422,11 @@ try {
     ],
   } }));
   await historyPage.route("**/api/nodes/*", (route) => route.fulfill({ json: {
-    id: "fixture", revision: 1, body: "First approved revision",
+    id: "fixture", revision: 1, body: "First approved revision", actions: [],
   } }));
+  await historyPage.route("**/api/specs/fixture/revisions/*", (route) =>
+    route.fulfill({ json: { body: route.request().url().endsWith("/1")
+      ? "First approved revision" : "Second approved revision" } }));
   await historyPage.goto(intentUrl);
   const oldCard = historyPage.locator('.node[data-key=' + JSON.stringify(firstSpec) + ']');
   const currentCard = historyPage.locator('.node[data-key=' + JSON.stringify(nextSpec) + ']');
@@ -1427,12 +1435,20 @@ try {
   await historyPage.getByRole("button", { name: /Change Add a healer/ }).waitFor();
   const position = (card) => card.evaluate((node) => [node.style.left, node.style.top]);
   const originalPosition = await position(oldCard);
+  await oldCard.focus();
+  await oldCard.evaluate((node) => { window.originalSpecCard = node; });
   advanced = true;
   await currentCard.waitFor();
   assert.deepEqual(await position(currentCard), originalPosition);
+  assert.ok(await currentCard.evaluate((node) => node === window.originalSpecCard && node === document.activeElement));
   assert.equal(await oldCard.count(), 0);
   assert.equal(await historyPage.locator('.node[data-key="interview:a"]').count(), 0);
   await historyPage.locator('.node[data-key="interview:b"]').getByText(/Based on r1/).waitFor();
+  await historyPage.locator('.node[data-key="interview:b"]').press("Enter");
+  await historyPage.getByRole("button", { name: "Based on r1", exact: true }).waitFor();
+  await historyPage.getByRole("button", { name: "Current r2", exact: true }).waitFor();
+  await historyPage.getByText("Compare r1 with r2", { exact: true }).click();
+  await historyPage.locator("#panel .diff").getByText("+ Second approved revision", { exact: true }).waitFor();
   await historyPage.goto(intentUrl + "#" + encodeURIComponent(firstSpec));
   await historyPage.reload();
   await historyPage.locator("#panel").getByText("First approved revision", { exact: true }).waitFor();

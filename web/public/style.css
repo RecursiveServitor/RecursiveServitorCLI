@@ -607,6 +607,12 @@ aside {
   padding: 0 20px 24px;
   overflow-wrap: anywhere;
 }
+.wait-details {
+  margin-bottom: 12px;
+}
+.wait-details button {
+  margin: 0 6px 6px 0;
+}
 #canvas-overview {
   position: fixed;
   top: calc(var(--canvas-top) + 8px);

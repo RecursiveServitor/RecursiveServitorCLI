@@ -76,6 +76,8 @@ Poll visible interviews during assessing and publishing, with at most one snapsh
 
 **Needs you** opens the current operator decisions even when canvas activity is hidden. Opening an interview question or a decision with a single text action attaches that visit to the composer. Opening an approval shows the proposal or candidate in the details panel.
 
+The canvas distinguishes queued work, unfinished prerequisites, and failed or unresolved prerequisites. When several dependency paths lead to the same failure, Details links to the failure once. The **Prerequisites** drawer still shows the recorded direct relationships. An open change or delivery pinned to an older spec shows its base and the current revision. Open the comparison to load both exact revisions.
+
 The **Execution** section shows the current workflow stage, child tracks, and recorded attempt timing. It polls the selected run while the page is visible and keeps earlier output available by run and attempt. A quiet provider can show **No output received yet**. Provider adapters can publish operator-visible text by calling `"$SERVITOR_PROGRESS" "message"` during a scheduled attempt. Keep prompts, credentials, internal reasoning, and structured results out of this stream. Servitor stores up to 256 KiB per attempt in its local state directory and marks truncation. Progress reads require a run linked to the current project.
 
 ## Project identity and errors

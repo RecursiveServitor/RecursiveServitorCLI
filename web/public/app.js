@@ -157,11 +157,18 @@ function specRevisions(n) {
   return n.id ? graph.nodes.filter((v) => v.kind === "spec" && v.id === n.id)
     .sort((a, b) => b.revision - a.revision) : [n];
 }
-function olderSpec(n) {
+function pinnedSpec(n) {
   const ref = n.base_ref ?? (n.kind === "work" ? n.spec_ref : null) ?? (n.kind === "workflow"
-    ? graph.edges.find((edge) => edge.to === n.key && edge.relation === "spec")?.from : null);
+    ? n.spec_ref ?? graph.edges.find((edge) => edge.to === n.key && edge.relation === "spec")?.from : null);
   const pinned = index.get(ref);
-  return pinned?.kind === "spec" && pinned.state === "superseded" ? pinned : null;
+  return pinned?.kind === "spec" ? pinned : null;
+}
+function olderSpec(n) {
+  const pinned = pinnedSpec(n);
+  return pinned?.state === "superseded" ? pinned : null;
+}
+function specRevisionPath(n) {
+  return "specs/" + enc(n.id) + "/revisions/" + n.revision;
 }
 function proposalDisposition(n) {
   if (n.state === "published") {
@@ -660,14 +667,18 @@ function updateProgress(running, waiting) {
   }
   const counts = new Map();
   for (const key of tracks) {
-    const category = nodeCategory(index.get(key), running, waiting) || "pending";
-    counts.set(category, (counts.get(category) ?? 0) + 1);
+    const node = index.get(key);
+    const category = nodeCategory(node, running, waiting) || "pending";
+    const phase = category === "pending" && ["queued", "prerequisites"].includes(node.wait?.kind)
+      ? node.wait.kind : category;
+    counts.set(phase, (counts.get(phase) ?? 0) + 1);
   }
   const progress = $("flow-progress");
   progress.replaceChildren();
   progress.hidden = !tracks.size;
   for (const [category, label] of [
-    ["running", "Running"], ["pending", "Pending"],
+    ["running", "Running"], ["queued", "Queued"], ["prerequisites", "Waiting for prerequisites"],
+    ["pending", "Pending"],
     ["blocked", "Blocked"], ["completed", "Complete"], ["cancelled", "Cancelled"],
   ]) {
     const count = counts.get(category);
@@ -727,9 +738,12 @@ function updateDecisionList() {
   for (const row of rows.values()) row.remove();
   if (focused && rows.has(focused) && !toggle.hidden) toggle.focus();
 }
+const waitLabels = {
+  queued: "Queued", prerequisites: "Waiting for prerequisites", waiting_to_start: "Waiting to start",
+};
 function nodeStatus(n, running) {
   if (n.archived && n.kind !== "draft") return "Archived";
-  let status = readable(n.state);
+  let status = waitLabels[n.wait?.kind] ?? readable(n.state);
   if (running.has(n.key))
     status = n.kind === "interview" ? "Interpreter running"
       : n.kind === "workflow" ? "Running · " + readable(n.state) : "Running";
@@ -739,10 +753,14 @@ function nodeStatus(n, running) {
   else if (n.change && n.state === "publishing") status = "Publishing";
   if (n.kind === "draft") status = proposalDisposition(n);
   const recoveryState = n.recovery_state ?? n.state;
-  if (["recovery_queued", "recovery_running", "recovery_checkpoint"].includes(recoveryState)) status = "Investigating";
+  if (["recovery_queued", "recovery_running", "recovery_checkpoint"].includes(recoveryState)) status = "Investigating outcome";
   else if (recoveryState === "recovery_blocked") status = "Outcome unknown";
+  else if (recoveryState === "preparation_blocked") status = "Blocked preparing execution";
   else if (recoveryState === "failed") status = "Failed";
-  if (n.blocked_by) status = "Blocked by " + n.blocked_by.title;
+  if (n.blocked_by) {
+    const extra = (n.wait?.blockers?.length ?? 1) - 1;
+    status = "Blocked by " + n.blocked_by.title + (extra ? " +" + extra : "");
+  }
   if (n.decision) status = "Waiting for you";
   return status;
 }
@@ -784,18 +802,19 @@ function draw(arrange) {
   statuses = new Map(graph.nodes.map((n) => [n.key, nodeStatus(n, running)]));
   place();
   const container = $("nodes"),
-    existing = new Map([...container.children].map((n) => [n.dataset.key, n]));
+    existing = new Map([...container.children].map((n) => [n.dataset.positionKey, n]));
   const retryLayer = $("node-retries");
   const existingRetries = new Map([...retryLayer.children].map((b) => [b.dataset.node, b]));
   const retryPlaced = new Set();
   for (const k of shown) {
     const n = index.get(k),
       p = loc(k);
-    let b = existing.get(k);
-    existing.delete(k);
+    const identity = positionKey(k);
+    let b = existing.get(identity);
+    existing.delete(identity);
     if (!b) {
       b = el("button", null, "node");
-      b.dataset.key = k;
+      b.dataset.positionKey = identity;
       b.dataset.kind = n.kind;
       b.append(
         el("span", n.change ? "Change" : kindName[n.kind], "eyebrow"),
@@ -808,11 +827,12 @@ function draw(arrange) {
         b.append(port);
       }
       b.onclick = () => {
-        if (!muteClick) openNode(k);
+        if (!muteClick) openNode(b.dataset.key);
       };
       container.append(b);
       nodeResize.observe(b);
     }
+    if (b.dataset.key !== k) b.dataset.key = k;
     b.setAttribute("aria-current", String(k === selected));
     b.children[1].textContent = n.brief_title || n.title || kindName[n.kind];
     const active = highlighted.has(k);
@@ -823,7 +843,9 @@ function draw(arrange) {
     b.toggleAttribute("data-decision", !!n.decision);
     const basedOn = olderSpec(n);
     const revision = n.kind === "spec" && n.revision ? "r" + n.revision + " · " : "";
-    b.children[2].textContent = revision + status + (basedOn ? " · Based on r" + basedOn.revision : "");
+    const head = basedOn && index.get(specHeads.get(basedOn.id));
+    b.children[2].textContent = revision + status + (basedOn ? " · Based on r" + basedOn.revision : "") +
+      (head ? " · Current r" + head.revision : "");
     if (k === briefAnchor?.key || (n.change && "brief:" + n.id === briefAnchor?.key)) {
       p.x = briefAnchor.x - b.offsetWidth / 2;
       p.y = briefAnchor.y - b.offsetHeight / 2;
@@ -1237,6 +1259,58 @@ function revisionSources(revision) {
     approved: links.find((edge) => edge.relation === "approved as")?.from,
   };
 }
+function pinnedRevisionDetails(base, head) {
+  const section = el("section");
+  section.append(btn("Based on r" + base.revision, () => openNode(base.key)));
+  if (!head || head.key === base.key) return section;
+  section.append(" · ", btn("Current r" + head.revision, () => openNode(head.key)));
+  const result = el("div");
+  const compare = fold("Compare r" + base.revision + " with r" + head.revision, result);
+  compare.dataset.subjectHistory = "pinned-comparison";
+  compare.ontoggle = async () => {
+    if (!compare.open || result.childElementCount) return;
+    result.append(el("p", "Loading comparison…", "meta"));
+    try {
+      const [previous, latest] = await Promise.all([
+        request(specRevisionPath(base)), request(specRevisionPath(head)),
+      ]);
+      if (compare.isConnected) result.replaceChildren(diff(previous.body, latest.body));
+    } catch (error) {
+      if (compare.isConnected) {
+        result.replaceChildren(el("p", error.message), btn("Retry comparison", () => {
+          result.replaceChildren();
+          compare.ontoggle();
+        }));
+      }
+    }
+  };
+  section.append(compare);
+  return section;
+}
+function waitDetails(node, record) {
+  const wait = record.wait ?? node.wait;
+  const blockers = wait?.blockers ?? (record.blocked_by ? [record.blocked_by] : []);
+  const body = el("section", null, "wait-details");
+  if (blockers.length === 1) {
+    const [blocker] = blockers;
+    body.append(btn("Blocked by " + blocker.title, () => openNode(blocker.key, true)));
+  } else if (blockers.length) {
+    body.append(el("p", "Blocked by " + blockers.length + " prerequisites", "meta"));
+    const links = el("div", null, "buttons");
+    for (const blocker of blockers)
+      links.append(btn(blocker.title, () => openNode(blocker.key, true)));
+    body.append(links);
+  } else if (waitLabels[wait?.kind]) {
+    body.append(el("p", waitLabels[wait.kind], "meta"));
+    if (wait.reason) body.append(el("p", wait.reason));
+    if (wait.dispatch) body.append(btn("Open dispatch", () => openNode(wait.dispatch)));
+    if (node.kind === "work") {
+      for (const requirement of wait.prerequisites ?? [])
+        body.append(btn(requirement.title, () => openNode(requirement.key, true)));
+    }
+  }
+  return body.childElementCount ? body : null;
+}
 function revisionHistory(n, s) {
   const revisions = specRevisions(n);
   const content = el("div", null, "revision-history");
@@ -1268,7 +1342,7 @@ function revisionHistory(n, s) {
       if (!base) return;
       result.append(el("p", "Loading comparison…", "meta"));
       try {
-        const previous = await request("specs/" + enc(base.id) + "/revisions/" + base.revision);
+        const previous = await request(specRevisionPath(base));
         if (!select.isConnected || token !== comparisonToken) return;
         result.replaceChildren(el("p", "r" + base.revision + " → r" + n.revision, "meta"),
           diff(previous.body, s.body));
@@ -1397,8 +1471,9 @@ function renderInterview(n, s) {
 }
 function subjectDetail(n, s) {
   const box = el("div");
+  const wait = s.wait ?? n.wait;
   if (s.progress) {
-    box.append(el("p", readable(n.state), "meta"));
+    if (!wait) box.append(el("p", readable(n.state), "meta"));
     const failedRun = s.progress.failure && "run:" + s.progress.failure;
     const hasFailedRun = index.has(failedRun);
     for (const [label, value] of [
@@ -1428,7 +1503,7 @@ function subjectDetail(n, s) {
     box.append(el("p", "Base commit " + s.refs.base_commit.slice(0, 12), "meta"));
     return box;
   }
-  box.append(el("p", readable(n.state), "meta"));
+  if (!wait) box.append(el("p", readable(n.state), "meta"));
   if (n.kind === "work") {
     box.append(
       markdown(s.instructions),
@@ -1565,9 +1640,12 @@ async function refreshDetail() {
   if (!n) return;
   const token = ++detailToken;
   try {
+    const baseRevision = pinnedSpec(n);
+    const headRevision = baseRevision && index.get(specHeads.get(baseRevision.id));
+    const pinnedState = [baseRevision?.key, headRevision?.key];
     const historyState = n.kind === "spec" ? specRevisions(n).map((revision) => [revision, revisionSources(revision)])
       : n.change ? graph.nodes.filter((item) => item.kind === "draft" && item.id === n.id) : null;
-    const stamp = signature([n, connectionItems(n), historyState]);
+    const stamp = signature([n, connectionItems(n), historyState, pinnedState]);
     if (
       stamp === selectionStamp &&
       current &&
@@ -1580,7 +1658,7 @@ async function refreshDetail() {
     if (token !== detailToken || selected !== n.key) return;
     const neighbors = connectionItems(n);
     selectionStamp = stamp;
-    const sig = signature([s, n.state, historyState]);
+    const sig = signature([s, n.state, historyState, pinnedState]);
     const linksSig = signature(neighbors);
     const openDrawers = new Map(
       Array.from(detail.querySelectorAll("[data-connection-drawer]"),
@@ -1602,14 +1680,12 @@ async function refreshDetail() {
     detailSig = sig;
     current = s;
     $("kind").textContent = n.change ? "Change" : kindName[n.kind];
-    const baseRevision = olderSpec(n);
     $("subject-title").textContent = n.kind === "draft" ? "Proposed specification" : (n.brief_title || n.title);
     $("subject-title").hidden = false;
     detail.replaceChildren();
-    if (baseRevision) detail.append(btn("Based on r" + baseRevision.revision, () => openNode(baseRevision.key)));
-    if (s.blocked_by) {
-      detail.append(btn("Blocked by " + s.blocked_by.title, () => openNode(s.blocked_by.key)));
-    }
+    if (baseRevision) detail.append(pinnedRevisionDetails(baseRevision, headRevision));
+    const wait = waitDetails(n, s);
+    if (wait) detail.append(wait);
     if (s.retry) {
       const actions = el("div", null, "buttons");
       if (s.retry.reason) actions.append(el("p", s.retry.reason, "meta"));

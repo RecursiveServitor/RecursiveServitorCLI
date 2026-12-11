@@ -90,7 +90,9 @@ for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.sta
     }
 }
 for my $r (rows('workflow',"SELECT instance,name,ref FROM instance_refs WHERE project=$project AND (ref LIKE 'telos:spec:%' OR ref LIKE 'telos:work:%')")) {
-    edge($r->{ref},$instances{$r->{instance}},$r->{name});
+    my $key = $instances{$r->{instance}};
+    $nodes{$key}{spec_ref} = $r->{ref} if defined $key && $r->{name} eq 'spec';
+    edge($r->{ref},$key,$r->{name});
 }
 if (rows('workflow',"SELECT name FROM sqlite_master WHERE name='operator_decisions'")) {
     my $requests = 'operator_decisions';
@@ -143,6 +145,9 @@ for my $r (rows('workflow',"SELECT r.instance,r.ref FROM transition_refs r
 }
 # Derive proposal dispositions from the interview's recorded visits.
 my %interview_transitions;
+# Only draft detail needs this projection. Interview detail reads its own history.
+my $proposal_scope = !defined($selected) ? '' : $selected =~ /\Adraft:\d+:(.+)\z/s
+    ? ' AND t.instance=' . Runs::quote_sql($1) : ' AND 0';
 for my $row (rows('workflow',"SELECT t.instance,t.sequence,t.sequence-1 AS expected,t.operation_id,t.name,
     (SELECT json_group_object(name,CASE WHEN name='draft' AND NOT EXISTS (
         SELECT 1 FROM transitions a WHERE a.project=t.project AND a.instance=t.instance
@@ -152,7 +157,7 @@ for my $row (rows('workflow',"SELECT t.instance,t.sequence,t.sequence-1 AS expec
         AND name IN ('draft','obligations','candidate','release')) refs
     FROM transitions t JOIN instances i USING(project) WHERE t.project=$project
     AND i.id=t.instance AND i.definition='telos-interview' AND t.sequence<=i.sequence
-    AND t.name IN ('propose','request-changes','approve','publish') ORDER BY t.instance,t.sequence")) {
+    AND t.name IN ('propose','request-changes','approve','publish')$proposal_scope ORDER BY t.instance,t.sequence")) {
     next unless $interviews{$row->{instance}};
     $row->{refs}=JSON::PP->new->decode($row->{refs});
     push @{$interview_transitions{$row->{instance}}},$row;
@@ -242,6 +247,10 @@ for my $r (@actions) {
     $nodes{$key}{checkpoint} = $checkpoint if defined $checkpoint;
     my $instance_node = $nodes{$instances{$r->{instance}} // ''};
     my $current = $instance_node && $instance_node->{sequence} == $r->{sequence};
+    if ($current && $r->{state} eq 'queued') {
+        $instance_node->{dispatch_wait} = {kind=>'queued',dispatch=>$key,
+            (defined $r->{blocker} ? (reason=>$r->{blocker}) : ())};
+    }
     my $retry = WorkflowRecovery::descriptor({%$r,data=>{
         launch_id=>$launch,retry_token=>$token,archive=>$r->{archive},recovery=>$recovery}},$current);
     my $legacy_retry = $instance_node && $instance_node->{state} eq 'blocked'
@@ -254,7 +263,7 @@ for my $r (@actions) {
         $nodes{$key}{retry} = $retry;
         $instance_node->{retry} = $retry if $current || $legacy_retry;
     }
-    if ($current && $r->{state} =~ /\A(?:failed|recovery_.+)\z/) {
+    if ($current && $r->{state} =~ /\A(?:failed|preparation_blocked|recovery_.+)\z/) {
         $instance_node->{recovery_state} = $r->{state};
     }
     $instance_node->{retrying_prerequisite} = 1 if $previous && $instance_node && $instance_node->{state} !~ /\A(?:done|cancelled)\z/;
@@ -313,26 +322,73 @@ while (@runs) {
     }
 }
 delete @nodes{keys %recovery_runs};
-my @prerequisites = grep { $_->{relation} eq 'prerequisite' } @edges;
-my $changed;
-do {
-    $changed = 0;
-    for my $link (@prerequisites) {
-        my ($from,$to) = @nodes{@$link{qw(from to)}};
-        next unless $from && $to && $to->{state} eq 'waiting';
-        next unless $from->{blocked_by} || $from->{retrying_prerequisite}
-            || $from->{state} eq 'blocked' || ($from->{recovery_state} // '') =~ /\A(?:failed|recovery_.+)\z/;
-        $to->{state} = 'blocked';
-        $to->{blocked_by} = {key=>$from->{key},title=>$from->{title}};
-        $changed = 1;
-    }
-} while ($changed);
-for my $link (grep { $_->{relation} eq 'work' } @edges) {
-    my ($work,$delivery) = @nodes{@$link{qw(from to)}};
-    next unless $work && $delivery && $work->{kind} eq 'work' && $work->{state} eq 'open' && $delivery->{blocked_by};
-    $work->{blocked_by} = $delivery->{blocked_by};
+# Walk only through visits that are waiting for inputs. Keep each root once,
+# even when several recorded prerequisite paths lead to it.
+my (%dependents,%unfinished,%roots);
+for my $link (grep { $_->{relation} eq 'prerequisite' } @edges) {
+    my ($from,$to) = @nodes{@$link{qw(from to)}};
+    next unless $from && $to && $to->{state} eq 'waiting' && !$to->{terminal};
+    next if $from->{terminal} && !$from->{retrying_prerequisite}
+        && $from->{state} =~ /\A(?:done|accepted|completed|succeeded|delivered)\z/;
+    push @{$dependents{$from->{key}}},$to->{key};
+    push @{$unfinished{$to->{key}}},$from->{key};
 }
-delete $_->{retrying_prerequisite} for values %nodes;
+sub node_links {
+    return [map { {key=>$_,title=>$nodes{$_}{title}} } sort @_];
+}
+for my $key (sort keys %dependents) {
+    my $from = $nodes{$key};
+    my $state = $from->{recovery_state} // $from->{state};
+    next unless $from->{retrying_prerequisite}
+        || $state =~ /\A(?:failed|blocked|cancelled|rejected|preparation_blocked|recovery_.+)\z/;
+    my @queue = ($key);
+    my %visited = ($key=>1);
+    for my $visit (@queue) {
+        for my $to (@{$dependents{$visit} // []}) {
+            next if $visited{$to}++;
+            $roots{$to}{$key} = 1;
+            push @queue,$to;
+        }
+    }
+}
+for my $key (keys %unfinished) {
+    my $node = $nodes{$key};
+    my $wait = node_links(@{$unfinished{$key}});
+    if ($roots{$key}) {
+        my $blockers = node_links(keys %{$roots{$key}});
+        $node->{state} = 'blocked';
+        $node->{blocked_by} = $blockers->[0];
+        $node->{wait} = {kind=>'blocked',prerequisites=>$wait,blockers=>$blockers};
+    } else {
+        $node->{wait} = {kind=>'prerequisites',prerequisites=>$wait};
+    }
+}
+for my $node (values %nodes) {
+    next if $node->{terminal} || $node->{wait};
+    if ($node->{dispatch_wait}) {
+        $node->{wait} = $node->{dispatch_wait};
+    } elsif ($node->{state} eq 'queued') {
+        $node->{wait} = {kind=>'queued'};
+    } elsif ($node->{state} eq 'waiting' && ($node->{delivery_role} // '') eq 'work') {
+        $node->{wait} = {kind=>'waiting_to_start'};
+    }
+}
+my %work_visits;
+for my $link (grep { $_->{relation} eq 'work' || $_->{relation} eq 'implements through' } @edges) {
+    my ($a,$b) = @nodes{@$link{qw(from to)}};
+    next unless $a && $b;
+    my ($work,$delivery) = $a->{kind} eq 'work' ? ($a,$b) : ($b,$a);
+    next unless $work->{kind} eq 'work' && $work->{state} eq 'open'
+        && $delivery->{kind} eq 'workflow' && !$delivery->{terminal};
+    $work_visits{$work->{key}}{$delivery->{key}} = $delivery;
+}
+for my $key (keys %work_visits) {
+    my @visits = values %{$work_visits{$key}};
+    next unless @visits == 1 && $visits[0]{wait};
+    $nodes{$key}{wait} = $visits[0]{wait};
+    $nodes{$key}{blocked_by} = $visits[0]{blocked_by} if $visits[0]{blocked_by};
+}
+delete @{$_}{qw(retrying_prerequisite dispatch_wait)} for values %nodes;
 
 if (defined $selected) {
     my $n=$nodes{$selected};
@@ -375,6 +431,7 @@ if (defined $selected) {
     $record->{operator_decision}=$operator_decisions{$selected} if $operator_decisions{$selected};
     $record->{retry}=$n->{retry} if $n->{retry};
     $record->{blocked_by}=$n->{blocked_by} if $n->{blocked_by};
+    $record->{wait}=$n->{wait} if $n->{wait};
     print encode_json($record),"\n";
 } else {
     my @visible=grep { exists $nodes{$_->{from}} && exists $nodes{$_->{to}} } @edges;
