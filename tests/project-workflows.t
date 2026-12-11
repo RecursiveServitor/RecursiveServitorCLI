@@ -2,6 +2,8 @@
 use strict;
 use warnings;
 use Cwd qw(abs_path);
+use Digest::SHA qw(sha256_hex);
+use Fcntl qw(:flock);
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
 use FindBin;
@@ -177,6 +179,23 @@ is(one(qw(workflow instance show --id intake))->{state},'published','bundled int
 my $catalog = one(qw(project composer));
 my ($trigger) = @{$catalog->{triggers}};
 my %submission = map { $_=>$trigger->{$_} } qw(selection trigger revision);
+my $lock_dir = "$dir/state/servitor/servitor/" . sha256_hex("dir:$dir");
+open my $lock, '>>', "$lock_dir/controller.lock" or die $!;
+flock($lock, LOCK_EX) or die $!;
+put('locked-composer.json',encode_json({%submission,operation_id=>'wait-for-controller',text=>'Wait for the controller step.'}));
+my $pid = open my $submission_pipe, '-|';
+die "Fork composer submission: $!" unless defined $pid;
+unless ($pid) {
+    close $lock or die $!;
+    exec $cli,qw(project composer --file locked-composer.json) or die $!;
+}
+select undef,undef,undef,0.4;
+close $lock or die $!;
+my $line = <$submission_pipe>;
+ok(close($submission_pipe) && defined $line,'composer waits for a controller step and acknowledges the submission');
+my $waiting = defined($line) ? decode_json($line) : {};
+is($waiting->{operation_id},'wait-for-controller','lock contention preserves the submission ID');
+
 my $text = "  Recover the composer draft.\n";
 put('composer.json',encode_json({%submission,operation_id=>'interrupted-start',text=>$text}));
 my @submit = qw(project composer --file composer.json);
