@@ -817,7 +817,7 @@ try {
   assert.ok(await pendingImplementation.isDisabled());
   await deliveryPage.reload();
   await retrySubmission(deliveryPage);
-  await deliveryPage.locator('#nodes [data-kind="workflow"]').getByText("queued", { exact: true }).waitFor();
+  await deliveryPage.locator('#nodes [data-kind="workflow"]').getByText("Queued", { exact: true }).waitFor();
   await deliveryPage.locator("#panel").getByRole("heading", { name: "Delivery branch" }).waitFor();
   assert.equal(await deliveryPage.locator('#nodes [data-kind="workflow"]').count(), 1);
   await deliveryPage.close();
