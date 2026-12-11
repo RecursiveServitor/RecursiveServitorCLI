@@ -194,13 +194,12 @@ sub check_removal {
     owned();
     my $head = git('-C',$tree,'rev-parse','HEAD');
     die "Task commit has no retained branch or tag\n" unless retained($head);
-    my $dirty = git('-C',$tree,'status','--porcelain','--untracked-files=all','--ignored');
-    unless (length $dirty) {
+    my $dirty = git('-C',$tree,'status','--porcelain','--untracked-files=normal','--ignored');
+    # Ignored output is disposable. Only tracked or unignored edits need a snapshot check.
+    unless (grep { !/^!! / } split /\n/, $dirty) {
         die "Checkpoint has no retained branch or tag\n" unless retained($m->{revision});
-        return 0;
+        return length($dirty) ? 1 : 0;
     }
-    die "Task contains ignored local files in $tree\n"
-        if length git('-C',$tree,'ls-files','--others','--ignored','--exclude-standard','-z');
     my $revision = $m->{revision};
     die "Task has unretained edits\n" unless retained($revision);
     my $saved = git('rev-parse',"$revision^{tree}");

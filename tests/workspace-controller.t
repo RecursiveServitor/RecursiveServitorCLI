@@ -80,14 +80,16 @@ for (1..80) {
 is(one(qw(workflow instance show --id instance))->{state},'waiting','successor receives both executor and child edits');
 my @actions=rows(qw(action list --instance instance));
 is($actions[-1]{data}{cwd},$cwd,'sequential visits have the same on-disk workspace');
-put('.git/info/exclude',"retained-local.txt\n");
-put("$cwd/retained-local.txt",'local state');
+put('.git/info/exclude',"node_modules/\n");
+mkdir "$cwd/node_modules" or die $!;
+put("$cwd/node_modules/generated.js",'generated dependency');
+put("$cwd/retained-local.txt",'uncommitted source');
 my $ev=one(qw(telos evidence list --work-id),$work->{id});
 one(qw(telos work accept --id),$work->{id},qw(--expected 1 --evidence),$ev->{id},qw(--rationale-file md));
 is(step()->{event},'workspace_remove_requested','accepted task requests cleanup while its workflow is active');
 my $blocked = step();
 is($blocked->{event},'blocked','the controller reports the first cleanup failure');
-like($blocked->{detail},qr/Task contains ignored local files in \Q$cwd\E/,'blocker locates the protected workspace');
+like($blocked->{detail},qr/Task has (?:unretained edits|edits outside the retained checkpoint)/,'cleanup still blocks on unretained source');
 is(one(qw(workspace list))->{blocker},$blocked->{detail},'cleanup blocker remains inspectable');
 
 sub cleanup_due {
@@ -96,13 +98,14 @@ sub cleanup_due {
 }
 cleanup_due();
 isnt(step()->{event}//'','blocked','the same failure does not emit another event');
-ok(-f "$cwd/retained-local.txt",'cleanup preserves the ignored file');
+ok(-f "$cwd/retained-local.txt",'cleanup preserves the uncommitted source');
 unlink "$cwd/retained-local.txt" or die $!;
 step();
 ok(-d $cwd,'an unchanged blocker backs off before retrying cleanup');
 cleanup_due();
-is(step()->{event},'workspace_removed','cleanup recovers once the required files are moved');
-ok(!-e $cwd,'cleanup removes the workspace while the workflow remains active');
+ok(-f "$cwd/node_modules/generated.js",'ignored build output still exists before cleanup');
+is(step()->{event},'workspace_removed','cleanup succeeds with ignored output once unretained source is removed');
+ok(!-e $cwd,'cleanup removes the workspace and its ignored output while the workflow remains active');
 my $receipt = one(qw(workspace list));
 is($receipt->{state},'removed','cleanup receipt is durable');
 is($receipt->{blocker},undef,'successful cleanup clears the blocker');
