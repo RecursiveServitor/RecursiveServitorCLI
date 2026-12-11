@@ -1156,7 +1156,7 @@ scenario("composer-workflow-triggers-and-draft-routing", async ({ ctx, dir, env,
     assert.equal(payload.selection, selection);
     assert.equal(payload.spec, `telos:spec:${spec.id}:1`);
     await page.locator("#notice").getByText("Submission awaiting acknowledgement.", { exact: false }).waitFor();
-    assert.equal(call("workflow", "instance", "list").length, 1);
+    assert.equal(call("workflow", "instance", "list").length, 0);
     const graph = await (await page.request.get(url + "/api/graph")).json();
     const headers = { Origin: url, "X-Servitor-Project": graph.project };
     if (renamed) {
@@ -1169,7 +1169,10 @@ scenario("composer-workflow-triggers-and-draft-routing", async ({ ctx, dir, env,
     }
     await page.unroute("**/api/composer", loseReceipt);
     await retrySubmission(page);
+    await page.locator("#notice").getByText("Submission queued.", { exact: true }).waitFor();
     await page.waitForFunction(() => location.hash.startsWith("#workflow"));
+    await page.getByText("Waiting for the controller to start this workflow.", { exact: true }).waitFor();
+    assert.equal(call("step")[0].event, "composer_started");
     const instances = call("workflow", "instance", "list");
     assert.equal(instances.length, 1);
     const [instance] = call("workflow", "instance", "show", "--id", instances[0].id);

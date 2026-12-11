@@ -76,4 +76,10 @@ CREATE TABLE IF NOT EXISTS workflow_composer_starts (
     inputs TEXT NOT NULL,
     PRIMARY KEY(project,operation)
 );
-PRAGMA user_version=6;
+ALTER TABLE workflow_composer_starts ADD COLUMN definitions TEXT;
+ALTER TABLE workflow_composer_starts ADD COLUMN state TEXT NOT NULL DEFAULT 'queued'
+    CHECK(state IN ('queued','started','blocked'));
+ALTER TABLE workflow_composer_starts ADD COLUMN error TEXT;
+ALTER TABLE workflow_composer_starts ADD COLUMN retry_at INTEGER;
+CREATE INDEX workflow_composer_queue ON workflow_composer_starts(project,state,retry_at);
+PRAGMA user_version=7;

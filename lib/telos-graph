@@ -55,6 +55,17 @@ for my $w (rows('telos',"SELECT id,revision,current_revision,spec_id,spec_revisi
     edge("telos:spec:$w->{spec_id}:$w->{spec_revision}",$key,'derived work');
     edge("telos:work:$w->{id}:".($w->{revision}-1),$key,'revised') if $w->{revision}>1;
 }
+my ($controller_schema) = rows('servitor','PRAGMA user_version;');
+if (($controller_schema->{user_version} // 0) >= 7) {
+    for my $r (rows('servitor',"SELECT instance,definition,state,error,
+            substr(ltrim(json_extract(request,'\$.text'),char(9)||char(10)||char(13)||' '),1,100) summary
+        FROM workflow_composer_starts WHERE project=$project AND state IN ('queued','blocked')")) {
+        my ($title) = ($r->{summary} // '') =~ /\A([^\r\n]+)/;
+        node("workflow:$r->{instance}",'workflow',$title || 'Workflow submission',$r->{state},
+            id=>$r->{instance},definition=>$r->{definition},composer_pending=>JSON::PP::true,
+            (defined $r->{error} ? (composer_error=>$r->{error}) : ()));
+    }
+}
 for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.state,s.terminal,i.started_at,
     coalesce((SELECT applied_at FROM transitions WHERE project=i.project AND instance=i.id
         AND sequence=i.sequence),i.started_at) AS stage_started_at,
@@ -409,7 +420,7 @@ if (defined $selected) {
     } elsif ($kind eq 'run') {
         ($record)=TelosInterview::rows('run','show',$id);
         $record->{sessions}=[TelosInterview::rows('run','sessions',$id)];
-    } elsif ($kind eq 'workflow') {
+    } elsif ($kind eq 'workflow' && !$n->{composer_pending}) {
         ($record)=TelosInterview::rows('workflow','instance','show','--id',$id);
         if (Actualization::is_parent($record) || Actualization::is_child($record)) {
             my @history = TelosInterview::rows('workflow','transition','history','--id',$id);

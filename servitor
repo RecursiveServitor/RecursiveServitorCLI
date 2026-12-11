@@ -13,7 +13,6 @@ use IO::Handle;
 use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
 use JSON::PP;
 use POSIX qw(WNOHANG);
-use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 use ProjectScope;
 use ProjectWorkflows ();
 use Runs;
@@ -169,16 +168,6 @@ sub try_lock {
     return 1 if flock($fh, LOCK_EX | LOCK_NB);
     return 0 if $! == EAGAIN || $! == EWOULDBLOCK;
     die "Controller lock: $!\n";
-}
-
-sub wait_for_controller_lock {
-    my ($lock) = @_;
-    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 3;
-    while (!try_lock($lock)) {
-        return 0 if clock_gettime(CLOCK_MONOTONIC) >= $deadline;
-        Time::HiRes::sleep(0.05);
-    }
-    return 1;
 }
 
 sub scheduled_run_exists {
@@ -340,7 +329,7 @@ sub read_project_input {
     open $fh,'<:raw',$path or die "$path: $!\n" if $path ne '-';
     return decode_json(do { local $/; <$fh> // '' });
 }
-sub start_project_composer {
+sub submit_project_composer {
     my $request = read_project_input($opt{file});
     my %allowed = map { $_=>1 } qw(operation_id selection trigger revision text spec);
     ProjectWorkflows::composer_error(68,'Invalid composer submission.') unless ref($request) eq 'HASH'
@@ -350,7 +339,7 @@ sub start_project_composer {
         && ($request->{revision}//'') =~ /\A[a-f0-9]{64}\z/
         && TelosObligations::text($request->{text})
         && (!exists $request->{spec} || ($request->{spec}//'') =~ /\Atelos:spec:[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}:[1-9][0-9]{0,14}\z/);
-    return ProjectWorkflows::start_composer($request,\&selected_policy);
+    return ProjectWorkflows::submit_composer($request,\&selected_policy);
 }
 sub start_project_brief {
     my $brief = read_project_input($opt{file} // die "Supply --file PATH\n");
@@ -1743,6 +1732,8 @@ sub step {
     return {status=>'drained', paused=>1} if $drain eq 'completed';
     return drain_step($lock) if $drain eq 'requested';
     return {status=>'cancelled'} if $drain_only;
+    my $composer = ProjectWorkflows::reconcile_composer();
+    return $composer if $composer;
     my $active = actions("state NOT IN ('applied','superseded','recorded') AND (retry_at IS NULL OR retry_at<=unixepoch())");
     for my $action (grep { !defined $_->{retry_at} } @$active) {
         my $result = advance_one($action,$lock);
@@ -1865,14 +1856,14 @@ if ($command eq 'status') {
     my $where = $command eq 'action history' ? 'action=' . sql_text($arg) : "sequence>$cursor";
     line($_) for @{events($where)};
 } else {
-    StateDB::init($db,"$FindBin::Bin/lib/servitor.sql",6);
+    StateDB::init($db,"$FindBin::Bin/lib/servitor.sql",7,1);
+    if ($command eq 'project composer') { line(submit_project_composer()); exit }
     make_path($directory);
     exit drain_controller() if $command eq 'drain';
     if ($command eq 'pause' || $command eq 'resume' || $command =~ /^effect / || $command eq 'action archive'
-        || $command eq 'action retry' || $command eq 'action reassign' || $command eq 'actualization retry' || $command =~ /^project (?:brief|composer)$/) {
+        || $command eq 'action retry' || $command eq 'action reassign' || $command eq 'actualization retry' || $command eq 'project brief') {
         my $lock = project_lock('controller');
-        my $locked = $command eq 'project composer' ? wait_for_controller_lock($lock) : try_lock($lock);
-        unless ($locked) { print STDERR "Controller step in progress\n"; exit 75 }
+        unless (try_lock($lock)) { print STDERR "Controller step in progress\n"; exit 75 }
         if ($command =~ /^effect /) { line(resolve_effect()); exit }
         if ($command eq 'action archive') { line(archive_interview()); exit }
         if ($command eq 'action retry') { line(retry_action()); exit }
@@ -1883,7 +1874,6 @@ if ($command eq 'status') {
             exit;
         }
         if ($command eq 'project brief') { line(start_project_brief()); exit }
-        if ($command eq 'project composer') { line(start_project_composer()); exit }
         my $pause = $command eq 'pause' ? 1 : 0;
         set_paused($pause, $pause ? '' : "DELETE FROM controller_drain WHERE project=$project;");
         line({paused => $pause});

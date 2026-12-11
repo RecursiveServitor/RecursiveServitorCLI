@@ -2,6 +2,7 @@ package StateDB;
 
 use strict;
 use warnings;
+use Fcntl qw(LOCK_EX);
 use File::Path qw(make_path);
 use File::Temp ();
 use JSON::PP qw(decode_json);
@@ -46,12 +47,19 @@ sub transaction {
 }
 
 sub init {
-    my ($db, $schema_path, $target) = @_;
+    my ($db, $schema_path, $target, $serialize) = @_;
     $target //= 1;
     my $version = -f $db ? query($db, 'PRAGMA user_version;', 1)->[0]{user_version} : 0;
     return if $version == $target;
-    die "$db: unsupported schema version $version\n" if $version < 0 || $version > $target;
     make_path($Runs::dir);
+    my $lock;
+    if ($serialize) {
+        open $lock, '>>', "$db.schema.lock" or die "Schema lock: $!\n";
+        flock($lock, LOCK_EX) or die "Schema lock: $!\n";
+        $version = -f $db ? query($db, 'PRAGMA user_version;', 1)->[0]{user_version} : 0;
+        return if $version == $target;
+    }
+    die "$db: unsupported schema version $version\n" if $version < 0 || $version > $target;
     open my $fh, '<', $schema_path or die "$schema_path: $!\n";
     local $/;
     StateDB::transaction($db, <$fh>);

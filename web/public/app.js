@@ -1599,6 +1599,10 @@ function renderInterview(n, s) {
 function subjectDetail(n, s) {
   const box = el("div");
   const wait = s.wait ?? n.wait;
+  if (s.composer_pending) {
+    box.append(el("p", s.composer_error ?? "Waiting for the controller to start this workflow.", "meta"));
+    return box;
+  }
   if (s.progress) {
     if (!wait) box.append(el("p", readable(n.state), "meta"));
     const failedRun = s.progress.failure && "run:" + s.progress.failure;
@@ -2028,7 +2032,10 @@ async function submit(item) {
       }
     }
     notice(item.workflowRetry ? "Retry queued." : item.planningRetry ? "Planning retry queued."
-      : item.url === "implementations" ? "Implementation queued." : prior ? "Submission confirmed." : "");
+      : item.url === "implementations" ? "Implementation queued."
+      : item.url === "composer" && receipt.state === "queued" ? "Submission queued."
+      : item.url === "composer" && receipt.state === "blocked" ? "Workflow start blocked."
+      : prior ? "Submission confirmed." : "");
     // The write is acknowledged. A slow read should never hold the submit lock.
     releaseSubmission(item);
     if (busy) await busy;

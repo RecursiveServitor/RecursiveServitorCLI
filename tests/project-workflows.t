@@ -179,36 +179,40 @@ is(one(qw(workflow instance show --id intake))->{state},'published','bundled int
 my $catalog = one(qw(project composer));
 my ($trigger) = @{$catalog->{triggers}};
 my %submission = map { $_=>$trigger->{$_} } qw(selection trigger revision);
+one('pause');
 my $lock_dir = "$dir/state/servitor/servitor/" . sha256_hex("dir:$dir");
 open my $lock, '>>', "$lock_dir/controller.lock" or die $!;
 flock($lock, LOCK_EX) or die $!;
-put('locked-composer.json',encode_json({%submission,operation_id=>'wait-for-controller',text=>'Wait for the controller step.'}));
-my $pid = open my $submission_pipe, '-|';
-die "Fork composer submission: $!" unless defined $pid;
-unless ($pid) {
-    close $lock or die $!;
-    exec $cli,qw(project composer --file locked-composer.json) or die $!;
-}
-select undef,undef,undef,0.4;
-close $lock or die $!;
-my $line = <$submission_pipe>;
-ok(close($submission_pipe) && defined $line,'composer waits for a controller step and acknowledges the submission');
-my $waiting = defined($line) ? decode_json($line) : {};
-is($waiting->{operation_id},'wait-for-controller','lock contention preserves the submission ID');
-
 my $text = "  Recover the composer draft.\n";
 put('composer.json',encode_json({%submission,operation_id=>'interrupted-start',text=>$text}));
 my @submit = qw(project composer --file composer.json);
-my $workflow_db = "$dir/state/servitor/workflow.sqlite3";
 my $prior_count = scalar rows(qw(workflow instance list));
+my $queued = one(@submit);
+is($queued->{state},'queued','a paused project accepts a submission while the controller lock is held');
+is_deeply(one(@submit),$queued,'duplicate submission returns the same queued receipt');
+is(scalar rows(qw(workflow instance list)),$prior_count,'acceptance does not create an instance');
+close $lock or die $!;
+
+my $workflow_db = "$dir/state/servitor/workflow.sqlite3";
+my $servitor_db = "$dir/state/servitor/servitor.sqlite3";
 is(system($sqlite,$workflow_db,"CREATE TRIGGER cut_composer_start BEFORE INSERT ON instances BEGIN
     SELECT RAISE(ABORT, 'fixture interruption'); END;"),0,'arm an interruption at the workflow write');
-ok(reject(@submit),'composer stops after recording intent when the workflow write fails');
+is(one('step')->{event},'composer_start_blocked','controller reports a failed start independently of the accepted request');
+is(one(@submit)->{state},'blocked','the accepted receipt remains inspectable after a failed start');
 is(scalar rows(qw(workflow instance list)),$prior_count,'no instance exists after the interrupted write');
 is(system($sqlite,$workflow_db,'DROP TRIGGER cut_composer_start;'),0,'restore the workflow write');
 put('.servitor/workflows.json','{"version":1}');
-my $recovered = one(@submit);
-is_deeply(one(@submit),$recovered,'retry recovers the pinned composer start after its selection is removed');
+is(system($sqlite,$servitor_db,"UPDATE workflow_composer_starts SET retry_at=0;"),0,'make the controller retry due');
+my $started_composer = one('step');
+is($started_composer->{event},'composer_started','step creates the pinned workflow after its selection is removed');
+is($started_composer->{instance},$queued->{id},'step uses the acknowledged instance ID');
+is(one('status')->{paused},1,'creating the workflow preserves the dispatch pause');
+is(scalar rows(qw(action list --instance),$queued->{id}),0,'a paused step creates the instance without dispatching it');
+is_deeply(one(@submit),{%$queued,state=>'started'},'retry observes the same receipt after the controller starts the workflow');
 is(scalar rows(qw(workflow instance list)),$prior_count+1,'the interrupted operation starts exactly once');
-is(one(qw(workflow instance show --id),$recovered->{id})->{refs}{brief},$text,'retry retains the exact pinned draft');
+is(one(qw(workflow instance show --id),$queued->{id})->{refs}{brief},$text,'the workflow retains the exact pinned draft');
+
+is(system($sqlite,$servitor_db,"UPDATE workflow_composer_starts SET state='queued';"),0,'simulate losing the completion receipt after workflow creation');
+is(one('step')->{instance},$queued->{id},'controller can replay the workflow start');
+is(scalar rows(qw(workflow instance list)),$prior_count+1,'replay after workflow creation cannot start a second instance');
 done_testing();

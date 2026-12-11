@@ -147,20 +147,23 @@ sub delivery_selection {
     return $delivery[0];
 }
 
-sub install {
-    my ($artifact) = @_;
-    my $definition = $artifact->{id} . '-' . substr(sha256_hex($json->encode($artifact->{definition})),0,24);
-    my $file = TelosInterview::refs_file($artifact->{definition});
-    TelosInterview::install_definition($definition,1,$file->filename);
-    return $definition;
+sub install_definition {
+    my ($id,$definition) = @_;
+    my $file = TelosInterview::refs_file($definition);
+    TelosInterview::install_definition($id,1,$file->filename);
 }
 
 sub configured_policy {
-    my ($artifact,$validate) = @_;
-    my $definition = install($artifact);
+    my ($artifact,$validate,$definitions) = @_;
+    my $definition = $artifact->{id} . '-' . substr(sha256_hex($json->encode($artifact->{definition})),0,24);
+    if ($definitions) {
+        $definitions->{$definition} = $artifact->{definition};
+    } else {
+        install_definition($definition,$artifact->{definition});
+    }
     my $policy = $validate->($definition,$artifact->{policy});
     for my $name (sort keys %{$artifact->{children} // {}}) {
-        my $child = configured_policy($artifact->{children}{$name},$validate);
+        my $child = configured_policy($artifact->{children}{$name},$validate,$definitions);
         $policy->{children}{$name} = $child;
     }
     return $policy;
@@ -270,13 +273,17 @@ sub composer_error {
     die "$message\n";
 }
 
-sub start_composer {
+sub composer_record {
+    my ($where) = @_;
+    return StateDB::query($db,"SELECT * FROM workflow_composer_starts WHERE $where;",1)->[0];
+}
+
+sub submit_composer {
     my ($request,$validate) = @_;
     my $project = project();
     my $operation = quote($request->{operation_id});
-    my $input = payload($request);
-    my ($record) = @{StateDB::query($db,"SELECT * FROM workflow_composer_starts
-        WHERE project=$project AND operation=$operation;",1)};
+    my $where = "project=$project AND operation=$operation";
+    my $record = composer_record($where);
     unless ($record) {
         my ($registry,$entries);
         unless (eval { $registry = runtime_configuration(); (undef,$entries) = composer_configuration($registry); 1 }) {
@@ -308,22 +315,53 @@ sub start_composer {
                 if $bound{'spec.obligations'};
         }
         my %refs = map { $_=>$fields{$entry->{inputs}{$_}} } grep { exists $fields{$entry->{inputs}{$_}} } keys %{$entry->{inputs}};
-        my $policy = configured_policy($entry->{artifact},$validate);
-        my $definition = $policy->{definition};
-        my $instance = 'composer-' . sha256_hex($json->encode($request->{operation_id}));
-        activate($registry,$validate);
-        StateDB::transaction($db,"INSERT INTO instance_policy VALUES($project," . quote($instance) . ',' . payload($policy) . ");
-            INSERT INTO workflow_composer_starts VALUES($project,$operation," . quote($instance) . ',' . quote($definition) . ",$input," . payload(\%refs) . ');');
-        my $characters = JSON::PP->new->canonical;
-        $record = {instance=>$instance,definition=>$definition,request=>$characters->encode($request),inputs=>$characters->encode(\%refs)};
+        my %definitions;
+        my $policy = configured_policy($entry->{artifact},$validate,\%definitions);
+        my $instance = quote('composer-' . sha256_hex($json->encode($request->{operation_id})));
+        my $values = join(',', $project, $operation, $instance, quote($policy->{definition}),
+            payload($request), payload(\%refs), payload(\%definitions));
+        StateDB::transaction($db,"INSERT INTO workflow_composer_starts(project,operation,instance,definition,request,inputs,definitions)
+            VALUES($values) ON CONFLICT(project,operation) DO NOTHING;
+            INSERT INTO instance_policy SELECT $project,$instance," . payload($policy) . " WHERE changes()=1;");
+        $record = composer_record($where);
     }
     composer_error(69,'This submission ID has already been used with a different destination or draft.')
         unless JSON::PP->new->canonical->encode($request) eq $record->{request};
-    my $file = TelosInterview::refs_file(JSON::PP->new->decode($record->{inputs}));
-    TelosInterview::rows('workflow','instance','start','--definition',$record->{definition},'--revision',1,
-        '--id',$record->{instance},'--refs-file',$file->filename);
     return {id=>$record->{instance},node=>"workflow:$record->{instance}",operation_id=>$request->{operation_id},
-        selection=>$request->{selection},trigger=>$request->{trigger}};
+        selection=>$request->{selection},trigger=>$request->{trigger},state=>$record->{state}};
+}
+
+sub reconcile_composer {
+    my $project = project();
+    my ($record) = @{StateDB::query($db,"SELECT * FROM workflow_composer_starts WHERE project=$project
+        AND state IN ('queued','blocked') AND (retry_at IS NULL OR retry_at<=unixepoch())
+        ORDER BY state='blocked',definitions IS NULL,rowid LIMIT 1;",1)};
+    return unless $record;
+    my ($instance,$operation) = @$record{qw(instance operation)};
+    my $where = "project=$project AND operation=" . quote($operation);
+    my $ok = eval {
+        # Old submissions installed their definitions before recording the intent.
+        if (defined $record->{definitions}) {
+            my $definitions = JSON::PP->new->decode($record->{definitions});
+            install_definition($_,$definitions->{$_}) for sort keys %$definitions;
+        }
+        my $file = TelosInterview::refs_file(JSON::PP->new->decode($record->{inputs}));
+        TelosInterview::rows('workflow','instance','start','--definition',$record->{definition},'--revision',1,
+            '--id',$instance,'--refs-file',$file->filename);
+        1;
+    };
+    unless ($ok) {
+        my $error = $@;
+        chomp $error;
+        my $unchanged = defined($record->{error}) && $record->{error} eq $error;
+        my $delay = $unchanged ? 60 : 5;
+        StateDB::transaction($db,"UPDATE workflow_composer_starts SET state='blocked',error="
+            . quote($error) . ",retry_at=unixepoch()+$delay WHERE $where;");
+        return if $unchanged;
+        return {event=>'composer_start_blocked',instance=>$instance,operation_id=>$operation,detail=>$error};
+    }
+    StateDB::transaction($db,"UPDATE workflow_composer_starts SET state='started',error=NULL,retry_at=NULL WHERE $where;");
+    return {event=>'composer_started',instance=>$instance,operation_id=>$operation};
 }
 
 sub runtime_configuration {

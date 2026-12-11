@@ -341,7 +341,7 @@ Select project workflows in `.servitor/workflows.json`. A workflow artifact with
 }
 ```
 
-An artifact declares `version` 1, an `id`, a Workflow `definition` object, and the controller `policy` with its stage settings. A composer trigger declares the prompt, attachment support, and input bindings. The bundled interview binds `text` to `brief` and resolves revision inputs from the pinned spec. `servitor project composer` lists available triggers. Optional `subscriptions` start instances from durable events. Run a controller step after selecting a workflow to activate its subscriptions for future events.
+An artifact declares `version` 1, an `id`, a Workflow `definition` object, and the controller `policy` with its stage settings. A composer trigger declares the prompt, attachment support, and input bindings. The bundled interview binds `text` to `brief` and resolves revision inputs from the pinned spec. `servitor project composer` lists available triggers. Submissions are acknowledged when they enter the durable queue, including while dispatch is paused. A controller step creates the workflow from its pinned submission. Optional `subscriptions` start instances from durable events. Run a controller step after selecting a workflow to activate its subscriptions for future events.
 
 Select `builtin:telos-interview` to use the [bundled interview artifact](../workflows/telos-interview.json) explicitly, or copy it to change its stages or provider. Existing `entry_points.brief` selections also set the composer default when no `entry_points.composer` is configured. The `servitor project brief` command continues to use `entry_points.brief`. See the [composer trigger contract](plans/telos-composer-workflows.md).
 
