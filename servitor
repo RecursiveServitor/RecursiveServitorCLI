@@ -13,6 +13,7 @@ use IO::Handle;
 use Getopt::Long qw(GetOptionsFromArray :config no_auto_abbrev no_ignore_case);
 use JSON::PP;
 use POSIX qw(WNOHANG);
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 use ProjectScope;
 use ProjectWorkflows ();
 use Runs;
@@ -168,6 +169,16 @@ sub try_lock {
     return 1 if flock($fh, LOCK_EX | LOCK_NB);
     return 0 if $! == EAGAIN || $! == EWOULDBLOCK;
     die "Controller lock: $!\n";
+}
+
+sub wait_for_controller_lock {
+    my ($lock) = @_;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 3;
+    while (!try_lock($lock)) {
+        return 0 if clock_gettime(CLOCK_MONOTONIC) >= $deadline;
+        Time::HiRes::sleep(0.05);
+    }
+    return 1;
 }
 
 sub scheduled_run_exists {
@@ -1863,7 +1874,9 @@ if ($command eq 'status') {
     if ($command eq 'pause' || $command eq 'resume' || $command =~ /^effect / || $command eq 'action archive'
         || $command eq 'action retry' || $command eq 'action reassign' || $command eq 'actualization retry' || $command eq 'project brief') {
         my $lock = project_lock('controller');
-        unless (try_lock($lock)) { print STDERR "Controller step in progress\n"; exit 75 }
+        my $web_control = $ENV{SERVITOR_API_ERRORS} && $command =~ /\A(?:pause|resume)\z/;
+        my $locked = $web_control ? wait_for_controller_lock($lock) : try_lock($lock);
+        unless ($locked) { print STDERR "Controller step in progress\n"; exit 75 }
         if ($command =~ /^effect /) { line(resolve_effect()); exit }
         if ($command eq 'action archive') { line(archive_interview()); exit }
         if ($command eq 'action retry') { line(retry_action()); exit }
@@ -1875,6 +1888,10 @@ if ($command eq 'status') {
         }
         if ($command eq 'project brief') { line(start_project_brief()); exit }
         my $pause = $command eq 'pause' ? 1 : 0;
+        if ($web_control && !$pause && drain_state() eq 'requested') {
+            print STDERR "Wait for the controller to finish draining before resuming dispatch.\n";
+            exit 49;
+        }
         set_paused($pause, $pause ? '' : "DELETE FROM controller_drain WHERE project=$project;");
         line({paused => $pause});
     } elsif ($command eq 'step') {

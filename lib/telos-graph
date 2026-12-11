@@ -446,5 +446,11 @@ if (defined $selected) {
     print encode_json($record),"\n";
 } else {
     my @visible=grep { exists $nodes{$_->{from}} && exists $nodes{$_->{to}} } @edges;
-    print encode_json({project=>sha256_hex($scope),project_name=>decode_utf8(basename(Runs::project())),nodes=>[map {$nodes{$_}} sort keys %nodes],edges=>\@visible}),"\n";
+    my ($dispatch) = rows('servitor',"SELECT (SELECT paused FROM control WHERE project=$project) paused, "
+        . ($controller_schema->{user_version} >= 7
+            ? "EXISTS (SELECT 1 FROM controller_drain WHERE project=$project AND state='requested')"
+            : '0') . ' draining') if ($controller_schema->{user_version} // 0) > 0;
+    my $controller = {map { $_ => ($dispatch->{$_} ? JSON::PP::true : JSON::PP::false) } qw(paused draining)};
+    print encode_json({project=>sha256_hex($scope),project_name=>decode_utf8(basename(Runs::project())),
+        nodes=>[map {$nodes{$_}} sort keys %nodes],edges=>\@visible,controller=>$controller}),"\n";
 }

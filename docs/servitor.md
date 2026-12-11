@@ -16,6 +16,10 @@ Run `servitor drain` from the project checkout. It pauses new dispatches and pub
 
 Drain requires the controller process to have been started with a version that supports it. If that controller has already stopped, the drain command reconciles its outstanding work itself. The pause survives shutdown. Run `servitor resume` before restarting `servitor run` to continue dispatching.
 
+The Telos canvas header shows when dispatch is paused or draining. Its **Pause**
+and **Resume** buttons update the same project setting as the CLI. Resume becomes
+available in the canvas when an active drain finishes.
+
 Press Ctrl+C to stop waiting without discarding the drain request. A running controller continues draining. Run `servitor drain` again to continue waiting or take over reconciliation. Use `servitor resume` to cancel the drain and reopen dispatch. An ambiguous scheduler submission can keep the drain pending until the run settles.
 
 ## Policy and executor contract

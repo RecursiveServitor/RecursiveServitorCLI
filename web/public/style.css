@@ -92,6 +92,16 @@ nav output {
   margin-left: auto;
   flex: none;
 }
+#dispatch-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#dispatch-status {
+  color: #e7c68b;
+  font: 12px/1.5 var(--mono);
+  white-space: nowrap;
+}
 header .project-label {
   min-width: 0;
   overflow: hidden;
@@ -904,6 +914,7 @@ select {
     --header-height: 50px;
   }
   header {
+    gap: 8px;
     padding: 0 12px;
   }
   #composer:not([data-docked]) {

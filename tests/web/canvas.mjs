@@ -723,6 +723,9 @@ scenario("interview-drafts-replay-and-evidence", async ({ ctx, dir, env, start }
   assert.equal(await visibility.evaluate((summary) => summary === document.activeElement), true);
   await page.keyboard.press("Tab");
   assert.equal(await page.locator("#notices > summary").evaluate((summary) => summary === document.activeElement), true);
+  await page.keyboard.press("Tab");
+  assert.equal(await page.getByRole("button", { name: "Pause dispatch", exact: true })
+    .evaluate((button) => button === document.activeElement), true);
   for (let i = 0; i < 3; i++) {
     await page.keyboard.press("Tab");
     assert.ok(await page.evaluate(() => {
@@ -1073,6 +1076,49 @@ scenario("planning-recovery-and-workflow-decisions", async ({ ctx, dir, env, sta
   await intentPage.getByRole("button", { name: "Restore saved draft" }).click();
   assert.equal(await savedBrief.inputValue(), "Check the exit status.");
   await intentPage.close();
+});
+
+scenario("canvas-pause-and-resume", async ({ ctx, dir, env, start }) => {
+  const page = await ctx.newPage();
+  const url = await start();
+  const call = (...args) => JSON.parse(execFileSync(cli, args, { cwd: dir, env, encoding: "utf8" }));
+  await page.setViewportSize({ width: 390, height: 520 });
+  await page.goto(url);
+  const pause = page.getByRole("button", { name: "Pause dispatch", exact: true });
+  const resume = page.getByRole("button", { name: "Resume dispatch", exact: true });
+  const status = page.locator("#dispatch-status");
+  await pause.click();
+  await resume.waitFor();
+  assert.equal(await status.textContent(), "Paused");
+  assert.equal(call("status").paused, 1);
+
+  await resume.click();
+  await pause.waitFor();
+  assert.equal(call("status").paused, 0);
+  await status.waitFor({ state: "hidden" });
+
+  call("pause");
+  await resume.waitFor();
+  assert.equal(await status.textContent(), "Paused");
+  const { project } = await (await page.request.get(url + "/api/graph")).json();
+  const headers = { Origin: url, "X-Servitor-Project": project };
+  const rejected = await page.request.post(url + "/api/controller", {
+    headers: { ...headers, Origin: "http://localhost:1" }, data: { paused: false },
+  });
+  assert.equal(rejected.status(), 403);
+
+  const db = join(env.XDG_STATE_HOME, "servitor", "servitor.sqlite3");
+  execFileSync("sqlite3", [db, "INSERT INTO controller_drain SELECT project, 'requested' FROM control;"], { env });
+  await page.getByText("Draining…", { exact: true }).waitFor();
+  assert.equal(await resume.isDisabled(), true);
+  const staleResume = await page.request.post(url + "/api/controller", { headers, data: { paused: false } });
+  assert.equal(staleResume.status(), 409);
+  assert.equal(call("status").draining, 1);
+
+  call("resume");
+  await pause.waitFor();
+  assert.equal(call("status").paused, 0);
+  await page.close();
 });
 
 scenario("composer-workflow-triggers-and-draft-routing", async ({ ctx, dir, env, start }) => {

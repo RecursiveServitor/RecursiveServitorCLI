@@ -37,6 +37,8 @@ let graph = { nodes: [], edges: [] },
   composerChoice = null,
   composerCatalogError = "",
   briefAnchor = null;
+let controllerStatus = null;
+let changingDispatch = false;
 let index = new Map(),
   specHeads = new Map(),
   shown = new Set(),
@@ -2320,12 +2322,47 @@ window.addEventListener("keydown", (e) => {
   else if (canvasMenu.open && canvasMenu.contains(e.target)) closeHeaderMenu(canvasMenu);
   else if (!panel.hidden && !composer.contains(e.target)) closePanel();
 });
+function renderDispatchControl() {
+  const group = $("dispatch-controls");
+  group.hidden = !controllerStatus;
+  if (!controllerStatus) return;
+  const status = $("dispatch-status");
+  const button = $("set-dispatch-pause");
+  const { paused, draining } = controllerStatus;
+  const label = paused ? "Resume" : "Pause";
+  const state = draining ? "Draining…" : paused ? "Paused" : "";
+  if (status.textContent !== state) status.textContent = state;
+  status.hidden = !state;
+  if (button.textContent !== label) {
+    button.textContent = label;
+    button.setAttribute("aria-label", label + " dispatch");
+  }
+  button.disabled = changingDispatch || draining;
+}
+$("set-dispatch-pause").onclick = async () => {
+  if (!controllerStatus || changingDispatch || controllerStatus.draining) return;
+  changingDispatch = true;
+  renderDispatchControl();
+  try {
+    await request("controller", { paused: !controllerStatus.paused });
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    if (busy) await busy;
+    await refresh();
+    changingDispatch = false;
+    renderDispatchControl();
+  }
+};
+
 async function refresh() {
   if (busy) return busy;
   busy = (async () => {
     try {
       const next = await request("graph"),
         first = next.project !== project;
+      controllerStatus = next.controller ?? null;
+      renderDispatchControl();
       const stamp = signature([next.project, next.project_name, next.nodes, next.edges.map(signature).sort()]);
       if (!first && stamp === graphStamp) {
         if (selected && !current) await refreshDetail();

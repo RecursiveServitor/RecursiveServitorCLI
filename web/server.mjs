@@ -65,7 +65,7 @@ function call(args, input = "") {
       if (code !== 0) {
         const known = {
           44: [404, "not_found", "This record does not exist in this project."],
-          49: [
+          49: args[0] === "resume" ? [409, "controller_draining", errors.trim()] : [
             409,
             "conflict",
             "The decision conflicts with the recorded visit.",
@@ -173,7 +173,7 @@ async function api(req, url) {
         "--revision",
         number(Number(rev), 1),
       );
-  } else if (req.method === "POST" && ["composer", "interviews", "implementations", "actualizations", "decisions", "workflow"].includes(resource)) {
+  } else if (req.method === "POST" && ["composer", "controller", "interviews", "implementations", "actualizations", "decisions", "workflow"].includes(resource)) {
     if (req.headers.origin !== "http://" + req.headers.host)
       throw new ApiError(403, "origin", "Unexpected request origin.");
     if (req.headers["content-type"]?.split(";")[0] !== "application/json")
@@ -185,6 +185,11 @@ async function api(req, url) {
         "This server now serves a different project.",
       );
     const b = await body(req);
+    if (resource === "controller" && parts.length === 1) {
+      if (typeof b.paused !== "boolean" || Object.keys(b).length !== 1)
+        throw invalid("Expected a boolean paused state.");
+      return one(b.paused ? "pause" : "resume");
+    }
     if (resource === "composer") {
       if (parts.length !== 1) throw new ApiError(404, "not_found", "Unknown route.");
       return (await call(["project", "composer", "--file", "-"], JSON.stringify(b)))[0];
