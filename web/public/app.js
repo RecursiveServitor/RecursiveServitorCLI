@@ -682,6 +682,19 @@ function visibleNodes(running, waiting) {
   const keys = new Set(graph.nodes.filter((node) => nodeVisible(node, running, waiting)).map((node) => node.key));
   for (const key of selectedDownstream())
     if (key !== selected) keys.add(key);
+  const traces = new Map();
+  for (const { from, to, relation } of graph.edges) {
+    if (!keys.has(from) || !keys.has(to) || !executionKinds.has(index.get(to).kind)
+        || !executionRelations.includes(relation)) continue;
+    if (!traces.has(from)) traces.set(from, []);
+    traces.get(from).push(to);
+  }
+  // Keep visible execution details attached to visible work, while preserving explicitly shown live runs.
+  const roots = [...keys].filter((key) => !executionKinds.has(index.get(key).kind)
+    || running.has(key) || key === selected);
+  const connected = reachableNodes(roots, traces);
+  for (const key of keys)
+    if (!connected.has(key)) keys.delete(key);
   const linkedEvidence = new Set();
   for (const { from, to } of graph.edges) {
     if (!keys.has(from) || !keys.has(to)) continue;

@@ -1558,6 +1558,49 @@ scenario("selected-downstream-visibility", async ({ ctx, start }) => {
   await page.close();
 });
 
+scenario("canceled-workflow-hides-detached-activity", async ({ ctx, start }) => {
+  const page = await ctx.newPage();
+  const workflow = "workflow:azure-cutover", testing = "action:testing", run = "run:testing";
+  const node = (key) => page.locator(`.node[data-key="${key}"]`);
+  let canceled = false;
+  await page.route("**/api/graph", (route) => route.fulfill({ json: {
+    project: "canceled-dispatch-fixture",
+    nodes: [
+      { key: workflow, kind: "workflow", title: "azure-cutover",
+        state: canceled ? "cancelled" : "testing", terminal: canceled },
+      { key: testing, kind: "activity", title: "testing", state: "linked" },
+      { key: run, kind: "run", title: "Test executor", state: "finished" },
+      { key: "workflow:other", kind: "workflow", title: "Other work", state: "testing" },
+      { key: "action:other", kind: "activity", title: "Other test", state: "linked" },
+    ],
+    edges: [
+      { from: workflow, to: testing, relation: "dispatch" },
+      { from: testing, to: run, relation: "scheduled" },
+      { from: "workflow:other", to: "action:other", relation: "dispatch" },
+    ],
+  } }));
+  await page.goto(await start());
+  await openCanvas(page);
+  const filters = page.getByRole("group", { name: "Visible nodes" });
+  const cancelledFilter = filters.getByRole("checkbox", { name: "Cancelled", exact: true });
+  await filters.getByRole("checkbox", { name: "Activity", exact: true }).check();
+  await cancelledFilter.uncheck();
+  await node(testing).waitFor();
+  await node(run).waitFor();
+
+  canceled = true;
+  await node(workflow).waitFor({ state: "hidden" });
+  assert.equal(await node(testing).count(), 0);
+  assert.equal(await node(run).count(), 0);
+  assert.equal(await node("action:other").count(), 1);
+
+  await cancelledFilter.check();
+  await node(workflow).waitFor();
+  await node(testing).waitFor();
+  await node(run).waitFor();
+  await page.close();
+});
+
 scenario("parallel-progress-and-animated-visibility", async ({ ctx, start }) => {
   const url = await start();
   const progressPage = await ctx.newPage();
