@@ -629,6 +629,7 @@ function nodeCategory(node, running, waiting) {
   if (node.blocked_by || ["blocked", "failed", "rejected", "recovery_blocked", "preparation_blocked"].includes(state))
     return "blocked";
   if (running.has(node.key) || state === "recovery_running" || state === "recovery_checkpoint") return "running";
+  if (node.kind === "spec" && state === "published") return "";
   if (node.kind === "draft" && node.terminal) return "completed";
   if (["cancelled", "stopped", "superseded"].includes(state)) return "cancelled";
   if (node.terminal || completedStates.has(state)) return "completed";

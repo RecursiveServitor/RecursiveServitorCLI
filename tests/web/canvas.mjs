@@ -1773,7 +1773,7 @@ scenario("parallel-progress-and-animated-visibility", async ({ ctx, start }) => 
   await filter("Blocked").uncheck();
   await filter("Completed").uncheck();
   await filter("Cancelled").uncheck();
-  assert.equal(await progressPage.locator('.node[data-key="spec:current"]').count(), 0);
+  await progressPage.locator('.node[data-key="spec:current"]').waitFor();
   assert.equal(await progressPage.locator('.node[data-key="spec:previous"]').count(), 0);
   assert.equal(await progressPage.locator('.node[data-kind="workflow"]').count(), 5);
   await track(9).waitFor();
@@ -1895,6 +1895,7 @@ scenario("root-node-visibility", async ({ ctx, start }) => {
   ];
   const nodes = [
     { key: "brief:root", kind: "brief", title: "Root brief", state: "waiting" },
+    { key: "spec:published", kind: "spec", title: "Published spec", state: "published", terminal: true },
     { key: "brief:blocked", kind: "brief", title: "Blocked root", state: "blocked" },
     { key: "brief:done", kind: "brief", title: "Completed root", state: "done" },
     { key: "brief:cancelled", kind: "brief", title: "Cancelled root", state: "cancelled" },
@@ -1913,6 +1914,7 @@ scenario("root-node-visibility", async ({ ctx, start }) => {
     await page.getByLabel(label, { exact: true }).uncheck();
   const node = key => page.locator('.node[data-key="' + key + '"]');
   await node("brief:root").waitFor();
+  await node("spec:published").waitFor();
   for (const key of ["brief:blocked", "brief:done", "brief:cancelled", "brief:history", "work:pending"])
     assert.equal(await node(key).count(), 0, key);
   await page.getByLabel("Dependents", { exact: true }).check();
