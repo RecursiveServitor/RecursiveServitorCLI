@@ -11,7 +11,6 @@ const canvas = $("canvas"),
   canvasMenu = $("canvas-menu"),
   noticesMenu = $("notices");
 const canvasTools = $("canvas-tools");
-const downstreamControls = $("downstream-visibility");
 const showDependents = $("show-dependents");
 const showDispatches = $("show-dispatches");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -655,7 +654,10 @@ function reachableNodes(start, outgoing) {
 }
 function selectedDownstream() {
   if (!index.has(selected)) {
-    downstreamControls.hidden = true;
+    showDependents.checked = false;
+    showDependents.disabled = true;
+    showDispatches.checked = false;
+    showDispatches.disabled = true;
     return [];
   }
 
@@ -673,7 +675,6 @@ function selectedDownstream() {
   const dependents = reachableNodes([selected], prerequisites);
   showDependents.disabled = dependents.size === 1;
   showDispatches.disabled = ![...dependents].some((key) => dispatches.has(key));
-  downstreamControls.hidden = showDependents.disabled && showDispatches.disabled;
   const subjects = showDependents.checked ? dependents : [selected];
   return showDispatches.checked ? reachableNodes(subjects, dispatches) : subjects;
 }
@@ -2125,12 +2126,13 @@ $("auto-layout").onclick = () => {
   if (automaticLayout) draw("always");
   else layoutPending = false;
 };
-downstreamControls.onchange = () => draw("update");
 canvasMenu.onchange = (event) => {
   const input = event.target;
-  if (input.type !== "checkbox" || !Object.hasOwn(defaultVisibility, input.value)) return;
-  visibility[input.value] = input.checked;
-  save(localStorage, "visibility", visibility);
+  if (input.type !== "checkbox") return;
+  if (Object.hasOwn(defaultVisibility, input.value)) {
+    visibility[input.value] = input.checked;
+    save(localStorage, "visibility", visibility);
+  } else if (input !== showDependents && input !== showDispatches) return;
   draw("update");
 };
 function syncCanvasTools() {
@@ -2342,7 +2344,7 @@ async function refresh() {
         notices = [...startupNotices, ...read(localStorage, "notices", [])];
         if (startupNotices.length) saveNotices();
         renderNotices();
-        for (const input of canvasMenu.querySelectorAll("input"))
+        for (const input of canvasMenu.querySelectorAll("#visibility-options input[value]"))
           input.checked = !!visibility[input.value];
         specHeads = new Map();
         const saved = read(localStorage, "layout", {});

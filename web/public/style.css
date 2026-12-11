@@ -574,28 +574,6 @@ aside {
   margin-inline: 20px;
   overflow-wrap: anywhere;
 }
-#downstream-visibility {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  min-inline-size: 0;
-  margin: 0 20px 14px;
-  padding: 4px 10px 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-#downstream-visibility legend {
-  color: var(--muted);
-  font-size: 12px;
-}
-#downstream-visibility label {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-#downstream-visibility label:has(input:disabled) {
-  color: var(--muted);
-}
 #execution {
   margin: 0 20px 14px;
   padding: 8px 10px;
@@ -777,6 +755,10 @@ aside {
   gap: 6px;
   padding: 4px 2px;
   cursor: pointer;
+}
+#visibility-options label:has(input:disabled) {
+  color: var(--muted);
+  cursor: default;
 }
 #visibility-options input {
   accent-color: var(--green);
@@ -970,7 +952,7 @@ select {
   #detail {
     padding: 0 15px 20px;
   }
-  #subject-title, #execution, #downstream-visibility {
+  #subject-title, #execution {
     margin-inline: 15px;
   }
 }

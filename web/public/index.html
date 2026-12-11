@@ -28,6 +28,8 @@
               <label><input type="checkbox" value="completed"> Completed</label>
               <label><input type="checkbox" value="cancelled"> Cancelled</label>
               <label><input type="checkbox" value="history"> Show history</label>
+              <label title="Reveal dependents of the selected node"><input id="show-dependents" type="checkbox" disabled> Dependents</label>
+              <label title="Reveal dispatches of the selected node"><input id="show-dispatches" type="checkbox" disabled> Dispatches</label>
             </div>
           </div>
         </details>
@@ -96,11 +98,6 @@
       </div>
       <div id="panel-scroll">
         <h1 id="subject-title" tabindex="-1" hidden></h1>
-        <fieldset id="downstream-visibility" hidden>
-          <legend>Show on canvas</legend>
-          <label><input id="show-dependents" type="checkbox" /> Dependents</label>
-          <label><input id="show-dispatches" type="checkbox" /> Dispatches</label>
-        </fieldset>
         <section id="execution" aria-labelledby="execution-title" hidden></section>
         <div id="detail"></div>
       </div>

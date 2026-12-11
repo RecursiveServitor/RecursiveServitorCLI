@@ -1515,14 +1515,12 @@ scenario("selected-downstream-visibility", async ({ ctx, start }) => {
   } }));
   await page.route("**/api/nodes/*", (route) => route.fulfill({ json: { state: "waiting" } }));
   await page.goto((await start()) + "#" + encodeURIComponent(root));
-  const controls = page.getByRole("group", { name: "Show on canvas" });
+  await openCanvas(page);
+  const controls = page.getByRole("group", { name: "Visible nodes" });
   const dependents = controls.getByRole("checkbox", { name: "Dependents", exact: true });
   const dispatches = controls.getByRole("checkbox", { name: "Dispatches", exact: true });
-  await dependents.waitFor();
-  await openCanvas(page);
-  const pending = page.getByRole("checkbox", { name: "Pending", exact: true });
+  const pending = controls.getByRole("checkbox", { name: "Pending", exact: true });
   await pending.uncheck();
-  await page.locator("#canvas-menu > summary").press("Escape");
   assert.equal(await node(child).count(), 0);
   assert.equal(await node(rootDispatch).count(), 0);
 
@@ -1551,8 +1549,12 @@ scenario("selected-downstream-visibility", async ({ ctx, start }) => {
   assert.equal(await dispatches.isChecked(), false);
   assert.equal(await node(grandchild).count(), 0);
   assert.equal(await node(rootDispatch).count(), 0);
-  await openCanvas(page);
   assert.equal(await pending.isChecked(), false);
+  await page.getByRole("button", { name: "Close detail", exact: true }).click();
+  assert.equal(await dependents.isVisible(), true);
+  assert.equal(await dependents.isDisabled(), true);
+  assert.equal(await dispatches.isVisible(), true);
+  assert.equal(await dispatches.isDisabled(), true);
   await page.close();
 });
 
