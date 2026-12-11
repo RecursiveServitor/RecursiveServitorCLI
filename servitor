@@ -770,7 +770,7 @@ sub finish_workspace_use {
 }
 
 sub cleanup_workspace {
-    for my $r (@{rows("SELECT task,state FROM task_workspaces WHERE project=$project AND owner IS NULL AND state!='removed'
+    for my $r (@{rows("SELECT task,state,blocker FROM task_workspaces WHERE project=$project AND owner IS NULL AND state!='removed'
         AND (retry_at IS NULL OR retry_at<=unixepoch()) ORDER BY rowid")}) {
         my $task = $r->{task};
         my $where = "project=$project AND task=" . sql_text($task);
@@ -787,7 +787,10 @@ sub cleanup_workspace {
         };
         unless ($ok) {
             my $error = $@;
-            save("UPDATE task_workspaces SET blocker=" . sql_text($error) . ",retry_at=unixepoch()+5 WHERE $where;");
+            my $unchanged = defined($r->{blocker}) && $r->{blocker} eq $error;
+            my $delay = $unchanged ? 60 : 5;
+            save("UPDATE task_workspaces SET blocker=" . sql_text($error) . ",retry_at=unixepoch()+$delay WHERE $where;");
+            next if $unchanged;
             return {event=>'blocked',task=>$task,detail=>$error};
         }
         save("UPDATE task_workspaces SET state='removed',blocker=NULL,retry_at=NULL WHERE $where;");

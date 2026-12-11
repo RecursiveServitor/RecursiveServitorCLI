@@ -80,9 +80,30 @@ for (1..80) {
 is(one(qw(workflow instance show --id instance))->{state},'waiting','successor receives both executor and child edits');
 my @actions=rows(qw(action list --instance instance));
 is($actions[-1]{data}{cwd},$cwd,'sequential visits have the same on-disk workspace');
+put('.git/info/exclude',"retained-local.txt\n");
+put("$cwd/retained-local.txt",'local state');
 my $ev=one(qw(telos evidence list --work-id),$work->{id});
 one(qw(telos work accept --id),$work->{id},qw(--expected 1 --evidence),$ev->{id},qw(--rationale-file md));
-for (1..5) {step()}
-ok(!-e $cwd,'accepting the task removes its workspace while workflow remains active');
-is(one(qw(workspace list))->{state},'removed','cleanup receipt is durable');
+is(step()->{event},'workspace_remove_requested','accepted task requests cleanup while its workflow is active');
+my $blocked = step();
+is($blocked->{event},'blocked','the controller reports the first cleanup failure');
+like($blocked->{detail},qr/Task contains ignored local files in \Q$cwd\E/,'blocker locates the protected workspace');
+is(one(qw(workspace list))->{blocker},$blocked->{detail},'cleanup blocker remains inspectable');
+
+sub cleanup_due {
+    system('sqlite3',"$tmp/state/servitor/servitor.sqlite3",
+        "UPDATE task_workspaces SET retry_at=0 WHERE task='$work->{id}'")==0 or die 'expedite retry';
+}
+cleanup_due();
+isnt(step()->{event}//'','blocked','the same failure does not emit another event');
+ok(-f "$cwd/retained-local.txt",'cleanup preserves the ignored file');
+unlink "$cwd/retained-local.txt" or die $!;
+step();
+ok(-d $cwd,'an unchanged blocker backs off before retrying cleanup');
+cleanup_due();
+is(step()->{event},'workspace_removed','cleanup recovers once the required files are moved');
+ok(!-e $cwd,'cleanup removes the workspace while the workflow remains active');
+my $receipt = one(qw(workspace list));
+is($receipt->{state},'removed','cleanup receipt is durable');
+is($receipt->{blocker},undef,'successful cleanup clears the blocker');
 chdir '/';done_testing();

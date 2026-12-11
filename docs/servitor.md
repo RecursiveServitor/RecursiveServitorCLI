@@ -278,9 +278,10 @@ for outstanding use, then removes the task worktree, private ref, and configured
 remote task branch. Other workflow instances can remain active. Cleanup
 preserves foreign paths, unpublished edits, ignored local files, and commits
 without a retained local branch or tag. `servitor workspace list` shows the
-owner, last checkpoint, and any cleanup blocker. Resolve the blocker and run
-the controller again. If only remote deletion failed, retry continues after
-the completed local cleanup.
+owner, last checkpoint, and any cleanup blocker. The controller reports a
+blocker when it first occurs or changes, and checks an unchanged blocker
+again after one minute. Cleanup resumes once the blocker is resolved. If only
+remote deletion failed, retry continues after the completed local cleanup.
 
 ## Decision evidence and applicability
 
