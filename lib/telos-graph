@@ -93,10 +93,11 @@ for my $r (rows('workflow',"SELECT i.id,i.definition,i.revision,i.sequence,i.sta
         $nodes{$key}{historical}=JSON::PP::true if $r->{terminal};
     }
     if ($kind eq 'interview' || defined $r->{brief}) {
-        my $state = $kind eq 'interview' && $r->{terminal} ? 'completed' : 'submitted';
+        my $state = $r->{terminal} ? 'completed' : 'submitted';
         node("brief:$id",'brief',$r->{brief}//$r->{title},$state,id=>$id,
-            ($kind eq 'workflow' ? (workflow=>1) : (historical=>JSON::PP::true,
-                ($r->{terminal} ? (terminal=>JSON::PP::true) : ()))));
+            ($kind eq 'workflow' ? (workflow=>1) : ()),
+            ($kind eq 'interview' || $r->{terminal} ? (historical=>JSON::PP::true) : ()),
+            ($r->{terminal} ? (terminal=>JSON::PP::true) : ()));
         edge("brief:$id",$key,'opened');
     }
 }

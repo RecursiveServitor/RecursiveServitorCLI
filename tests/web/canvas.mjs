@@ -1249,6 +1249,11 @@ scenario("composer-workflow-triggers-and-draft-routing", async ({ ctx, dir, env,
       assert.notEqual(step.event, "blocked", JSON.stringify(step));
     }
     assert.equal(call("workflow", "instance", "show", "--id", instance.id)[0].state, "published");
+    const briefCard = page.locator(`.node[data-key="brief:${instance.id}"]`);
+    await briefCard.waitFor({ state: "hidden" });
+    await openCanvas(page);
+    await page.getByRole("checkbox", { name: "Show history", exact: true }).check();
+    await briefCard.getByText("completed", { exact: true }).waitFor();
     assert.equal(call("telos", "spec", "show", "--id", spec.id)[0].revision, 2);
     const event = call("telos", "event", "list").at(-1);
     assert.equal(event.instance, instance.id);

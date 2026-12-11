@@ -34,9 +34,10 @@ my $latest = row(qw(telos spec publish --id),$spec->{id},qw(--expected 1 --body-
 is($latest->{revision},2,'fixture publishes a new spec head');
 open my $definition,'>','delivery' or die $!;
 print {$definition} encode_json({
-    initial=>'waiting', states=>[qw(waiting blocked done queued)], terminal=>['done'],
+    initial=>'waiting', states=>[qw(waiting blocked done failed queued)], terminal=>[qw(done failed)],
     transitions=>[
         {name=>'fail',from=>'waiting',to=>'blocked',requires=>[]},
+        {name=>'stop',from=>'waiting',to=>'failed',requires=>[]},
         {name=>'finish',from=>'blocked',to=>'done',requires=>[]},
         {name=>'queue',from=>'waiting',to=>'queued',requires=>[]},
     ],
@@ -45,21 +46,28 @@ close $definition;
 row(qw(workflow definition publish --id projection --file delivery --expected 0));
 for my $fixture (
     ['alpha',[]], ['beta',[]], ['middle',['alpha']], ['release',['middle','alpha','beta']],
-    ['independent',[]], ['waiting',['independent']], ['queued',[]],
+    ['independent',[]], ['waiting',['independent']], ['queued',[]], ['terminal-failure',[]],
 ) {
     my ($id,$requires) = @$fixture;
     row(qw(workflow instance start --definition projection --revision 1 --id),$id,
         '--ref',"title=$id",'--ref','dependencies='.encode_json($requires),
-        '--ref',"spec=telos:spec:$spec->{id}:1");
+        '--ref',"spec=telos:spec:$spec->{id}:1",'--ref',"brief=Brief for $id");
 }
 for my $id (qw(alpha beta)) {
     row(qw(workflow transition apply --name fail --expected 0 --id),$id,'--operation-id',"fail-$id");
 }
 row(qw(workflow transition apply --name queue --expected 0 --id queued --operation-id queue));
+row(qw(workflow transition apply --name stop --expected 0 --id terminal-failure --operation-id stop-terminal));
 my $projected = graph();
 my %visits = map { $_->{key} => $_ } @{$projected->{nodes}};
 my $release = $visits{'workflow:release'};
 is($release->{state},'blocked','failed prerequisites block the downstream projection');
+is($visits{'brief:alpha'}{state},'submitted','a retryable workflow keeps its brief open');
+ok(!$visits{'brief:alpha'}{historical},'a retryable workflow brief stays on the current canvas');
+is($visits{'workflow:terminal-failure'}{state},'failed','the workflow keeps its failure state');
+is($visits{'brief:terminal-failure'}{state},'completed','a terminal failure completes the originating brief');
+ok($visits{'brief:terminal-failure'}{historical},'the completed brief moves to history');
+is(graph('--node','brief:terminal-failure')->{brief},'Brief for terminal-failure','the original brief is still inspectable');
 is_deeply([map { $_->{key} } @{$release->{wait}{blockers}}],
     [qw(workflow:alpha workflow:beta)],'links to both root blockers once, including a redundant path');
 is_deeply([map { $_->{key} } @{$release->{wait}{prerequisites}}],
@@ -69,6 +77,9 @@ is($visits{'workflow:waiting'}{wait}{kind},'prerequisites','ordinary upstream wo
 is($visits{'workflow:queued'}{wait}{kind},'queued','a queued visit is distinguished from a prerequisite wait');
 is($release->{spec_ref},"telos:spec:$spec->{id}:1",'workflow projection preserves its pinned revision');
 row(qw(workflow transition apply --name finish --expected 1 --id alpha --operation-id resolve-alpha));
+my ($completed_brief) = grep { $_->{key} eq 'brief:alpha' } @{graph()->{nodes}};
+is($completed_brief->{state},'completed','a successful workflow also completes the brief');
+ok($completed_brief->{terminal} && $completed_brief->{historical},'completed briefs use the canvas history filters');
 my $after = graph('--node','workflow:release')->{wait};
 is_deeply([map { $_->{key} } @{$after->{blockers}}],['workflow:beta'],'a resolved root disappears while other blockers remain');
 row(qw(workflow transition apply --name finish --expected 1 --id beta --operation-id resolve-beta));
