@@ -1275,6 +1275,8 @@ try {
       const track = { key: "workflow:track-" + i, kind: "workflow", title: "Track " + i, state };
       const work = { key: "work:track-" + i, kind: "work", title: "Work " + i, state: "open" };
       track.terminal = i === 7 || i === 8;
+      if (i === 3) track.wait = { kind: "queued" };
+      if (i === 4) track.wait = { kind: "prerequisites" };
       if (i === 9) track.decision = "fixture-choice";
       nodes.push(track, work);
       edges.push(
@@ -1294,9 +1296,13 @@ try {
   });
   await progressPage.goto(intentUrl);
   const progress = progressPage.getByRole("region", { name: "Workflow progress", exact: true });
-  const progressLabels = ["3 Running", "1 Waiting for you", "2 Pending", "2 Blocked", "1 Complete", "1 Cancelled"];
+  const progressLabels = ["3 Running", "1 Queued", "1 Waiting for prerequisites", "2 Blocked", "1 Complete", "1 Cancelled"];
+  const progressDecisions = progressPage.getByRole("button", { name: "Needs you · 1", exact: true });
   await progress.getByText("3 Running", { exact: true }).waitFor();
   assert.deepEqual(await progress.locator("span").allTextContents(), progressLabels);
+  await progressDecisions.click();
+  await progressPage.locator("#decision-activity").getByRole("button", { name: /Track 9/ }).waitFor();
+  await progressDecisions.press("Escape");
   assert.equal(await progressPage.locator('.node[data-kind="run"]').count(), 0);
   const resultNode = progressPage.locator('.node[data-key="evidence:result"]');
   assert.equal(await resultNode.count(), 0);
