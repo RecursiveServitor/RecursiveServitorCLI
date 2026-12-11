@@ -52,15 +52,15 @@
       <div id="composer-grip" class="resize-grip" role="separator" tabindex="0"
         aria-label="Resize textbox" aria-orientation="horizontal"
         aria-controls="brief"></div>
-      <label id="composer-label" for="brief">What do you want to build?</label>
       <div id="composer-target" hidden></div>
       <p id="composer-stale" role="status" hidden>This visit ended. Your draft is saved.</p>
       <p id="composer-route-status" role="status" hidden></p>
       <textarea
         id="brief"
+        aria-label="What do you want to build?"
         aria-describedby="composer-target"
         rows="3"
-        placeholder="Describe your intent…"
+        placeholder="What do you want to build?"
         required
       ></textarea>
       <div class="formbar">

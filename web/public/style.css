@@ -389,16 +389,6 @@ header .project-label {
   overflow-wrap: anywhere;
   margin: 4px 0;
 }
-#composer label {
-  font:
-    normal clamp(23px, 4vw, 31px) / 1.2 Georgia,
-    serif;
-  letter-spacing: -0.7px;
-}
-#composer[data-docked] label {
-  font: 600 15px/1.35 system-ui, sans-serif;
-  letter-spacing: 0;
-}
 textarea {
   display: block;
   resize: none;

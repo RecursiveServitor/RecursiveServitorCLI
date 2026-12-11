@@ -1092,7 +1092,7 @@ scenario("composer-workflow-triggers-and-draft-routing", async ({ ctx, dir, env,
         mode: "approved-specs", target: "refs/heads/delivery", provider: "copilot",
       }));
       const copy = { ...bundled, id: "design-interview", triggers: [{ ...bundled.triggers[0], label: "Design interview" }] };
-      const plain = { ...bundled, id: "plain-intake", triggers: [{ ...bundled.triggers[0], label: "Plain intake", attachments: [], inputs: { brief: "text", title: "title" } }] };
+      const plain = { ...bundled, id: "plain-intake", triggers: [{ ...bundled.triggers[0], label: "Plain intake", prompt: "Describe the task", attachments: [], inputs: { brief: "text", title: "title" } }] };
       writeFileSync(join(cwd, ".servitor", "copy.json"), JSON.stringify(copy));
       writeFileSync(join(cwd, ".servitor", "plain.json"), JSON.stringify(plain));
       writeFileSync(join(cwd, ".servitor", "workflows.json"), JSON.stringify({
@@ -1112,9 +1112,15 @@ scenario("composer-workflow-triggers-and-draft-routing", async ({ ctx, dir, env,
     await picker.waitFor();
     assert.equal(await picker.locator("option:checked").textContent(), label);
     const field = page.locator("#brief");
+    assert.equal(await field.getAttribute("aria-label"), "What do you want to build?");
+    assert.equal(await field.getAttribute("placeholder"), "What do you want to build?");
+    assert.equal(await page.locator("#composer").getByText("What do you want to build?", { exact: true }).count(), 0);
     const original = "  Rework the café view.\nKeep the toolbar.  ";
     await field.fill(original);
-    if (renamed) await picker.selectOption({ label: "Plain intake" });
+    if (renamed) {
+      await picker.selectOption({ label: "Plain intake" });
+      assert.equal(await page.getByRole("textbox", { name: "Describe the task" }).getAttribute("placeholder"), "Describe the task");
+    }
     assert.equal(await field.inputValue(), original);
     await page.locator(`.node[data-key="telos:spec:${spec.id}:1"]`).press("Enter");
     const attach = page.getByRole("button", { name: "Revise specification", exact: true });

@@ -1033,6 +1033,7 @@ function saveDraftChoice() {
   if (isComposerStart(composeTarget))
     save(sessionStorage, "composer_draft_choice", $("brief").value ? composerChoice : null);
 }
+const defaultComposerPrompt = "What do you want to build?";
 function updateComposerRoute() {
   const picker = $("composer-workflow");
   const problem = composerRouteProblem(composeTarget);
@@ -1040,8 +1041,12 @@ function updateComposerRoute() {
   picker.value = selectedTrigger() ? composerChoice : "";
   $("composer-route-status").textContent = problem;
   $("composer-route-status").hidden = !problem;
-  if (isComposerStart(composeTarget) && composeTarget?.action !== "revise")
-    $("composer-label").textContent = selectedTrigger()?.prompt ?? "What do you want to build?";
+  if (isComposerStart(composeTarget) && composeTarget?.action !== "revise") {
+    const prompt = selectedTrigger()?.prompt ?? defaultComposerPrompt;
+    const field = $("brief");
+    field.placeholder = prompt;
+    field.setAttribute("aria-label", prompt);
+  }
 }
 function moveComposer(target, detaching = false) {
   const field = $("brief");
@@ -1087,11 +1092,10 @@ function setComposer(target, focus = false, text) {
     answer: ["Answer", "Your answer…", "Submit answer"],
     "request-changes": ["Requested changes", "What should change?", "Send requested changes"],
     revise: ["Revision brief", "What do you want to change?", "Submit revision brief"],
-    decision: [target?.prompt, target?.textLabel || "Your response…", target?.choice?.label || "Send response"],
+    decision: [target?.prompt || target?.textLabel || "Your response…", null, target?.choice?.label || "Send response"],
   };
   const [label, placeholder, send] = labels[action] ??
-    ["What do you want to build?", "Describe your intent…", "Submit brief"];
-  $("composer-label").textContent = label;
+    [defaultComposerPrompt, null, "Submit brief"];
   const submitButton = $("composer-send");
   submitButton.setAttribute("aria-label", send);
   submitButton.title = send;
@@ -1131,7 +1135,8 @@ function setComposer(target, focus = false, text) {
   }
   const field = $("brief");
   field.hidden = action === "decision" && (!target.choice || target.choice.text === "none");
-  field.placeholder = placeholder;
+  field.setAttribute("aria-label", label);
+  field.placeholder = placeholder ?? label;
   field.value = text ?? read(sessionStorage, draftKey(target), "");
   $("new").hidden = !target;
   $("restore-draft").hidden = !read(sessionStorage, "saved:" + draftKey(target), []).length;
