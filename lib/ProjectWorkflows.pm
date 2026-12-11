@@ -14,6 +14,8 @@ use TelosObligations ();
 my $json = JSON::PP->new->canonical->utf8;
 my $db = "$Runs::dir/servitor.sqlite3";
 my %event_field = map { $_=>1 } qw(id sequence type version subject publication instance visit approval criteria admission);
+my %composer_field = map { $_=>1 } qw(text title spec.ref spec.id spec.revision spec.body spec.obligations
+    project.delivery_target project.interpreter_provider);
 sub quote { TelosObligations::quote($_[0]) }
 sub project { quote(ProjectScope::key()) }
 sub payload { quote($json->encode($_[0])) }
@@ -47,7 +49,25 @@ sub normalize_artifact {
         && ref($artifact->{definition}) eq 'HASH' && ref($artifact->{policy}) eq 'HASH'
         && ref($artifact->{policy}{states}) eq 'HASH'
         && ref($artifact->{children} // {}) eq 'HASH'
+        && ref($artifact->{triggers} // []) eq 'ARRAY'
         && ref($artifact->{subscriptions} // []) eq 'ARRAY';
+    my %trigger;
+    for my $t (@{$artifact->{triggers} // []}) {
+        die "Invalid composer trigger for '$name'\n" unless ref($t) eq 'HASH'
+            && TelosObligations::token($t->{id}) && !$trigger{$t->{id}}++
+            && ($t->{event}//'') eq 'composer.submitted' && ($t->{version}//0) eq '1'
+            && TelosObligations::text($t->{label}) && TelosObligations::text($t->{prompt})
+            && ref($t->{attachments} // []) eq 'ARRAY' && @{$t->{attachments} // []} <= 1
+            && ref($t->{inputs}) eq 'HASH';
+        my $spec = @{$t->{attachments} // []};
+        die "Invalid composer attachment for '$name'\n" if $spec && ($t->{attachments}[0] // '') ne 'spec';
+        die "Invalid composer input for '$name'\n" if grep {
+            !defined || ref || !$composer_field{$_} || (!$spec && /^spec\./)
+        } values %{$t->{inputs}};
+        die "Composer trigger for '$name' must bind text to a valid input\n"
+            unless (grep { $_ eq 'text' } values %{$t->{inputs}})
+                && !(grep { !TelosObligations::token($_) } keys %{$t->{inputs}});
+    }
     $artifact->{policy}{definition} = $artifact->{id};
     for my $stage (values %{$artifact->{policy}{states}}) {
         die "Invalid workflow stage for '$name'\n" unless ref($stage) eq 'HASH';
@@ -191,6 +211,119 @@ sub start_brief {
     delete $started->{refs};
     $started->{node} = "workflow:$id";
     return $started;
+}
+
+sub composer_configuration {
+    my ($registry) = @_;
+    my %artifacts = %{$registry->{workflows}};
+    my $default = $registry->{entry_points}{composer};
+    my $brief = $registry->{entry_points}{brief};
+    if (!exists $registry->{entry_points}{composer}) {
+        if (defined $brief) {
+            my $artifact = $artifacts{$brief};
+            my @triggers = @{$artifact->{triggers} // []};
+            die "Set entry_points.composer to choose among the brief workflow's triggers\n" if @triggers > 1;
+            unless (@triggers) {
+                my $bundled = artifact('builtin:telos-interview');
+                my $trigger = $bundled->{triggers}[0];
+                my %inputs = map { $_=>$trigger->{inputs}{$_} }
+                    grep { $trigger->{inputs}{$_} !~ /\A(?:project\.|spec\.obligations\z)/ } keys %{$trigger->{inputs}};
+                @triggers = ({%$trigger,label=>$brief,inputs=>\%inputs});
+                $artifacts{$brief} = {%$artifact,triggers=>\@triggers};
+            }
+            $default = {selection=>$brief,trigger=>$triggers[0]{id}};
+        } else {
+            my $selection = 'builtin:interview';
+            $artifacts{$selection} = artifact('builtin:telos-interview');
+            $default = {selection=>$selection,trigger=>$artifacts{$selection}{triggers}[0]{id}};
+        }
+    }
+    my @entries;
+    for my $selection (keys %artifacts) {
+        my $artifact = $artifacts{$selection};
+        for my $trigger (@{$artifact->{triggers} // []}) {
+            push @entries, {
+                selection=>$selection, trigger=>$trigger->{id},
+                revision=>sha256_hex($json->encode([$artifact,$trigger])),
+                label=>$trigger->{label}, prompt=>$trigger->{prompt}, attachments=>$trigger->{attachments} // [],
+                artifact=>$artifact, inputs=>$trigger->{inputs},
+            };
+        }
+    }
+    die "Invalid composer default in .servitor/workflows.json\n" unless ref($default) eq 'HASH'
+        && keys(%$default) == 2 && grep {
+            $_->{selection} eq ($default->{selection} // '') && $_->{trigger} eq ($default->{trigger} // '')
+        } @entries;
+    @entries = sort { $a->{label} cmp $b->{label} || $a->{selection} cmp $b->{selection}
+        || $a->{trigger} cmp $b->{trigger} } @entries;
+    return ($default,\@entries);
+}
+
+sub composer_catalog {
+    my ($default,$entries) = composer_configuration(configuration());
+    return {default=>$default,triggers=>[map { my %entry=%$_; delete @entry{qw(artifact inputs)}; \%entry } @$entries]};
+}
+
+sub composer_error {
+    my ($code,$message) = @_;
+    if ($ENV{SERVITOR_API_ERRORS}) { print STDERR "$message\n"; exit $code }
+    die "$message\n";
+}
+
+sub start_composer {
+    my ($request,$validate) = @_;
+    my $project = project();
+    my $operation = quote($request->{operation_id});
+    my $input = payload($request);
+    my ($record) = @{StateDB::query($db,"SELECT * FROM workflow_composer_starts
+        WHERE project=$project AND operation=$operation;",1)};
+    unless ($record) {
+        my ($registry,$entries);
+        unless (eval { $registry = runtime_configuration(); (undef,$entries) = composer_configuration($registry); 1 }) {
+            my $error = $@;
+            chomp $error;
+            composer_error(69,$error);
+        }
+        my ($entry) = grep { $_->{selection} eq $request->{selection} && $_->{trigger} eq $request->{trigger} } @$entries;
+        composer_error(69,'The selected workflow trigger changed. Choose the destination again.')
+            unless $entry && $entry->{revision} eq $request->{revision};
+        my $text = $request->{text};
+        my ($title) = ($text =~ /^\s*(\S[^\r\n]*)/);
+        $title =~ s/\s+$//;
+        my %fields = (text=>$text,title=>substr($title,0,100));
+        my %bound = map { $_=>1 } values %{$entry->{inputs}};
+        if ($bound{'project.delivery_target'} || $bound{'project.interpreter_provider'}) {
+            my $delivery = Actualization::configuration();
+            if ($delivery && $delivery->{mode}) {
+                $fields{'project.delivery_target'} = $delivery->{target};
+                $fields{'project.interpreter_provider'} = $delivery->{provider} // $delivery->{providers}{planning};
+            }
+        }
+        if (my $ref = $request->{spec}) {
+            composer_error(68,'This workflow does not accept a specification attachment.') unless @{$entry->{attachments}};
+            my ($id,$revision) = ($ref =~ /\Atelos:spec:([^:]+):([1-9][0-9]*)\z/);
+            my ($spec) = TelosInterview::rows('telos','spec','show','--id',$id,'--revision',$revision);
+            @fields{qw(title spec.ref spec.id spec.revision spec.body)} = ($spec->{title},$ref,@$spec{qw(id revision body)});
+            $fields{'spec.obligations'} = JSON::PP->new->canonical->encode(TelosObligations::definitions($id,$revision))
+                if $bound{'spec.obligations'};
+        }
+        my %refs = map { $_=>$fields{$entry->{inputs}{$_}} } grep { exists $fields{$entry->{inputs}{$_}} } keys %{$entry->{inputs}};
+        my $policy = configured_policy($entry->{artifact},$validate);
+        my $definition = $policy->{definition};
+        my $instance = 'composer-' . sha256_hex($json->encode($request->{operation_id}));
+        activate($registry,$validate);
+        StateDB::transaction($db,"INSERT INTO instance_policy VALUES($project," . quote($instance) . ',' . payload($policy) . ");
+            INSERT INTO workflow_composer_starts VALUES($project,$operation," . quote($instance) . ',' . quote($definition) . ",$input," . payload(\%refs) . ');');
+        my $characters = JSON::PP->new->canonical;
+        $record = {instance=>$instance,definition=>$definition,request=>$characters->encode($request),inputs=>$characters->encode(\%refs)};
+    }
+    composer_error(69,'This submission ID has already been used with a different destination or draft.')
+        unless JSON::PP->new->canonical->encode($request) eq $record->{request};
+    my $file = TelosInterview::refs_file(JSON::PP->new->decode($record->{inputs}));
+    TelosInterview::rows('workflow','instance','start','--definition',$record->{definition},'--revision',1,
+        '--id',$record->{instance},'--refs-file',$file->filename);
+    return {id=>$record->{instance},node=>"workflow:$record->{instance}",operation_id=>$request->{operation_id},
+        selection=>$request->{selection},trigger=>$request->{trigger}};
 }
 
 sub runtime_configuration {

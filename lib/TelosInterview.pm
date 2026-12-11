@@ -113,8 +113,14 @@ sub proposal {
     my $draft = $refs->{draft};
     die "Expected a draft\n" unless defined($draft) && !ref($draft) && $draft =~ /\S/ && index($draft,"\0") < 0;
     return {draft=>$draft,draft_revision=>draft_revision($draft)} if $instance->{revision} == $revision;
+    return delivery_proposal($draft,$refs->{obligations},$instance->{refs}{delivery_target});
+}
+
+sub delivery_proposal {
+    my ($draft,$obligations,$target) = @_;
     require TelosObligations;
-    my $criteria = eval { decode_json(encode_utf8($refs->{obligations} // '')) };
+    die "Expected a draft\n" unless TelosObligations::text($draft);
+    my $criteria = eval { decode_json(encode_utf8($obligations // '')) };
     die "Proposal must include version 1 obligations\n" unless ref($criteria) eq 'HASH'
         && keys(%$criteria) == 2 && !ref($criteria->{version}) && ($criteria->{version} // '') eq '1'
         && ref($criteria->{obligations}) eq 'ARRAY' && @{$criteria->{obligations}};
@@ -125,7 +131,7 @@ sub proposal {
                 && !$ids{$item->{id}}++ && TelosObligations::text($item->{scope})
                 && TelosObligations::text($item->{criterion});
     }
-    my $target = $instance->{refs}{delivery_target} // die "Proposal is missing its delivery target\n";
+    die "Proposal is missing its delivery target\n" unless TelosObligations::text($target);
     my $digest = TelosObligations::digest([2,$draft,$criteria,$target]);
     return {draft=>$draft,draft_revision=>"sha256:$digest",delivery_target=>$target,obligations=>$criteria->{obligations}};
 }

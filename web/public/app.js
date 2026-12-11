@@ -31,6 +31,9 @@ let graph = { nodes: [], edges: [] },
   busy = false,
   visibility = { ...defaultVisibility },
   composeTarget = null,
+  composerTriggers = [],
+  composerChoice = null,
+  composerCatalogError = "",
   briefAnchor = null;
 let index = new Map(),
   specHeads = new Map(),
@@ -896,7 +899,7 @@ function closePanel() {
 }
 async function openNode(k, center = false) {
   if (!index.has(k)) return;
-  noticesMenu.open = false;
+  if (location.hash !== "#" + enc(k)) noticesMenu.open = false;
   selected = k;
   history.replaceState(null, "", "#" + enc(k));
   panel.hidden = false;
@@ -974,6 +977,86 @@ function draftKey(target) {
     ? "reply:" + target.id + ":" + target.sequence
     : "brief:" + briefKey(target);
 }
+function triggerKey(trigger) {
+  return JSON.stringify([trigger.selection, trigger.trigger, trigger.revision]);
+}
+function selectedTrigger() {
+  return composerTriggers.find((entry) => triggerKey(entry) === composerChoice);
+}
+function isComposerStart(target) {
+  return !isReply(target) && target?.action !== "decision";
+}
+async function loadComposerCatalog(initialize = false) {
+  const expectedProject = project;
+  let catalog;
+  try {
+    catalog = await request("composer");
+  } catch (error) {
+    if (expectedProject !== project) return;
+    composerCatalogError = error.message;
+    composerTriggers = [];
+    updateComposerRoute();
+    updateComposer();
+    return;
+  }
+  if (expectedProject !== project) return;
+  composerCatalogError = "";
+  composerTriggers = catalog.triggers;
+  if (initialize) {
+    const defaultTrigger = composerTriggers.find((entry) => entry.selection === catalog.default.selection &&
+      entry.trigger === catalog.default.trigger);
+    const preference = read(sessionStorage, "composer_choice", defaultTrigger && triggerKey(defaultTrigger));
+    composerChoice = read(sessionStorage, "composer_draft_choice", preference);
+  }
+  const picker = $("composer-workflow");
+  picker.replaceChildren();
+  const placeholder = new Option("Choose workflow", "");
+  placeholder.disabled = true;
+  picker.add(placeholder);
+  for (const entry of composerTriggers) {
+    const duplicate = composerTriggers.some((other) => other !== entry && other.label === entry.label);
+    const label = duplicate ? `${entry.label} · ${entry.selection} / ${entry.trigger}` : entry.label;
+    picker.add(new Option(label, triggerKey(entry)));
+  }
+  updateComposerRoute();
+  updateComposer();
+}
+function composerRouteProblem(target) {
+  if (!isComposerStart(target)) return "";
+  const trigger = selectedTrigger();
+  if (!trigger) return composerCatalogError || "Choose a workflow for this draft.";
+  if (target?.action === "revise" && !trigger.attachments.includes("spec"))
+    return "Choose a workflow that accepts specifications, or detach the specification.";
+  return "";
+}
+function saveDraftChoice() {
+  if (isComposerStart(composeTarget))
+    save(sessionStorage, "composer_draft_choice", $("brief").value ? composerChoice : null);
+}
+function updateComposerRoute() {
+  const picker = $("composer-workflow");
+  const problem = composerRouteProblem(composeTarget);
+  picker.hidden = !isComposerStart(composeTarget) || !composerTriggers.length;
+  picker.value = selectedTrigger() ? composerChoice : "";
+  $("composer-route-status").textContent = problem;
+  $("composer-route-status").hidden = !problem;
+  if (isComposerStart(composeTarget) && composeTarget?.action !== "revise")
+    $("composer-label").textContent = selectedTrigger()?.prompt ?? "What do you want to build?";
+}
+function moveComposer(target, detaching = false) {
+  const field = $("brief");
+  const key = draftKey(target);
+  const saved = read(sessionStorage, key, "");
+  const text = detaching ? field.value : field.value || saved;
+  if (saved && saved !== text) {
+    const recoveryKey = "saved:" + key;
+    const drafts = read(sessionStorage, recoveryKey, []);
+    if (!drafts.includes(saved)) save(sessionStorage, recoveryKey, [...drafts, saved]);
+  }
+  save(sessionStorage, key, text);
+  setComposer(target, true, text);
+  saveDraftChoice();
+}
 function updateComposer() {
   const target = composeTarget;
   const node = target && index.get("interview:" + target.id);
@@ -992,7 +1075,7 @@ function updateComposer() {
   }
   $("composer-stale").hidden = !stale;
   const acknowledged = decision && acknowledgedDecisions.has(signature([project, target.id]));
-  $("composer-send").disabled = !!stale || !!submitting || !!acknowledged ||
+  $("composer-send").disabled = !!stale || !!submitting || !!acknowledged || !!composerRouteProblem(target) ||
     (decision && (!target.choice || target.choice.text === "none" ||
       (target.choice.text === "required" && !$("brief").value.trim())));
 }
@@ -1031,27 +1114,17 @@ function setComposer(target, focus = false, text) {
     const badge = revision || (action === "request-changes" ? "Proposal" : "");
     if (badge) open.append(el("span", badge, "attachment-revision"));
     chip.append(open);
-    if (revision) {
-      const detach = btn("×", () => {
-        // Keep editing the same draft while switching its submission to a new brief.
-        const key = briefKey(target);
-        setComposer(key ? { action: "new", key } : null, true, $("brief").value);
-      }, "attachment-remove");
-      detach.setAttribute("aria-label", "Detach specification");
-      detach.title = "Detach specification";
-      chip.append(detach);
-    }
+    const detach = btn("×", () => moveComposer(null, true), "attachment-remove");
+    detach.setAttribute("aria-label", "Detach " + subject);
+    detach.title = "Detach " + subject;
+    chip.append(detach);
     attachment.replaceChildren(chip);
   }
   if (action === "decision") {
     const chip = el("div", null, "spec-attachment");
     const open = btn(target.title, () => openNode(target.key), "attachment-open");
     open.setAttribute("aria-label", "Open decision on " + target.title);
-    const detach = btn("×", () => {
-      const text = read(sessionStorage, draftKey(null), null) ?? $("brief").value;
-      if (text) save(sessionStorage, draftKey(null), text);
-      setComposer(null, true, text);
-    }, "attachment-remove");
+    const detach = btn("×", () => moveComposer(null, true), "attachment-remove");
     detach.setAttribute("aria-label", "Detach decision");
     chip.append(open, detach);
     attachment.replaceChildren(chip);
@@ -1061,17 +1134,13 @@ function setComposer(target, focus = false, text) {
   field.placeholder = placeholder;
   field.value = text ?? read(sessionStorage, draftKey(target), "");
   $("new").hidden = !target;
+  $("restore-draft").hidden = !read(sessionStorage, "saved:" + draftKey(target), []).length;
+  updateComposerRoute();
   updateComposer();
   if (focus && !field.hidden) field.focus({ preventScroll: true });
 }
 function reviseSpec(spec) {
-  const target = { ...spec, action: "revise" };
-  const text = $("brief").value;
-  if (!isReply(composeTarget) && composeTarget?.action !== "decision" && text) {
-    // The attachment changes where the brief goes. Its draft keeps its storage key.
-    target.briefKey = briefKey(composeTarget);
-    setComposer(target, true, text);
-  } else setComposer(target, true);
+  moveComposer({ ...spec, action: "revise" });
 }
 new ResizeObserver(() => {
   document.body.style.setProperty("--composer-height", composer.offsetHeight + "px");
@@ -1580,10 +1649,7 @@ function formatRecord(record) {
   return box;
 }
 function attachResponse(target) {
-  const destination = draftKey(target);
-  const text = read(sessionStorage, destination, null) ?? $("brief").value;
-  if (text) save(sessionStorage, destination, text);
-  setComposer(target, true, text);
+  moveComposer(target);
 }
 function attachDecision(node, decision, choice) {
   const { request } = decision;
@@ -1887,18 +1953,20 @@ async function submit(item) {
       return;
     }
     if (item.placement) {
-      const key = "brief:" + item.id;
+      const key = item.url === "composer" ? receipt.node : "brief:" + item.id;
       positions[key] = item.placement;
       if (item.anchor) briefAnchor = { key, ...item.anchor };
       remember();
     }
     save(sessionStorage, "pending", null);
     const submittedText = item.body.brief ?? item.body.answer ?? item.body.changes ?? item.body.text;
-    if (item.draftKey && read(sessionStorage, item.draftKey, "") === submittedText) {
+    const sameTrigger = item.url !== "composer" || composerChoice === item.composerChoice;
+    if (item.draftKey && sameTrigger && read(sessionStorage, item.draftKey, "") === submittedText) {
       save(sessionStorage, item.draftKey, null);
       if (draftKey(composeTarget) === item.draftKey) {
         if (composeTarget?.action === "new" || isReply(composeTarget) || item.decision) setComposer(null);
         else $("brief").value = "";
+        saveDraftChoice();
       }
     }
     notice(item.workflowRetry ? "Retry queued." : item.planningRetry ? "Planning retry queued."
@@ -1907,7 +1975,7 @@ async function submit(item) {
     releaseSubmission(item);
     if (busy) await busy;
     await refresh();
-    if (item.url === "interviews" && project === projectAtSubmit && selected === selectionAtSubmit)
+    if (["interviews", "composer"].includes(item.url) && project === projectAtSubmit && selected === selectionAtSubmit)
       await openNode(receipt.node ?? "interview:" + item.id);
     if (item.url === "implementations" && project === projectAtSubmit && selected === selectionAtSubmit)
       await openNode("workflow:" + receipt.id);
@@ -1918,6 +1986,7 @@ async function submit(item) {
     if ([400, 404, 409, 413, 422].includes(e.status)) {
       save(sessionStorage, "pending", null);
       notice(e.message);
+      if (item.url === "composer" && e.status === 409) await loadComposerCatalog();
       if (busy) await busy;
       await refresh();
     } else retryBar();
@@ -1951,12 +2020,11 @@ composer.onsubmit = async (e) => {
     });
     return;
   }
-  const id = crypto.randomUUID(),
-    body = { id, brief };
-  if (target?.action === "revise") {
-    body.spec_id = target.id;
-    body.expected_revision = target.revision;
-  } else body.title = brief.trim().split("\n")[0].slice(0, 100);
+  const trigger = selectedTrigger();
+  if (!trigger) return;
+  const { selection, trigger: triggerId, revision } = trigger;
+  const body = { operation_id: crypto.randomUUID(), text: brief, selection, trigger: triggerId, revision };
+  if (target?.action === "revise") body.spec = `telos:spec:${target.id}:${target.revision}`;
   let anchor, placement;
   if (!graph.nodes.length) {
     const bounds = composer.getBoundingClientRect();
@@ -1967,19 +2035,39 @@ composer.onsubmit = async (e) => {
     placement = { x: anchor.x - 104, y: anchor.y - 42 };
   }
   await submit({
-    url: "interviews",
+    url: "composer",
     body,
     placement,
     anchor,
     draftKey: storageKey,
-    id,
+    composerChoice,
   });
 };
 $("brief").oninput = () => {
   save(sessionStorage, draftKey(composeTarget), $("brief").value);
+  saveDraftChoice();
   if (composeTarget?.action === "decision") updateComposer();
 };
 $("new").onclick = () => setComposer(null, true);
+$("composer-workflow").onchange = (event) => {
+  composerChoice = event.target.value;
+  save(sessionStorage, "composer_choice", composerChoice);
+  saveDraftChoice();
+  updateComposerRoute();
+  updateComposer();
+};
+$("restore-draft").onclick = () => {
+  const key = draftKey(composeTarget);
+  const drafts = read(sessionStorage, "saved:" + key, []);
+  if (!drafts.length) return;
+  const restored = drafts.shift();
+  const currentText = $("brief").value;
+  if (currentText && currentText !== restored && !drafts.includes(currentText)) drafts.push(currentText);
+  save(sessionStorage, "saved:" + key, drafts);
+  save(sessionStorage, key, restored);
+  setComposer(composeTarget, true, restored);
+  saveDraftChoice();
+};
 $("needs-you").onclick = () => showDecisionList(!decisionListOpen);
 $("close").onclick = closePanel;
 $("minus").onclick = () => zoom(0.8);
@@ -2193,6 +2281,9 @@ async function refresh() {
         }
         const startupNotices = project ? [] : notices;
         project = next.project;
+        composerTriggers = [];
+        composerChoice = null;
+        composerCatalogError = "";
         document.querySelector(".project-label").textContent =
           next.project_name ?? "Project canvas";
         visibility = { ...defaultVisibility, ...read(localStorage, "visibility", {}) };
@@ -2218,6 +2309,8 @@ async function refresh() {
         };
         // Restore the destination independently of the selected graph node.
         setComposer(read(sessionStorage, "compose_target", null));
+        retryBar(false);
+        await loadComposerCatalog(true);
       }
       draw(first ? undefined : "update");
       remember();
@@ -2228,7 +2321,6 @@ async function refresh() {
         updateExecution();
         await refreshDetail();
       }
-      if (first) retryBar(false);
     } catch (e) {
       notice(e.message);
     } finally {

@@ -67,4 +67,13 @@ CREATE TABLE IF NOT EXISTS workflow_brief_starts (
     inputs TEXT NOT NULL,
     PRIMARY KEY(project,instance)
 );
-PRAGMA user_version=5;
+CREATE TABLE IF NOT EXISTS workflow_composer_starts (
+    project TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    instance TEXT NOT NULL,
+    definition TEXT NOT NULL,
+    request TEXT NOT NULL,
+    inputs TEXT NOT NULL,
+    PRIMARY KEY(project,operation)
+);
+PRAGMA user_version=6;

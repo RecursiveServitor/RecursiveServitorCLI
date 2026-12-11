@@ -48,7 +48,7 @@ HELP
 my %options = (
     'spec publish' => [qw(title=s id=s expected=s body-file=s operation-id=s source-instance=s source-visit=s source-approval=s)],
     'event list' => [qw(after=s)],
-    'spec admit' => [qw(interview=s approval=s operation-id=s)],
+    'spec admit' => [qw(interview=s approval=s operation-id=s decision=s)],
     'spec receipt' => [qw(operation-id=s)],
     'spec list' => [],
     'spec show' => [qw(id=s revision=s)],
@@ -257,16 +257,46 @@ sub admit_spec {
     my $interview = required('interview');
     my $approval = required('approval');
     my $op = qsql(required('operation-id'));
-    my ($instance,$history) = TelosInterview::snapshot($interview);
-    my ($decision,$proposal) = TelosInterview::approved($instance,$history,$approval);
+    my ($instance,$decision,$proposal);
+    if (defined $opt{decision}) {
+        my ($request) = TelosInterview::rows('workflow','decision','show','--id',required('decision'));
+        my ($choice) = grep { $_->{id} eq ($request->{response}{choice}//'')
+            && ($_->{bind_subject}//'') eq 'candidate' } @{$request->{request}{choices}};
+        die "Delivery requires the requested workflow approval\n" unless $choice && $request->{instance} eq $interview
+            && $request->{status} eq 'resolved' && ($request->{operation_id}//'') eq $approval;
+        ($instance) = TelosInterview::rows('workflow','instance','show','--id',$interview);
+        my @history = TelosInterview::rows('workflow','transition','history','--id',$interview);
+        ($decision) = grep { $_->{sequence} == $request->{visit}+1 && $_->{operation_id} eq $approval } @history;
+        my %refs = %{$instance->{refs}};
+        for my $transition (sort { $a->{sequence} <=> $b->{sequence} } @history) {
+            last if $transition->{sequence} > $request->{visit};
+            @refs{keys %{$transition->{refs}}} = values %{$transition->{refs}};
+        }
+        $proposal = TelosInterview::delivery_proposal(@refs{qw(draft obligations)},$instance->{refs}{delivery_target});
+        die "Delivery proposal differs from its approval\n" unless $decision
+            && $proposal->{draft_revision} eq ($decision->{refs}{candidate}//'')
+            && $proposal->{draft_revision} eq ($request->{response}{subject}//'');
+    } else {
+        my $history;
+        ($instance,$history) = TelosInterview::snapshot($interview);
+        ($decision,$proposal) = TelosInterview::approved($instance,$history,$approval);
+    }
     my $target = $proposal->{delivery_target} // die "Interview approval has no delivery target\n";
     unless (@{StateDB::query($db,publication_receipt($op),1)}) {
-        die "Approval visit is no longer current\n"
-            unless $instance->{state} eq 'publishing' && $instance->{sequence} == $decision->{sequence};
+        die "Approval visit is no longer current\n" unless $instance->{sequence} == $decision->{sequence}
+            && (defined $opt{decision} || $instance->{state} eq 'publishing');
         my ($reservation) = TelosInterview::rows('workflow','transition','reservation',
             '--id',$interview,'--expected',$decision->{sequence});
         die "Admission requires the reserved publication operation\n" unless $reservation
-            && $reservation->{name} eq 'publish' && $reservation->{operation_id} eq required('operation-id');
+            && (defined $opt{decision} || $reservation->{name} eq 'publish')
+            && $reservation->{operation_id} eq required('operation-id');
+        if (defined $opt{decision}) {
+            my ($transition) = grep { $_->{name} eq $reservation->{name} }
+                TelosInterview::rows('workflow','transition','list','--id',$interview);
+            my %required = map { $_=>1 } @{$transition->{requires} // []};
+            die "Reserved transition must record the approved candidate and released revision\n"
+                unless $required{candidate} && $required{release};
+        }
         die "Delivery authorization changed before publication\n"
             unless $target eq (Actualization::approval_target() // '');
     }
@@ -290,12 +320,12 @@ sub admit_spec {
     for my $item (@{$proposal->{obligations}}) {
         $sql .= TelosObligations::obligation_sql($spec,$rev,@$item{qw(id criterion scope)},$new);
     }
-    my ($i,$a,$digest,$destination) = map { TelosObligations::quote($_) }
-        ($interview,$approval,$proposal->{draft_revision},$target);
+    my ($i,$a,$digest,$destination,$publication_approval) = map { TelosObligations::quote($_) }
+        ($interview,$approval,$proposal->{draft_revision},$target,$opt{decision} // $approval);
     $sql .= "INSERT INTO delivery_admissions(project,id,interview,approval,proposal,spec_id,revision,target)
              SELECT $project,$op,$i,$a,$digest,$id,$rev,$destination WHERE $new;
              INSERT INTO publications(project,spec_id,revision,operation_id,instance,visit,approval,admission)
-             SELECT $project,$id,$rev,$op,$i," . (0+$decision->{sequence}) . ",$a,$op WHERE $new;
+             SELECT $project,$id,$rev,$op,$i," . (0+$decision->{sequence}) . ",$publication_approval,$op WHERE $new;
              INSERT INTO spec_publications SELECT $project,$op,$id,$rev WHERE $new;";
     $sql .= StateDB::guard('delivery_admission_conflict',"EXISTS (
         SELECT 1 FROM delivery_admissions WHERE project=$project AND id=$op AND interview=$i AND approval=$a

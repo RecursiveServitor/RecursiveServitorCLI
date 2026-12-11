@@ -328,19 +328,19 @@ See the [ownership contract](ownership.md) for the distinction between workflow 
 
 ## Project workflow entry points and publication subscriptions
 
-Select project workflows in `.servitor/workflows.json`. Set `entry_points.brief` to a selection ID to use that workflow for new canvas briefs.
+Select project workflows in `.servitor/workflows.json`. A workflow artifact with a `composer.submitted` trigger appears in the canvas workflow picker. Set `entry_points.composer` to choose the initial selection and trigger. With no configured default, the composer starts the bundled interview through its declared trigger.
 
 ```json
 {
   "version": 1,
-  "entry_points": {"brief": "intake"},
+  "entry_points": {"composer": {"selection": "intake", "trigger": "intake"}},
   "workflows": {"intake": ".servitor/workflows/intake.json"}
 }
 ```
 
-An artifact declares `version` 1, an `id`, a Workflow `definition` object, and the controller `policy` with its stage settings. A brief instance receives `brief` and `title`. Revision briefs also carry `spec_id`, `base_revision`, and the previous body when present. Optional `subscriptions` start instances from durable events. Run a controller step after selecting a workflow to activate its subscriptions for future events.
+An artifact declares `version` 1, an `id`, a Workflow `definition` object, and the controller `policy` with its stage settings. A composer trigger declares the prompt, attachment support, and input bindings. The bundled interview binds `text` to `brief` and resolves revision inputs from the pinned spec. `servitor project composer` lists available triggers. Optional `subscriptions` start instances from durable events. Run a controller step after selecting a workflow to activate its subscriptions for future events.
 
-Select `builtin:telos-interview` to use the [bundled interview artifact](../workflows/telos-interview.json) with generic decisions. Copy the file to change its stages or provider. Projects without an entry-point selection use their existing Telos interview path.
+Select `builtin:telos-interview` to use the [bundled interview artifact](../workflows/telos-interview.json) explicitly, or copy it to change its stages or provider. Existing `entry_points.brief` selections also set the composer default when no `entry_points.composer` is configured. The `servitor project brief` command continues to use `entry_points.brief`. See the [composer trigger contract](plans/telos-composer-workflows.md).
 
 ```json
 {

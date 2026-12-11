@@ -173,4 +173,23 @@ for (1..15) {
     die $step->{detail} if ($step->{event}//'') eq 'blocked';
 }
 is(one(qw(workflow instance show --id intake))->{state},'published','bundled intake publishes through the shared effect');
+
+my $catalog = one(qw(project composer));
+my ($trigger) = @{$catalog->{triggers}};
+my %submission = map { $_=>$trigger->{$_} } qw(selection trigger revision);
+my $text = "  Recover the composer draft.\n";
+put('composer.json',encode_json({%submission,operation_id=>'interrupted-start',text=>$text}));
+my @submit = qw(project composer --file composer.json);
+my $workflow_db = "$dir/state/servitor/workflow.sqlite3";
+my $prior_count = scalar rows(qw(workflow instance list));
+is(system($sqlite,$workflow_db,"CREATE TRIGGER cut_composer_start BEFORE INSERT ON instances BEGIN
+    SELECT RAISE(ABORT, 'fixture interruption'); END;"),0,'arm an interruption at the workflow write');
+ok(reject(@submit),'composer stops after recording intent when the workflow write fails');
+is(scalar rows(qw(workflow instance list)),$prior_count,'no instance exists after the interrupted write');
+is(system($sqlite,$workflow_db,'DROP TRIGGER cut_composer_start;'),0,'restore the workflow write');
+put('.servitor/workflows.json','{"version":1}');
+my $recovered = one(@submit);
+is_deeply(one(@submit),$recovered,'retry recovers the pinned composer start after its selection is removed');
+is(scalar rows(qw(workflow instance list)),$prior_count+1,'the interrupted operation starts exactly once');
+is(one(qw(workflow instance show --id),$recovered->{id})->{refs}{brief},$text,'retry retains the exact pinned draft');
 done_testing();

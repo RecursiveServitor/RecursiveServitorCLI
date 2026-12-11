@@ -74,6 +74,7 @@ function call(args, input = "") {
           66: [422, "actualization_enabled", "Servitor plans work for this spec automatically from its obligations."],
           67: [409, "planning_retry_conflict", errors.trim() || "This planning attempt can no longer be retried."],
           68: [422, "invalid_decision_response", errors.trim() || "Invalid decision response."],
+          69: [409, "composer_conflict", errors.trim() || "The composer destination changed."],
           75: [503, "busy", "Project storage is busy. Retry this request."],
           78: [
             503,
@@ -134,6 +135,8 @@ async function api(req, url) {
   if (req.method === "GET") {
     if (resource === "graph" && parts.length === 1)
       return one("telos", "graph");
+    if (resource === "composer" && parts.length === 1)
+      return one("project", "composer");
     if (resource === "nodes" && parts.length === 2)
       return one("telos", "graph", "--node", id);
     if (resource === "runs" && op === "progress" && parts.length === 3) {
@@ -170,7 +173,7 @@ async function api(req, url) {
         "--revision",
         number(Number(rev), 1),
       );
-  } else if (req.method === "POST" && ["interviews", "implementations", "actualizations", "decisions", "workflow"].includes(resource)) {
+  } else if (req.method === "POST" && ["composer", "interviews", "implementations", "actualizations", "decisions", "workflow"].includes(resource)) {
     if (req.headers.origin !== "http://" + req.headers.host)
       throw new ApiError(403, "origin", "Unexpected request origin.");
     if (req.headers["content-type"]?.split(";")[0] !== "application/json")
@@ -182,6 +185,10 @@ async function api(req, url) {
         "This server now serves a different project.",
       );
     const b = await body(req);
+    if (resource === "composer") {
+      if (parts.length !== 1) throw new ApiError(404, "not_found", "Unknown route.");
+      return (await call(["project", "composer", "--file", "-"], JSON.stringify(b)))[0];
+    }
     if (resource === "decisions") {
       if (parts.length !== 3 || op !== "response") throw new ApiError(404, "not_found", "Unknown route.");
       number(b.expected, 0);

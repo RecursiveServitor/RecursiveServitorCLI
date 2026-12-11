@@ -136,3 +136,5 @@ Continue reading existing projects' `.servitor/actualization.json` during migrat
 6. Exercise a legacy single-spec project, an approval-driven project with a live batch, and an explicitly migrated project. Verify that existing runs resume and no publication queues two deliveries for the same target during cutover.
 
 See the [intent-to-delivery spec](intent-to-delivery.md), [workflow controller contracts](../servitor.md), and [project canvas guide](../telos-interview-web.md) for the existing behavior this design carries forward.
+
+The [Telos composer trigger spec](telos-composer-workflows.md) extends project workflow selection with an operator-facing workflow picker and a shared targeted start for bundled and custom workflows.

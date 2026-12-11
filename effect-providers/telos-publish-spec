@@ -20,6 +20,8 @@ die "Spec publication requires body, plus title or an exact base revision\n"
 my @scope = ('--operation-id',$intent->{operation_id});
 my @base = defined($inputs->{spec_id})
     ? ('--id',$inputs->{spec_id},'--expected',$inputs->{base_revision}) : ('--title',$inputs->{title});
+my $delivery = defined($inputs->{delivery_target})
+    ? TelosInterview::delivery_proposal(@$inputs{qw(body obligations delivery_target)}) : undef;
 
 sub observe {
     my ($receipt) = TelosInterview::rows('telos','spec','receipt',@scope);
@@ -29,9 +31,24 @@ sub observe {
             unless $spec->{body} eq $inputs->{body}
                 && (defined($inputs->{spec_id})
                     ? $spec->{id} eq $inputs->{spec_id} && $spec->{revision} == $inputs->{base_revision}+1
-                    : $spec->{title} eq $inputs->{title} && $spec->{revision} == 1);
+                    : $spec->{title} eq $inputs->{title} && $spec->{revision} == 1)
+                && (!$delivery || (($receipt->{proposal}//'') eq $intent->{candidate}
+                    && ($receipt->{target}//'') eq $delivery->{delivery_target}
+                    && ($receipt->{interview}//'') eq $intent->{instance}
+                    && ($receipt->{approval}//'') eq ($intent->{basis}[0]//'')));
         return {state=>'present',target=>$intent->{target},candidate=>$intent->{candidate},
             release=>"telos:spec:$spec->{id}:$spec->{revision}"};
+    }
+    if ($delivery) {
+        require Actualization;
+        return {state=>'conflict',detail=>'Delivery authorization changed before publication'}
+            unless ($delivery->{delivery_target} eq (Actualization::approval_target() // ''));
+        my ($instance) = TelosInterview::rows('workflow','instance','show','--id',$intent->{instance});
+        my $base = $instance->{refs};
+        return {state=>'conflict',detail=>'Delivery specification differs from the workflow base'}
+            unless ($inputs->{spec_id}//'') eq ($base->{spec_id}//'')
+                && ($inputs->{base_revision}//'') eq ($base->{base_revision}//'')
+                && (defined $base->{spec_id} || $inputs->{title} eq ($base->{title}//''));
     }
     if (defined $inputs->{spec_id}) {
         my ($head) = TelosInterview::rows('telos','spec','show','--id',$inputs->{spec_id});
@@ -48,7 +65,7 @@ if ($command eq 'apply' && $result->{state} eq 'absent') {
     print {$body} encode_utf8($inputs->{body}) or die $!;
     $body->flush or die $!;
     my $approval;
-    my $digest = 'sha256:' . sha256_hex(encode_utf8($inputs->{body}));
+    my $digest = $delivery ? $delivery->{draft_revision} : 'sha256:' . sha256_hex(encode_utf8($inputs->{body}));
     for my $decision (TelosInterview::rows('workflow','decision','list','--id',$intent->{instance})) {
         next unless $decision->{visit}+1 == $intent->{visit} && $decision->{status} eq 'resolved'
             && $decision->{operation_id} eq ($intent->{basis}[0] // '')
@@ -57,9 +74,15 @@ if ($command eq 'apply' && $result->{state} eq 'absent') {
         ($approval) = map { $decision->{id} } grep { $_->{id} eq $decision->{response}{choice}
             && ($_->{bind_subject} // '') eq 'candidate' } @{$decision->{request}{choices}};
     }
-    TelosInterview::rows('telos','spec','publish',@base,@scope,'--body-file',$body->filename,
-        '--source-instance',$intent->{instance},'--source-visit',$intent->{visit},
-        (defined($approval) ? ('--source-approval',$approval) : ()));
+    if ($delivery) {
+        die "Missing approval for the exact delivery proposal\n" unless $approval && $intent->{candidate} eq $digest;
+        TelosInterview::rows('telos','spec','admit',@scope,'--interview',$intent->{instance},
+            '--approval',$intent->{basis}[0],'--decision',$approval);
+    } else {
+        TelosInterview::rows('telos','spec','publish',@base,@scope,'--body-file',$body->filename,
+            '--source-instance',$intent->{instance},'--source-visit',$intent->{visit},
+            (defined($approval) ? ('--source-approval',$approval) : ()));
+    }
     $result = observe();
 }
 print encode_json($result),"\n";

@@ -1,6 +1,15 @@
 {
   "version": 1,
   "id": "telos-interview",
+  "triggers": [{
+    "id": "intake",
+    "event": "composer.submitted",
+    "version": 1,
+    "label": "Interview",
+    "prompt": "What do you want to build?",
+    "attachments": ["spec"],
+    "inputs": {"brief": "text", "title": "title", "spec_id": "spec.id", "base_revision": "spec.revision", "base_body": "spec.body", "base_obligations": "spec.obligations", "delivery_target": "project.delivery_target", "interpreter_provider": "project.interpreter_provider"}
+  }],
   "definition": {
     "initial": "assessing",
     "states": ["assessing", "awaiting_answer", "awaiting_review", "publishing", "published"],
@@ -19,8 +28,9 @@
       "assessing": {
         "recovery": {"read_only": true},
         "provider": "codex",
+        "provider_ref": "interpreter_provider",
         "include_history": true,
-        "prompt": "Act as the Telos interpreter. Read the brief and pinned base specification in initial_refs and any questions, answers, proposals, and requested changes in history. Ask focused questions when ambiguity changes observable behavior. When there is enough information, propose the complete Markdown specification with testable criteria and preserve unrelated requirements. Return the Markdown as questions or draft. The operator owns approval. The controller handles publication. Leave project files untouched.",
+        "prompt": "Act as the Telos interpreter. Read the brief and pinned base specification in initial_refs and any questions, answers, proposals, and requested changes in history. Ask focused questions when ambiguity changes observable behavior. When there is enough information, propose the complete Markdown specification with testable criteria and preserve unrelated requirements. Return the Markdown as questions or draft. When delivery_target is present, also return refs.obligations as a JSON string containing an object with version 1 and a nonempty obligations array. Each obligation has id, scope, and an observable criterion. Retain the IDs of unchanged criteria from base_obligations. The operator owns approval. The controller handles publication. Leave project files untouched.",
         "outcomes": {"ask": "ask", "propose": "propose"}
       },
       "awaiting_answer": {
@@ -34,6 +44,7 @@
           "prompt": "Review this proposal.",
           "preview_ref": "draft",
           "subject_digest_ref": "draft",
+          "delivery_review": {"target": "delivery_target", "body": "draft", "criteria": "obligations"},
           "choices": [
             {"id": "approve", "label": "Approve this draft", "edge": "approve", "bind_subject": "candidate"},
             {"id": "change", "label": "Request changes", "edge": "request-changes", "text": "required", "text_ref": "changes"}
@@ -45,7 +56,7 @@
           "adapter": "builtin:telos-publish-spec",
           "target": "project-spec",
           "inputs": {"title": "title", "body": "draft"},
-          "optional_inputs": {"spec_id": "spec_id", "base_revision": "base_revision"}
+          "optional_inputs": {"spec_id": "spec_id", "base_revision": "base_revision", "delivery_target": "delivery_target", "obligations": "obligations"}
         },
         "outcomes": {"published": "publish"}
       }

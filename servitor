@@ -38,6 +38,7 @@ Usage: servitor COMMAND [options]
   drain
   status
   project brief --file PATH
+  project composer [--file PATH]
   project subscriptions
   workspace list
   decision list [--subject REV] [--work REF]
@@ -69,6 +70,7 @@ my %options = (
     'action archive' => [qw(instance=s expected=s)],
     'actualization retry' => [qw(instance=s)],
     'project brief' => [qw(file=s)],
+    'project composer' => [qw(file=s json)],
     'project subscriptions' => [],
     'action reassign' => [qw(expected-launch=s provider=s executor=s)],
     'action show' => [qw(json)], 'action history' => [qw(json)], 'event list' => [qw(after=s json)],
@@ -254,6 +256,10 @@ sub policy {
             die "A decision stage requires a decision object and has no executor\n"
                 unless ref($stage->{decision}) eq 'HASH'
                     && !grep { exists $stage->{$_} } qw(provider executor publish_ref publish_ref_input effect);
+            my $delivery = $stage->{decision}{delivery_review};
+            die "Invalid delivery review reference bindings\n" if exists $stage->{decision}{delivery_review}
+                && (ref($delivery) ne 'HASH' || keys(%$delivery) != 3
+                    || grep { !TelosObligations::token($delivery->{$_}) } qw(target body criteria));
             next;
         }
         die "Each stage requires outcomes and a provider, executor, publish_ref, or effect\n"
@@ -262,6 +268,11 @@ sub policy {
                 && (grep { defined $stage->{$_} } qw(provider executor publish_ref publish_ref_input effect));
         if (exists $stage->{publish_ref_input}) {
             die "Invalid publication input ref\n" unless TelosObligations::token($stage->{publish_ref_input});
+        }
+        if (exists $stage->{provider_ref}) {
+            die "Provider ref requires an initial ref name and a fallback provider\n"
+                unless TelosObligations::token($stage->{provider_ref}) && TelosObligations::text($stage->{provider})
+                    && !grep { exists $stage->{$_} } qw(executor publish_ref publish_ref_input effect);
         }
         if (exists $stage->{outcomes_by_input}) {
             my $bindings = $stage->{outcomes_by_input};
@@ -312,11 +323,26 @@ sub selected_policy {
     $config->{definition} = $definition;
     return policy({id=>'',definition=>$definition},$config);
 }
-sub start_project_brief {
-    my $path = $opt{file} // die "Supply --file PATH\n";
+sub read_project_input {
+    my ($path) = @_;
     my $fh = \*STDIN;
     open $fh,'<:raw',$path or die "$path: $!\n" if $path ne '-';
-    my $brief = decode_json(do { local $/; <$fh> // '' });
+    return decode_json(do { local $/; <$fh> // '' });
+}
+sub start_project_composer {
+    my $request = read_project_input($opt{file});
+    my %allowed = map { $_=>1 } qw(operation_id selection trigger revision text spec);
+    ProjectWorkflows::composer_error(68,'Invalid composer submission.') unless ref($request) eq 'HASH'
+        && !(grep { !$allowed{$_} } keys %$request)
+        && TelosObligations::token($request->{operation_id}) && TelosObligations::token($request->{trigger})
+        && (TelosObligations::token($request->{selection}) || ($request->{selection}//'') eq 'builtin:interview')
+        && ($request->{revision}//'') =~ /\A[a-f0-9]{64}\z/
+        && TelosObligations::text($request->{text})
+        && (!exists $request->{spec} || ($request->{spec}//'') =~ /\Atelos:spec:[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}:[1-9][0-9]{0,14}\z/);
+    return ProjectWorkflows::start_composer($request,\&selected_policy);
+}
+sub start_project_brief {
+    my $brief = read_project_input($opt{file} // die "Supply --file PATH\n");
     die "Invalid project brief\n" unless ref($brief) eq 'HASH'
         && TelosObligations::token($brief->{id}) && TelosObligations::text($brief->{brief})
         && (defined($brief->{title}) xor defined($brief->{spec_id}));
@@ -433,6 +459,14 @@ sub prepare {
             die "Missing decision subject reference '$ref'\n" unless exists $refs{$ref};
             $request{subject} = 'sha256:' . sha256_hex(encode_utf8($refs{$ref}));
         }
+        if (my $delivery = delete $request{delivery_review}) {
+            if (defined(my $target = $refs{$delivery->{target}})) {
+                my $proposal = TelosInterview::delivery_proposal($refs{$delivery->{body}},$refs{$delivery->{criteria}},$target);
+                $request{subject} = $proposal->{draft_revision};
+                $request{preview} = $proposal->{draft} . "\n\n### Delivery target \x{b7} $target\n\n### Acceptance criteria\n\n"
+                    . join('',map { "- $_->{scope} \x{b7} $_->{criterion}\n" } @{$proposal->{obligations}});
+            }
+        }
         my $id = sql_text($instance->{id});
         save("INSERT INTO instance_policy VALUES($project,$id," . payload($config) . ") ON CONFLICT DO NOTHING;");
         my $file = TelosInterview::refs_file(\%request);
@@ -443,12 +477,14 @@ sub prepare {
     my $work = $refs{work} ? component('telos','resolve','--ref',$refs{work})->[0] : undef;
     my $id = $existing // uuid();
     my $prior = $existing ? actions('id=' . sql_text($id))->[0]{data} : {};
+    my $provider = $stage->{provider} // 'local';
+    $provider = $instance->{refs}{$stage->{provider_ref}} // $provider if exists $stage->{provider_ref};
     my $data = {
         map({ $_=>$prior->{$_} } grep { exists $prior->{$_} } qw(retry_receipts retry_token)),
         instance => $instance->{id}, sequence => $instance->{sequence}, visit => $instance->{state},
         definition => $instance->{definition}, revision => $instance->{revision}, policy_digest => sha256_hex($utf8->encode($config)), refs => \%refs, work => $work,
         executor => $stage->{executor}, executor_digest => $stage->{executor_digest}, cwd => $config->{cwd},
-        outcomes => $stage->{outcomes}, provider => $stage->{provider} // 'local',
+        outcomes => $stage->{outcomes}, provider => $provider,
         queue_ref => $refs{work} // "servitor:$id", launch_id => $id,
     };
     $data->{verify_candidate_tree} = 1 if Actualization::is_parent($instance) || Actualization::is_child($instance);
@@ -1775,6 +1811,10 @@ if ($command eq 'status') {
     line({paused => paused(), draining => drain_state() eq 'requested' ? 1 : 0, actions => [map { action_receipt($_) } @{actions("state NOT IN ('applied','superseded','recorded')")}]});
 } elsif ($command eq 'project subscriptions') {
     line($_) for ProjectWorkflows::receipts();
+} elsif ($command eq 'project composer' && !defined $opt{file}) {
+    my $catalog = eval { ProjectWorkflows::composer_catalog() };
+    if (!$catalog) { my $error = $@; chomp $error; ProjectWorkflows::composer_error(69,$error) }
+    line($catalog);
 } elsif ($command eq 'decision list') {
     if (-f $db && @{rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'")}) {
         my @filters = ("d.project=$project");
@@ -1811,11 +1851,11 @@ if ($command eq 'status') {
     my $where = $command eq 'action history' ? 'action=' . sql_text($arg) : "sequence>$cursor";
     line($_) for @{events($where)};
 } else {
-    StateDB::init($db,"$FindBin::Bin/lib/servitor.sql",5);
+    StateDB::init($db,"$FindBin::Bin/lib/servitor.sql",6);
     make_path($directory);
     exit drain_controller() if $command eq 'drain';
     if ($command eq 'pause' || $command eq 'resume' || $command =~ /^effect / || $command eq 'action archive'
-        || $command eq 'action retry' || $command eq 'action reassign' || $command eq 'actualization retry' || $command eq 'project brief') {
+        || $command eq 'action retry' || $command eq 'action reassign' || $command eq 'actualization retry' || $command =~ /^project (?:brief|composer)$/) {
         open my $lock, '>>', "$directory/controller.lock" or die "Controller lock: $!\n";
         flock($lock,LOCK_EX | LOCK_NB) or do { print STDERR "Controller step in progress\n"; exit 75 };
         if ($command =~ /^effect /) { line(resolve_effect()); exit }
@@ -1828,6 +1868,7 @@ if ($command eq 'status') {
             exit;
         }
         if ($command eq 'project brief') { line(start_project_brief()); exit }
+        if ($command eq 'project composer') { line(start_project_composer()); exit }
         my $pause = $command eq 'pause' ? 1 : 0;
         set_paused($pause, $pause ? '' : "DELETE FROM controller_drain WHERE project=$project;");
         line({paused => $pause});

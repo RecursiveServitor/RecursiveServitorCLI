@@ -55,6 +55,7 @@
       <label id="composer-label" for="brief">What do you want to build?</label>
       <div id="composer-target" hidden></div>
       <p id="composer-stale" role="status" hidden>This visit ended. Your draft is saved.</p>
+      <p id="composer-route-status" role="status" hidden></p>
       <textarea
         id="brief"
         aria-describedby="composer-target"
@@ -63,7 +64,9 @@
         required
       ></textarea>
       <div class="formbar">
+        <button id="restore-draft" type="button" class="quiet" hidden>Restore saved draft</button>
         <button id="new" type="button" class="quiet" hidden>New brief</button>
+        <select id="composer-workflow" aria-label="Workflow" hidden></select>
         <button id="composer-send" class="primary" type="submit"
           aria-label="Submit brief" title="Submit brief">
           <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">

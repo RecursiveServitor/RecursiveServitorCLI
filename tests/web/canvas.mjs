@@ -1,45 +1,83 @@
-// Optional browser acceptance test. Set PLAYWRIGHT_MODULE to an installed Playwright module.
 import assert from "node:assert/strict";
-import { spawn, spawnSync, execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { once } from "node:events";
-import { createInterface } from "node:readline";
-const { chromium } = await import(
-  process.env.PLAYWRIGHT_MODULE ?? "playwright"
-);
-const cli = fileURLToPath(new URL("../../bin/servitor", import.meta.url));
-const dir = mkdtempSync(join(tmpdir(), "telos-canvas-")),
-  env = { ...process.env, XDG_STATE_HOME: join(dir, "state") };
-function call(...args) {
-  const text = execFileSync(cli, args, {
-    cwd: dir,
-    env,
-    encoding: "utf8",
-  }).trim();
-  return text ? JSON.parse(text.split("\n")[0]) : null;
+import { join, resolve } from "node:path";
+import { test, after } from "node:test";
+import { bounded, cli, startServer } from "./fixture.mjs";
+
+const graphUrl = "**/api/graph";
+const artifacts = resolve(process.env.TEST_ARTIFACTS_DIR ?? "test-results");
+let browser;
+
+async function getBrowser() {
+  if (browser?.isConnected()) return browser;
+  const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
+  const options = process.env.PLAYWRIGHT_CONFIG
+    ? JSON.parse(readFileSync(process.env.PLAYWRIGHT_CONFIG, "utf8")).browser.launchOptions
+    : {};
+  browser = await chromium.launch({ timeout: 15000, ...options });
+  return browser;
 }
-function transition(id, seq, name, refs) {
-  const path = join(dir, "refs");
-  writeFileSync(path, JSON.stringify(refs));
-  call(
-    "workflow",
-    "transition",
-    "apply",
-    "--id",
-    id,
-    "--expected",
-    String(seq),
-    "--name",
-    name,
-    "--operation-id",
-    name + "-" + seq,
-    "--refs-file",
-    path,
-  );
+
+after(async () => {
+  if (browser) await bounded(browser.close(), 10000, "Chromium did not close");
+});
+
+function scenario(name, run) {
+  test(name, { timeout: 180000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "telos-canvas-"));
+    const env = { ...process.env, XDG_STATE_HOME: join(dir, "state") };
+    const servers = [];
+    const start = async (cwd = dir) => {
+      const server = await startServer(cwd, env);
+      servers.push(server);
+      return server.url;
+    };
+    const errors = [];
+    let ctx, failure;
+    try {
+      ctx = await (await getBrowser()).newContext();
+      ctx.setDefaultTimeout(12000);
+      ctx.on("page", page => page.on("pageerror", error => errors.push(error.message)));
+      await ctx.tracing.start({ screenshots: true, snapshots: true, sources: true });
+      await run({ ctx, dir, env, start });
+      assert.deepEqual(errors, []);
+    } catch (error) {
+      failure = error;
+      throw error;
+    } finally {
+      const problems = [];
+      if (ctx) {
+        try {
+          if (failure) {
+            mkdirSync(artifacts, { recursive: true });
+            const tracePath = join(artifacts, name + ".zip");
+            await bounded(ctx.tracing.stop({ path: tracePath }), 10000, "Saving Chromium trace timed out");
+          } else {
+            await bounded(ctx.tracing.stop(), 10000, "Stopping Chromium trace timed out");
+          }
+        } catch (error) {
+          problems.push(error);
+        }
+        try {
+          await bounded(ctx.close(), 10000, "Closing browser fixture timed out");
+        } catch (error) {
+          problems.push(error);
+        }
+      }
+      for (const result of await Promise.allSettled(servers.map(server => server.stop()))) {
+        if (result.status === "rejected") problems.push(result.reason);
+      }
+      rmSync(dir, { recursive: true, force: true });
+      if (problems.length) {
+        if (!failure) throw new AggregateError(problems, "Browser fixture cleanup failed");
+        for (const problem of problems) console.error(problem.message);
+      }
+    }
+  });
 }
+
 async function openCanvas(page) {
   const menu = page.locator("#canvas-menu");
   if (!(await menu.evaluate((element) => element.open))) await menu.locator("summary").click();
@@ -52,41 +90,78 @@ async function retrySubmission(page) {
   await openNotices(page);
   await page.getByRole("button", { name: "Retry submission", exact: true }).click();
 }
-let browser, server, deliveryServer, intentServer;
-try {
-  const broken = join(dir, "broken-project");
-  mkdirSync(join(broken, ".git"), { recursive: true });
-  const failure = spawnSync(cli, ["web"], {
-    cwd: broken,
-    env,
-    encoding: "utf8",
-    timeout: 5000,
-  });
-  assert.equal(failure.status, 1);
-  assert.equal(failure.stdout, "");
-  assert.match(
-    failure.stderr,
-    /^servitor web: Cannot open the Git project .*git status.*\n$/,
-  );
 
-  server = spawn(cli, ["web", "--port", "0"], {
-    cwd: dir,
-    env,
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  const lines = createInterface({ input: server.stdout });
-  const [url] = await once(lines, "line");
-  lines.close();
-  const options = process.env.PLAYWRIGHT_CONFIG
-    ? JSON.parse(readFileSync(process.env.PLAYWRIGHT_CONFIG)).browser
-        .launchOptions
-    : {};
-  browser = await chromium.launch(options);
-  const ctx = await browser.newContext(),
-    page = await ctx.newPage(),
-    errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
-  page.setDefaultTimeout(12000);
+// These scenarios exercise visits started by the original interview API.
+async function routeLegacyInterviewStarts(page) {
+  const legacy = async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fallback();
+    const { operation_id: id, text: brief, spec } = request.postDataJSON();
+    const pinned = spec?.split(":");
+    const body = pinned ? { id, brief, spec_id: pinned[2], expected_revision: Number(pinned[3]) }
+      : { id, brief, title: brief.trim().split("\n")[0].slice(0, 100) };
+    const response = await route.fetch({ url: new URL("/api/interviews", request.url()).href, postData: body });
+    const receipt = await response.json();
+    await route.fulfill({ response, json: response.ok() ? { node: receipt.node ?? "interview:" + receipt.id, ...receipt } : receipt });
+  };
+  await page.route("**/api/composer", legacy);
+  return () => page.unroute("**/api/composer", legacy);
+}
+
+test("rejects a broken Git project on startup", () => {
+  const dir = mkdtempSync(join(tmpdir(), "telos-startup-"));
+  const env = { ...process.env, XDG_STATE_HOME: join(dir, "state") };
+  try {
+    const broken = join(dir, "broken-project");
+    mkdirSync(join(broken, ".git"), { recursive: true });
+    const failure = spawnSync(cli, ["web"], {
+      cwd: broken,
+      env,
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.equal(failure.status, 1);
+    assert.equal(failure.stdout, "");
+    assert.match(
+      failure.stderr,
+      /^servitor web: Cannot open the Git project .*git status.*\n$/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+scenario("interview-drafts-replay-and-evidence", async ({ ctx, dir, env, start }) => {
+  function call(...args) {
+    const text = execFileSync(cli, args, {
+      cwd: dir,
+      env,
+      encoding: "utf8",
+    }).trim();
+    return text ? JSON.parse(text.split("\n")[0]) : null;
+  }
+  function transition(id, seq, name, refs) {
+    const path = join(dir, "refs");
+    writeFileSync(path, JSON.stringify(refs));
+    call(
+      "workflow",
+      "transition",
+      "apply",
+      "--id",
+      id,
+      "--expected",
+      String(seq),
+      "--name",
+      name,
+      "--operation-id",
+      name + "-" + seq,
+      "--refs-file",
+      path,
+    );
+  }
+  const url = await start();
+  const page = await ctx.newPage();
+  await routeLegacyInterviewStarts(page);
   await page.goto(url);
   const composer = page.locator("#composer");
   await composer.waitFor();
@@ -148,7 +223,6 @@ try {
   assert.ok(Math.abs(brief.x + brief.width / 2 - (centered.x + centered.width / 2)) < 2);
   assert.ok(Math.abs(brief.y + brief.height / 2 - (centered.y + centered.height / 2)) < 2);
   const id = decodeURIComponent(new URL(page.url()).hash.slice(1)).slice(10);
-  const graphUrl = "**/api/graph";
   const detailUrl = "**/api/nodes/" + encodeURIComponent("interview:" + id);
   let linkAdded = false,
     runState = "queued";
@@ -349,24 +423,27 @@ try {
     holdNextGraph = true;
     await route.fulfill({ response });
   }, { times: 1 });
-  await page.route("**/api/interviews", async (route) => {
+  const rejectSyntheticBrief = async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
     await route.fulfill({ status: 400, json: { message: "Synthetic brief request" } });
-  }, { times: 1 });
+  };
+  await page.route("**/api/composer", rejectSyntheticBrief);
   try {
     await retrySubmission(page);
     await idleBrief.waitFor();
     assert.equal(await idleBrief.inputValue(), "Unsent new brief.");
     const [post] = await Promise.all([
       page.waitForRequest((request) =>
-        request.method() === "POST" && request.url().endsWith("/api/interviews"),
+        request.method() === "POST" && request.url().endsWith("/api/composer"),
       ),
       submitBrief.click(),
     ]);
-    assert.equal(post.postDataJSON().brief, "Unsent new brief.");
+    assert.equal(post.postDataJSON().text, "Unsent new brief.");
   } finally {
     releaseGraph();
   }
   await page.locator("#notice").getByText("Synthetic brief request", { exact: true }).waitFor();
+  await page.unroute("**/api/composer", rejectSyntheticBrief);
   await page.unroute(graphUrl, delayAcknowledgedRefresh);
   await page.locator('[data-kind="interview"]').first().press("Enter");
   const first = "# Renewal\nRetain logging.\nExtend by seven days.";
@@ -375,14 +452,20 @@ try {
   const second = await ctx.newPage();
   await second.goto(page.url());
   await second.getByRole("button", { name: "Approve this draft" }).waitFor();
+  const secondSnapshot = await (await second.request.get(url + "/api/graph")).json();
+  const holdSecondVisit = (route) => route.fulfill({ json: secondSnapshot });
+  await second.route(graphUrl, holdSecondVisit);
   await second.getByRole("button", { name: "Request changes", exact: true }).click();
   await second.getByRole("textbox", { name: "Requested changes" }).fill("My unsent feedback");
   await page.getByRole("button", { name: "Request changes", exact: true }).click();
   await page
     .getByRole("textbox", { name: "Requested changes" })
     .fill("Count from the original due date.");
+  const changesResponse = page.waitForResponse(response => response.url().endsWith("/request-changes"));
   await composer.getByRole("button", { name: "Send requested changes" }).click();
+  assert.equal((await changesResponse).status(), 200);
   await second.getByRole("button", { name: "Approve this draft" }).click();
+  await second.unroute(graphUrl, holdSecondVisit);
   await idleBrief.waitFor();
   assert.equal(await idleBrief.inputValue(), "Unsent new brief.");
   await idleBrief.fill("");
@@ -777,6 +860,8 @@ try {
   await page.goto(url + pinnedSpec);
   await page.reload();
   await page.getByRole("button", { name: "Revise specification" }).click();
+  assert.equal(await revisionBrief.inputValue(), "");
+  await page.getByRole("button", { name: "Restore saved draft" }).click();
   assert.equal(await revisionBrief.inputValue(), "Previously saved revision draft.");
   await revisionBrief.fill("Start an independent follow-up.");
   await detach.click();
@@ -787,8 +872,9 @@ try {
   assert.equal(independent.brief, "Start an independent follow-up.");
   assert.equal(independent.base, undefined);
   assert.equal(await newBrief.inputValue(), "");
-  assert.deepEqual(errors, []);
+});
 
+scenario("implementation-receipt-replay", async ({ ctx, dir, env, start }) => {
   const repo = join(dir, "delivery-repo");
   mkdirSync(repo);
   execFileSync("git", ["init", "-q"], { cwd: repo });
@@ -801,12 +887,7 @@ try {
   const deliverySpec = JSON.parse(execFileSync(cli, [
     "telos", "spec", "publish", "--title", "Greeting", "--body-file", specFile,
   ], { cwd: repo, env, encoding: "utf8" }));
-  deliveryServer = spawn(cli, ["web", "--port", "0"], {
-    cwd: repo, env, stdio: ["ignore", "pipe", "inherit"],
-  });
-  const deliveryLines = createInterface({ input: deliveryServer.stdout });
-  const [deliveryUrl] = await once(deliveryLines, "line");
-  deliveryLines.close();
+  const deliveryUrl = await start(repo);
   const deliveryPage = await ctx.newPage();
   deliveryPage.setDefaultTimeout(12000);
   const deliveryKey = "telos:spec:" + deliverySpec.id + ":1";
@@ -828,7 +909,9 @@ try {
   await deliveryPage.locator("#panel").getByRole("heading", { name: "Delivery branch" }).waitFor();
   assert.equal(await deliveryPage.locator('#nodes [data-kind="workflow"]').count(), 1);
   await deliveryPage.close();
+});
 
+scenario("planning-recovery-and-workflow-decisions", async ({ ctx, dir, env, start }) => {
   const intentRepo = join(dir, "intent-repo");
   mkdirSync(intentRepo);
   execFileSync("git", ["init", "-q"], { cwd: intentRepo });
@@ -845,14 +928,10 @@ try {
     const text = execFileSync(cli, args, { cwd: intentRepo, env, encoding: "utf8" }).trim();
     return text ? JSON.parse(text.split("\n")[0]) : null;
   };
-  intentServer = spawn(cli, ["web", "--port", "0"], {
-    cwd: intentRepo, env, stdio: ["ignore", "pipe", "inherit"],
-  });
-  const intentLines = createInterface({ input: intentServer.stdout });
-  const [intentUrl] = await once(intentLines, "line");
-  intentLines.close();
+  const intentUrl = await start(intentRepo);
   const intentPage = await ctx.newPage();
   intentPage.setDefaultTimeout(12000);
+  const stopLegacyStarts = await routeLegacyInterviewStarts(intentPage);
   await intentPage.goto(intentUrl);
   await intentPage.getByLabel("What do you want to build?").fill("Show usage on request");
   await intentPage.getByRole("button", { name: "Submit brief", exact: true }).click();
@@ -948,6 +1027,8 @@ try {
       choices: [{ id: "answer", label: "Send check", edge: "respond", text: "required", text_ref: "answer" }],
     } } } },
   }));
+  await stopLegacyStarts();
+  await intentPage.reload();
   await intentPage.getByLabel("What do you want to build?").fill("Operator check fixture");
   await intentPage.getByRole("button", { name: "Submit brief", exact: true }).click();
   await intentPage.getByRole("heading", { name: "Operator check fixture" }).waitFor();
@@ -969,7 +1050,10 @@ try {
   assert.equal(await response.inputValue(), "Retain this unrelated brief.");
   await response.fill("Check the exit status.");
   await intentPage.getByRole("button", { name: "Detach decision" }).click();
+  assert.equal(await intentPage.getByLabel("What do you want to build?").inputValue(), "Check the exit status.");
+  await intentPage.getByRole("button", { name: "Restore saved draft" }).click();
   assert.equal(await intentPage.getByLabel("What do you want to build?").inputValue(), "Retain this unrelated brief.");
+  await intentPage.getByLabel("What do you want to build?").fill("");
   await attachDecision.click();
   assert.equal(await response.inputValue(), "Check the exit status.");
   await intentPage.route("**/api/decisions/*/response", async (route) => {
@@ -985,75 +1069,216 @@ try {
   assert.equal(intentCall("workflow", "transition", "history", "--id", checkId).refs.answer, "Check the exit status.");
   const savedBrief = intentPage.getByLabel("What do you want to build?");
   await savedBrief.waitFor();
-  assert.equal(await savedBrief.inputValue(), "Retain this unrelated brief.");
+  assert.equal(await savedBrief.inputValue(), "");
+  await intentPage.getByRole("button", { name: "Restore saved draft" }).click();
+  assert.equal(await savedBrief.inputValue(), "Check the exit status.");
   await intentPage.close();
+});
 
-  {
-    const executionPage = await ctx.newPage();
-    await executionPage.setViewportSize({ width: 640, height: 420 });
-    const parallelDeliveryKey = "workflow:parallel-delivery";
-    const run = "00000000-0000-0000-0000-000000000001";
-    const attempt = "00000000-0000-0000-0000-000000000002";
-    const start = Math.floor(Date.now() / 1000) - 60;
-    const parallel = Array.from({ length: 10 }, (_, i) => ({
-      key: "workflow:track-" + i, kind: "workflow", title: "Track " + i,
-      started_at: start, stage_started_at: start, state: "testing",
-    }));
-    let holdGraph = false, releaseGraph, emit = false;
-    await executionPage.route("**/api/graph", async (route) => {
-      if (holdGraph) {
-        holdGraph = false;
-        await new Promise((resolve) => { releaseGraph = resolve; });
-      }
-      return route.fulfill({ json: {
-        project: "execution-ui-fixture",
-        nodes: [{ key: parallelDeliveryKey, kind: "workflow", title: "Parallel delivery", state: "executing",
-          delivery_role: "parent", started_at: start, stage_started_at: start },
-          ...parallel, { key: "run:" + run, id: run, kind: "run", title: "codex", state: "provider" }],
-        edges: [...parallel.map(({ key }) => ({ from: parallelDeliveryKey, to: key, relation: "planned" })),
-          { from: parallel[0].key, to: "run:" + run, relation: "scheduled" }],
-      } });
+scenario("composer-workflow-triggers-and-draft-routing", async ({ ctx, dir, env, start }) => {
+  const bundled = JSON.parse(readFileSync(new URL("../../workflows/telos-interview.json", import.meta.url), "utf8"));
+  for (const renamed of [false, true]) {
+    const cwd = join(dir, renamed ? "copied" : "default");
+    mkdirSync(cwd);
+    const call = (...args) => execFileSync(cli, args, { cwd, env, encoding: "utf8" }).trim()
+      .split("\n").filter(Boolean).map(line => JSON.parse(line));
+    if (renamed) {
+      execFileSync("git", ["init", "-q"], { cwd });
+      execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+        "commit", "-qm", "base", "--allow-empty"], { cwd });
+      execFileSync("git", ["branch", "delivery"], { cwd });
+      mkdirSync(join(cwd, ".servitor"));
+      writeFileSync(join(cwd, ".servitor", "actualization.json"), JSON.stringify({
+        mode: "approved-specs", target: "refs/heads/delivery", provider: "copilot",
+      }));
+      const copy = { ...bundled, id: "design-interview", triggers: [{ ...bundled.triggers[0], label: "Design interview" }] };
+      const plain = { ...bundled, id: "plain-intake", triggers: [{ ...bundled.triggers[0], label: "Plain intake", attachments: [], inputs: { brief: "text", title: "title" } }] };
+      writeFileSync(join(cwd, ".servitor", "copy.json"), JSON.stringify(copy));
+      writeFileSync(join(cwd, ".servitor", "plain.json"), JSON.stringify(plain));
+      writeFileSync(join(cwd, ".servitor", "workflows.json"), JSON.stringify({
+        version: 1, entry_points: { composer: { selection: "design", trigger: "intake" } },
+        workflows: { design: ".servitor/copy.json", plain: ".servitor/plain.json" },
+      }));
+    }
+    writeFileSync(join(cwd, "spec.md"), "Exact pinned body.\n");
+    const [spec] = call("telos", "spec", "publish", "--title", "Existing design", "--body-file", "spec.md");
+    const url = await start(cwd);
+    const page = await ctx.newPage();
+    await page.setViewportSize({ width: 650, height: 460 });
+    await page.goto(url);
+    const picker = page.getByRole("combobox", { name: "Workflow", exact: true });
+    const selection = renamed ? "design" : "builtin:interview";
+    const label = renamed ? "Design interview" : "Interview";
+    await picker.waitFor();
+    assert.equal(await picker.locator("option:checked").textContent(), label);
+    const field = page.locator("#brief");
+    const original = "  Rework the café view.\nKeep the toolbar.  ";
+    await field.fill(original);
+    if (renamed) await picker.selectOption({ label: "Plain intake" });
+    assert.equal(await field.inputValue(), original);
+    await page.locator(`.node[data-key="telos:spec:${spec.id}:1"]`).press("Enter");
+    const attach = page.getByRole("button", { name: "Revise specification", exact: true });
+    const detach = page.getByRole("button", { name: "Detach specification", exact: true });
+    await attach.press("Enter");
+    assert.equal(await field.inputValue(), original);
+    if (renamed) {
+      assert.equal(await page.locator("#composer-send").isDisabled(), true);
+      await picker.selectOption({ label });
+    }
+    const edited = original + "\n  And preserve this edit.  ";
+    await field.fill(edited);
+    await detach.press("Enter");
+    assert.equal(await field.inputValue(), edited);
+    await attach.press("Enter");
+    assert.equal(await field.inputValue(), edited);
+    await page.reload();
+    await detach.waitFor();
+    assert.equal(await field.inputValue(), edited);
+    const loseReceipt = async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      await route.abort("failed");
+    };
+    await page.route("**/api/composer", loseReceipt);
+    const [post] = await Promise.all([
+      page.waitForRequest((request) => request.method() === "POST" && request.url() === url + "/api/composer"),
+      page.locator("#composer-send").click(),
+    ]);
+    const payload = post.postDataJSON();
+    assert.equal(payload.text, edited);
+    assert.equal(payload.selection, selection);
+    assert.equal(payload.spec, `telos:spec:${spec.id}:1`);
+    await page.locator("#notice").getByText("Submission awaiting acknowledgement.", { exact: false }).waitFor();
+    assert.equal(call("workflow", "instance", "list").length, 1);
+    const graph = await (await page.request.get(url + "/api/graph")).json();
+    const headers = { Origin: url, "X-Servitor-Project": graph.project };
+    if (renamed) {
+      writeFileSync(join(cwd, ".servitor", "workflows.json"), '{"version":1}');
+      const stale = await page.request.post(url + "/api/composer", {
+        headers, data: { ...payload, operation_id: "stale-start" },
+      });
+      assert.equal(stale.status(), 409);
+      assert.equal(await field.inputValue(), edited);
+    }
+    await page.unroute("**/api/composer", loseReceipt);
+    await retrySubmission(page);
+    await page.waitForFunction(() => location.hash.startsWith("#workflow"));
+    const instances = call("workflow", "instance", "list");
+    assert.equal(instances.length, 1);
+    const [instance] = call("workflow", "instance", "show", "--id", instances[0].id);
+    assert.match(instance.definition, renamed ? /^design-interview-/ : /^telos-interview-/);
+    assert.equal(instance.refs.brief, edited);
+    assert.equal(Number(instance.refs.base_revision), 1);
+    assert.equal(instance.refs.base_body, "Exact pinned body.\n");
+    if (renamed) assert.equal(instance.refs.interpreter_provider, "copilot");
+    const changed = await page.request.post(url + "/api/composer", {
+      headers, data: { ...payload, text: "A different draft" },
     });
-    await executionPage.route("**/api/nodes/*", (route) => route.fulfill({ json: { state: "testing" } }));
-    await executionPage.route("**/api/runs/*/progress?*", (route) => {
-      const sent = new URL(route.request().url()).searchParams.get("after") === "1";
-      const providerAttempt = { attempt_id: attempt, provider: "codex", started_at: start };
-      return route.fulfill({ json: {
-        attempt: providerAttempt, attempts: [providerAttempt], cursor: emit ? 1 : 0,
-        events: emit && !sent ? [{ at: start, text: "<em>One progress event</em>" }] : [],
-        more: false, gap: false,
-      } });
-    });
-    await executionPage.goto(intentUrl + "#" + encodeURIComponent(parallelDeliveryKey));
-    const inspector = executionPage.locator("#execution");
-    await inspector.getByRole("button", { name: "Track 9 · testing" }).waitFor();
-    assert.equal(await inspector.getByRole("button").count(), 10);
-    await inspector.getByRole("button", { name: "Track 0 · testing" }).press("Enter");
-    await inspector.getByText("codex · No output received yet").waitFor();
-    await inspector.getByText(/Stage.*Attempt.*Delivery/).waitFor();
-    await executionPage.locator("#brief").fill("Brief while tracks are running");
-    holdGraph = true;
-    await executionPage.evaluate(() => {
-      window.fixtureEdge = document.querySelector("#edges path");
-      window.dispatchEvent(new Event("focus"));
-    });
-    const readDeadline = Date.now() + 4000;
-    while (!releaseGraph && Date.now() < readDeadline)
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.ok(releaseGraph);
-    emit = true;
-    await inspector.getByText(/One progress event/).waitFor();
-    const graphRefreshed = executionPage.waitForResponse("**/api/graph");
-    releaseGraph();
-    await graphRefreshed;
-    await executionPage.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    assert.equal(await inspector.locator("pre em").count(), 0);
-    assert.equal(await executionPage.evaluate(() =>
-      window.fixtureEdge?.isConnected && document.activeElement?.id === "brief"), true);
-    assert.equal(await executionPage.locator("#brief").inputValue(), "Brief while tracks are running");
-    await executionPage.close();
+    assert.equal(changed.status(), 409);
+    const proposal = "# Revised design\nKeep the toolbar.";
+    const refs = join(cwd, "proposal.json");
+    writeFileSync(refs, JSON.stringify({ draft: proposal, obligations: JSON.stringify({ version: 1, obligations: [
+      { id: "toolbar", scope: "Canvas", criterion: "Keep the toolbar." },
+    ] }) }));
+    call("workflow", "transition", "apply", "--id", instance.id, "--expected", "0", "--name", "propose",
+      "--operation-id", "proposal-fixture", "--refs-file", refs);
+    assert.equal(call("step")[0].event, "decision_requested");
+    await page.reload();
+    if (renamed) await page.getByText("Delivery target · refs/heads/delivery", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Approve this draft", exact: true }).click();
+    await page.getByRole("button", { name: "Approve this draft", exact: true }).waitFor({ state: "hidden" });
+    for (let i = 0; i < 15; i++) {
+      if (call("workflow", "instance", "show", "--id", instance.id)[0].state === "published") break;
+      const step = call("step")[0];
+      assert.notEqual(step.event, "blocked", JSON.stringify(step));
+    }
+    assert.equal(call("workflow", "instance", "show", "--id", instance.id)[0].state, "published");
+    assert.equal(call("telos", "spec", "show", "--id", spec.id)[0].revision, 2);
+    const event = call("telos", "event", "list").at(-1);
+    assert.equal(event.instance, instance.id);
+    assert.ok(event.approval);
+    if (renamed) {
+      assert.ok(event.admission);
+      assert.ok(event.criteria);
+      const [planning] = call("step");
+      assert.equal(planning.event, "planning_requested");
+      assert.ok(call("project", "subscriptions").some(receipt => receipt.state === "started" && receipt.instance === planning.instance));
+      assert.equal(call("workflow", "instance", "show", "--id", planning.instance)[0].refs.spec, event.subject);
+    }
+    await page.close();
   }
+});
 
+scenario("live-execution-during-delayed-refresh", async ({ ctx, start: startFixture }) => {
+  const url = await startFixture();
+  const executionPage = await ctx.newPage();
+  await executionPage.setViewportSize({ width: 640, height: 420 });
+  const parallelDeliveryKey = "workflow:parallel-delivery";
+  const run = "00000000-0000-0000-0000-000000000001";
+  const attempt = "00000000-0000-0000-0000-000000000002";
+  const start = Math.floor(Date.now() / 1000) - 60;
+  const parallel = Array.from({ length: 10 }, (_, i) => ({
+    key: "workflow:track-" + i, kind: "workflow", title: "Track " + i,
+    started_at: start, stage_started_at: start, state: "testing",
+  }));
+  let holdGraph = false, releaseGraph, emit = false;
+  await executionPage.route("**/api/graph", async (route) => {
+    if (holdGraph) {
+      holdGraph = false;
+      await new Promise((resolve) => { releaseGraph = resolve; });
+    }
+    return route.fulfill({ json: {
+      project: "execution-ui-fixture",
+      nodes: [{ key: parallelDeliveryKey, kind: "workflow", title: "Parallel delivery", state: "executing",
+        delivery_role: "parent", started_at: start, stage_started_at: start },
+        ...parallel, { key: "run:" + run, id: run, kind: "run", title: "codex", state: "provider" }],
+      edges: [...parallel.map(({ key }) => ({ from: parallelDeliveryKey, to: key, relation: "planned" })),
+        { from: parallel[0].key, to: "run:" + run, relation: "scheduled" }],
+    } });
+  });
+  await executionPage.route("**/api/nodes/*", (route) => route.fulfill({ json: { state: "testing" } }));
+  await executionPage.route("**/api/runs/*/progress?*", (route) => {
+    const sent = new URL(route.request().url()).searchParams.get("after") === "1";
+    const providerAttempt = { attempt_id: attempt, provider: "codex", started_at: start };
+    return route.fulfill({ json: {
+      attempt: providerAttempt, attempts: [providerAttempt], cursor: emit ? 1 : 0,
+      events: emit && !sent ? [{ at: start, text: "<em>One progress event</em>" }] : [],
+      more: false, gap: false,
+    } });
+  });
+  await executionPage.goto(url + "#" + encodeURIComponent(parallelDeliveryKey));
+  const inspector = executionPage.locator("#execution");
+  await inspector.getByRole("button", { name: "Track 9 · testing" }).waitFor();
+  assert.equal(await inspector.getByRole("button").count(), 10);
+  await inspector.getByRole("button", { name: "Track 0 · testing" }).press("Enter");
+  await inspector.getByText("codex · No output received yet").waitFor();
+  await inspector.getByText(/Stage.*Attempt.*Delivery/).waitFor();
+  await executionPage.locator("#brief").fill("Brief while tracks are running");
+  holdGraph = true;
+  await executionPage.evaluate(() => {
+    window.fixtureEdge = document.querySelector("#edges path");
+    window.dispatchEvent(new Event("focus"));
+  });
+  const readDeadline = Date.now() + 4000;
+  while (!releaseGraph && Date.now() < readDeadline)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(releaseGraph);
+  emit = true;
+  await inspector.getByText(/One progress event/).waitFor();
+  const graphRefreshed = executionPage.waitForResponse("**/api/graph");
+  releaseGraph();
+  await graphRefreshed;
+  await executionPage.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await inspector.locator("pre em").count(), 0);
+  assert.equal(await executionPage.evaluate(() =>
+    window.fixtureEdge?.isConnected && document.activeElement?.id === "brief"), true);
+  assert.equal(await executionPage.locator("#brief").inputValue(), "Brief while tracks are running");
+  await executionPage.close();
+});
+
+scenario("prerequisites-and-canvas-controls", async ({ ctx, start }) => {
+  const url = await start();
   const prerequisitePage = await ctx.newPage();
   await prerequisitePage.setViewportSize({ width: 390, height: 520 });
   prerequisitePage.setDefaultTimeout(12000);
@@ -1092,7 +1317,7 @@ try {
     ],
   } }));
   await prerequisitePage.route("**/api/nodes/*", (route) => route.fulfill({ json: { state: "waiting" } }));
-  await prerequisitePage.goto(intentUrl + "#" + encodeURIComponent(review));
+  await prerequisitePage.goto(url + "#" + encodeURIComponent(review));
   const prereqs = prerequisitePage.locator('[data-connection-drawer="prerequisite"]');
   await prereqs.getByText("Prerequisites · 2", { exact: true }).waitFor();
   await prerequisitePage.getByRole("button", { name: "Blocked by azure-cutover", exact: true }).waitFor();
@@ -1120,7 +1345,7 @@ try {
   assert.equal(await isExpanded(), true);
   await canvasDisclosure.locator("summary").press("Escape");
   assert.equal(await isExpanded(), false);
-  await prerequisitePage.goto(intentUrl + "#" + encodeURIComponent(review));
+  await prerequisitePage.goto(url + "#" + encodeURIComponent(review));
   await prerequisitePage.reload();
   await prereqs.getByText("Prerequisites · 2", { exact: true }).waitFor();
   await prerequisitePage.setViewportSize({ width: 390, height: 520 });
@@ -1251,7 +1476,10 @@ try {
   });
   assert.equal(new Set(colors).size, colors.length);
   await prerequisitePage.close();
+});
 
+scenario("parallel-progress-and-animated-visibility", async ({ ctx, start }) => {
+  const url = await start();
   const progressPage = await ctx.newPage();
   await progressPage.setViewportSize({ width: 390, height: 480 });
   const progressStates = [
@@ -1294,7 +1522,7 @@ try {
     }
     return route.fulfill({ json: { project: progressProject, nodes, edges } });
   });
-  await progressPage.goto(intentUrl);
+  await progressPage.goto(url);
   const progress = progressPage.getByRole("region", { name: "Workflow progress", exact: true });
   const progressLabels = ["3 Running", "1 Queued", "1 Waiting for prerequisites", "2 Blocked", "1 Complete", "1 Cancelled"];
   const progressDecisions = progressPage.getByRole("button", { name: "Needs you · 1", exact: true });
@@ -1394,7 +1622,10 @@ try {
   assert.equal(await filter("Show active").isChecked(), false);
   assert.equal(await filter("Pending").isChecked(), true);
   await progressPage.close();
+});
 
+scenario("narrow-canvas-fit", async ({ ctx, start }) => {
+  const url = await start();
   const narrowPage = await ctx.newPage();
   await narrowPage.setViewportSize({ width: 360, height: 480 });
   const chain = Array.from({ length: 12 }, (_, i) =>
@@ -1405,7 +1636,7 @@ try {
     edges: chain.slice(1).map((next, i) =>
       ({ from: chain[i].key, to: next.key, relation: "prerequisite" })),
   } }));
-  await narrowPage.goto(intentUrl);
+  await narrowPage.goto(url);
   await openCanvas(narrowPage);
   await narrowPage.getByRole("button", { name: "Fit", exact: true }).click();
   assert.equal(await narrowPage.locator(".node").evaluateAll((nodes) =>
@@ -1414,7 +1645,10 @@ try {
       return bound.left >= 0 && bound.right <= innerWidth;
     })), true);
   await narrowPage.close();
+});
 
+scenario("pinned-revision-history-and-focus", async ({ ctx, start }) => {
+  const url = await start();
   const historyPage = await ctx.newPage();
   const firstSpec = "telos:spec:fixture:1", nextSpec = "telos:spec:fixture:2";
   let advanced = false;
@@ -1440,7 +1674,7 @@ try {
   await historyPage.route("**/api/specs/fixture/revisions/*", (route) =>
     route.fulfill({ json: { body: route.request().url().endsWith("/1")
       ? "First approved revision" : "Second approved revision" } }));
-  await historyPage.goto(intentUrl);
+  await historyPage.goto(url);
   const oldCard = historyPage.locator('.node[data-key=' + JSON.stringify(firstSpec) + ']');
   const currentCard = historyPage.locator('.node[data-key=' + JSON.stringify(nextSpec) + ']');
   await oldCard.waitFor();
@@ -1462,22 +1696,9 @@ try {
   await historyPage.getByRole("button", { name: "Current r2", exact: true }).waitFor();
   await historyPage.getByText("Compare r1 with r2", { exact: true }).click();
   await historyPage.locator("#panel .diff").getByText("+ Second approved revision", { exact: true }).waitFor();
-  await historyPage.goto(intentUrl + "#" + encodeURIComponent(firstSpec));
+  await historyPage.goto(url + "#" + encodeURIComponent(firstSpec));
   await historyPage.reload();
   await historyPage.locator("#panel").getByText("First approved revision", { exact: true }).waitFor();
   assert.equal(decodeURIComponent(new URL(historyPage.url()).hash), "#" + firstSpec);
   await historyPage.close();
-
-  console.log(
-    "PASS: briefs, replay, stale tab, proposal and base diffs, mobile approval, pinned publication, derived work evidence, failed interview archival, implementation queue replay, approval-driven delivery, failed planning recovery, workflow decisions, prerequisite status and focus, canvas notifications and node colors, saved automatic layout, animated visibility reflow and progress across ten parallel tracks, and automatic layout on live graph changes",
-  );
-} finally {
-  await browser?.close();
-  for (const process of [server, deliveryServer, intentServer]) {
-    if (!process || process.exitCode !== null) continue;
-    const exit = once(process, "exit");
-    process.kill();
-    await exit;
-  }
-  rmSync(dir, { recursive: true, force: true });
-}
+});

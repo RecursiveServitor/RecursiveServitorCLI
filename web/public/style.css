@@ -435,6 +435,20 @@ textarea::placeholder {
 .formbar {
   justify-content: flex-end;
 }
+#composer-workflow {
+  min-width: 0;
+  max-width: min(100%, 12rem);
+  padding: 6px;
+  color: inherit;
+  background: #232e26;
+  border: 1px solid #576557;
+  border-radius: 6px;
+  font: inherit;
+}
+#composer-route-status {
+  margin: 0;
+  font-size: 0.8rem;
+}
 #composer-send {
   display: grid;
   place-items: center;
@@ -951,11 +965,11 @@ select {
 @media (max-height: 520px) {
   #composer[data-docked] {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
     gap: 4px 8px;
     padding: 14px 12px 8px;
   }
-  #composer[data-docked] > :is(label, #composer-target, #composer-stale) {
+  #composer[data-docked] > :is(label, #composer-target, #composer-stale, #composer-route-status) {
     grid-column: 1 / -1;
     margin: 0;
   }
@@ -965,7 +979,10 @@ select {
   }
   #composer[data-docked] .formbar {
     align-self: end;
-    flex-wrap: nowrap;
+    max-width: min(44vw, 220px);
+  }
+  #composer[data-docked] #composer-workflow {
+    max-width: calc(100% - 48px);
   }
   .attachment-title {
     min-width: 0;
