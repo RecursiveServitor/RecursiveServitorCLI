@@ -335,19 +335,25 @@ try {
   await page.reload();
   let releaseGraph;
   const holdGraph = new Promise((resolve) => { releaseGraph = resolve; });
+  let holdNextGraph = false;
+  const delayAcknowledgedRefresh = async (route) => {
+    if (!holdNextGraph) return route.continue();
+    holdNextGraph = false;
+    const response = await route.fetch();
+    await holdGraph;
+    await route.fulfill({ response });
+  };
+  await page.route(graphUrl, delayAcknowledgedRefresh);
   await page.route("**/answer", async (route) => {
     const response = await route.fetch();
-    await page.route(graphUrl, async (read) => {
-      await holdGraph;
-      await read.continue();
-    }, { times: 1 });
+    holdNextGraph = true;
     await route.fulfill({ response });
   }, { times: 1 });
   await page.route("**/api/interviews", async (route) => {
     await route.fulfill({ status: 400, json: { message: "Synthetic brief request" } });
   }, { times: 1 });
-  await retrySubmission(page);
   try {
+    await retrySubmission(page);
     await idleBrief.waitFor();
     assert.equal(await idleBrief.inputValue(), "Unsent new brief.");
     const [post] = await Promise.all([
@@ -361,6 +367,7 @@ try {
     releaseGraph();
   }
   await page.locator("#notice").getByText("Synthetic brief request", { exact: true }).waitFor();
+  await page.unroute(graphUrl, delayAcknowledgedRefresh);
   await page.locator('[data-kind="interview"]').first().press("Enter");
   const first = "# Renewal\nRetain logging.\nExtend by seven days.";
   transition(id, 2, "propose", { draft: first });
