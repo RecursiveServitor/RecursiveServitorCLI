@@ -1,5 +1,6 @@
 import { el } from "./document.js";
 
+export const executionRelations = ["dispatch", "execution", "scheduled", "recorded", "prior attempt"];
 const executionKinds = new Set(["activity", "execution", "run"]);
 const liveStates = new Set(["provider", "job", "running", "starting", "submitting", "queued", "provider_error"]);
 const finalStates = new Set(["finished", "failed", "stopped", "rejected"]);
@@ -34,7 +35,7 @@ export function executionTracks(graph, index, selected) {
     }
     return queue;
   }
-  const ancestry = related(subject, incoming, ["scheduled", "recorded", "execution", "dispatch", "prior attempt"], "from");
+  const ancestry = related(subject, incoming, executionRelations, "from");
   const owningAction = ancestry.find((node) => node.kind === "activity");
   const owner = ancestry.find((node) => node.kind === "workflow" || node.kind === "interview") ?? subject;
   const parents = related(owner, incoming, ["planned", "started"], "from");
@@ -42,7 +43,7 @@ export function executionTracks(graph, index, selected) {
   const delivery = deliveryRoot ?? parents[parents.length - 1];
   const branches = related(subject, outgoing, ["planned", "started"], "to");
   const tracks = branches.map((node) => {
-    const trace = related(node, outgoing, ["dispatch", "execution", "scheduled", "recorded", "prior attempt"], "to");
+    const trace = related(node, outgoing, executionRelations, "to");
     // All trace edges are recorded. Current live runs take precedence over older receipts.
     const runs = trace.filter((item) => item.kind === "run" && runId.test(item.id)).reverse()
       .sort((a, b) => Number(liveStates.has(b.state)) - Number(liveStates.has(a.state)));

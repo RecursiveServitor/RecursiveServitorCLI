@@ -1,5 +1,5 @@
 import { el, markdown, diff } from "./document.js";
-import { createExecutionInspector, executionTracks } from "./execution.js";
+import { createExecutionInspector, executionRelations, executionTracks } from "./execution.js";
 const $ = (id) => document.getElementById(id);
 const canvas = $("canvas"),
   world = $("world"),
@@ -11,6 +11,9 @@ const canvas = $("canvas"),
   canvasMenu = $("canvas-menu"),
   noticesMenu = $("notices");
 const canvasTools = $("canvas-tools");
+const downstreamControls = $("downstream-visibility");
+const showDependents = $("show-dependents");
+const showDispatches = $("show-dispatches");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const minimumZoom = 0.02;
 const defaultVisibility = { active: false, activity: false, pending: true, blocked: true, completed: true, cancelled: true, history: false };
@@ -644,8 +647,40 @@ function nodeVisible(node, running, waiting) {
   }
   return category === "running" || !category || visibility[category];
 }
+function reachableNodes(start, outgoing) {
+  const visited = new Set(start);
+  for (const key of visited)
+    for (const next of outgoing.get(key) ?? []) visited.add(next);
+  return visited;
+}
+function selectedDownstream() {
+  if (!index.has(selected)) {
+    downstreamControls.hidden = true;
+    return [];
+  }
+
+  const prerequisites = new Map(), dispatches = new Map();
+  for (const { from, to, relation } of graph.edges) {
+    const target = index.get(to);
+    if (!target || target.archived) continue;
+    const outgoing = relation === "prerequisite" ? prerequisites
+      : executionRelations.includes(relation) && executionKinds.has(target.kind) ? dispatches : null;
+    if (!outgoing) continue;
+    if (!outgoing.has(from)) outgoing.set(from, []);
+    outgoing.get(from).push(to);
+  }
+
+  const dependents = reachableNodes([selected], prerequisites);
+  showDependents.disabled = dependents.size === 1;
+  showDispatches.disabled = ![...dependents].some((key) => dispatches.has(key));
+  downstreamControls.hidden = showDependents.disabled && showDispatches.disabled;
+  const subjects = showDependents.checked ? dependents : [selected];
+  return showDispatches.checked ? reachableNodes(subjects, dispatches) : subjects;
+}
 function visibleNodes(running, waiting) {
   const keys = new Set(graph.nodes.filter((node) => nodeVisible(node, running, waiting)).map((node) => node.key));
+  for (const key of selectedDownstream())
+    if (key !== selected) keys.add(key);
   const linkedEvidence = new Set();
   for (const { from, to } of graph.edges) {
     if (!keys.has(from) || !keys.has(to)) continue;
@@ -900,6 +935,10 @@ function closePanel() {
 async function openNode(k, center = false) {
   if (!index.has(k)) return;
   if (location.hash !== "#" + enc(k)) noticesMenu.open = false;
+  if (selected !== k) {
+    showDependents.checked = false;
+    showDispatches.checked = false;
+  }
   selected = k;
   history.replaceState(null, "", "#" + enc(k));
   panel.hidden = false;
@@ -2086,6 +2125,7 @@ $("auto-layout").onclick = () => {
   if (automaticLayout) draw("always");
   else layoutPending = false;
 };
+downstreamControls.onchange = () => draw("update");
 canvasMenu.onchange = (event) => {
   const input = event.target;
   if (input.type !== "checkbox" || !Object.hasOwn(defaultVisibility, input.value)) return;

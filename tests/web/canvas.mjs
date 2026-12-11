@@ -1484,6 +1484,78 @@ scenario("prerequisites-and-canvas-controls", async ({ ctx, start }) => {
   await prerequisitePage.close();
 });
 
+scenario("selected-downstream-visibility", async ({ ctx, start }) => {
+  const page = await ctx.newPage();
+  const root = "workflow:root", child = "workflow:child", grandchild = "workflow:grandchild";
+  const unrelated = "workflow:unrelated", rootDispatch = "activity:root", childDispatch = "activity:child";
+  const rootRun = "run:root", priorRun = "run:prior", unrelatedDispatch = "activity:unrelated";
+  const node = (key) => page.locator(`.node[data-key="${key}"]`);
+  await page.route("**/api/graph", (route) => route.fulfill({ json: {
+    project: "downstream-visibility-fixture",
+    nodes: [
+      { key: root, kind: "workflow", title: "Root", state: "done" },
+      { key: child, kind: "workflow", title: "Child", state: "waiting" },
+      { key: grandchild, kind: "workflow", title: "Grandchild", state: "waiting" },
+      { key: unrelated, kind: "workflow", title: "Unrelated", state: "waiting" },
+      { key: rootDispatch, kind: "activity", title: "Root dispatch", state: "applied" },
+      { key: childDispatch, kind: "activity", title: "Child dispatch", state: "applied" },
+      { key: rootRun, kind: "run", title: "Current run", state: "finished" },
+      { key: priorRun, kind: "run", title: "Prior run", state: "failed", historical: true },
+      { key: unrelatedDispatch, kind: "activity", title: "Unrelated dispatch", state: "applied" },
+    ],
+    edges: [
+      { from: root, to: child, relation: "prerequisite" },
+      { from: child, to: grandchild, relation: "prerequisite" },
+      { from: root, to: rootDispatch, relation: "dispatch" },
+      { from: rootDispatch, to: rootRun, relation: "scheduled" },
+      { from: rootDispatch, to: priorRun, relation: "prior attempt" },
+      { from: child, to: childDispatch, relation: "dispatch" },
+      { from: unrelated, to: unrelatedDispatch, relation: "dispatch" },
+    ],
+  } }));
+  await page.route("**/api/nodes/*", (route) => route.fulfill({ json: { state: "waiting" } }));
+  await page.goto((await start()) + "#" + encodeURIComponent(root));
+  const controls = page.getByRole("group", { name: "Show on canvas" });
+  const dependents = controls.getByRole("checkbox", { name: "Dependents", exact: true });
+  const dispatches = controls.getByRole("checkbox", { name: "Dispatches", exact: true });
+  await dependents.waitFor();
+  await openCanvas(page);
+  const pending = page.getByRole("checkbox", { name: "Pending", exact: true });
+  await pending.uncheck();
+  await page.locator("#canvas-menu > summary").press("Escape");
+  assert.equal(await node(child).count(), 0);
+  assert.equal(await node(rootDispatch).count(), 0);
+
+  await dependents.check();
+  await node(grandchild).waitFor();
+  assert.equal(await node(child).count(), 1);
+  assert.equal(await node(unrelated).count(), 0);
+  assert.equal(await node(childDispatch).count(), 0);
+
+  await dispatches.check();
+  await node(childDispatch).waitFor();
+  assert.equal(await node(rootDispatch).count(), 1);
+  assert.equal(await node(rootRun).count(), 1);
+  assert.equal(await node(priorRun).count(), 1);
+  assert.equal(await node(unrelatedDispatch).count(), 0);
+
+  await dependents.uncheck();
+  assert.equal(await node(grandchild).count(), 0);
+  assert.equal(await node(childDispatch).count(), 0);
+  assert.equal(await node(rootRun).count(), 1);
+
+  await dependents.check();
+  await node(child).press("Enter");
+  await page.getByRole("heading", { name: "Child", exact: true }).waitFor();
+  assert.equal(await dependents.isChecked(), false);
+  assert.equal(await dispatches.isChecked(), false);
+  assert.equal(await node(grandchild).count(), 0);
+  assert.equal(await node(rootDispatch).count(), 0);
+  await openCanvas(page);
+  assert.equal(await pending.isChecked(), false);
+  await page.close();
+});
+
 scenario("parallel-progress-and-animated-visibility", async ({ ctx, start }) => {
   const url = await start();
   const progressPage = await ctx.newPage();
