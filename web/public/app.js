@@ -636,9 +636,10 @@ function nodeCategory(node, running, waiting) {
   if (node.kind === "workflow" && node.terminal === false) return "pending";
   return "";
 }
-function nodeVisible(node, running, waiting) {
+function nodeVisible(node, running, waiting, hasPrerequisite) {
   if (node.archived) return visibility.history && visibility.cancelled;
-  if (node.kind === "spec" && node.state === "published") return true;
+  if (!node.historical && !executionKinds.has(node.kind) && node.kind !== "evidence"
+      && !hasPrerequisite.has(node.key)) return true;
   const category = nodeCategory(node, running, waiting);
   if (node.key === selected || category === "decision") return true;
   if (node.historical && !visibility.history) return false;
@@ -681,7 +682,8 @@ function selectedDownstream() {
   return showDispatches.checked ? reachableNodes(subjects, dispatches) : subjects;
 }
 function visibleNodes(running, waiting) {
-  const keys = new Set(graph.nodes.filter((node) => nodeVisible(node, running, waiting)).map((node) => node.key));
+  const hasPrerequisite = new Set(graph.edges.filter((edge) => edge.relation === "prerequisite").map((edge) => edge.to));
+  const keys = new Set(graph.nodes.filter((node) => nodeVisible(node, running, waiting, hasPrerequisite)).map((node) => node.key));
   for (const key of selectedDownstream())
     if (key !== selected) keys.add(key);
   const traces = new Map();

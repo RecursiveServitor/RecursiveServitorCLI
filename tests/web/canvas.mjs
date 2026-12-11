@@ -1547,6 +1547,7 @@ scenario("selected-downstream-visibility", async ({ ctx, start }) => {
   await page.route("**/api/graph", (route) => route.fulfill({ json: {
     project: "downstream-visibility-fixture",
     nodes: [
+      { key: "work:other-parent", kind: "work", title: "Other parent", state: "done", historical: true },
       { key: root, kind: "workflow", title: "Root", state: "done" },
       { key: child, kind: "workflow", title: "Child", state: "waiting" },
       { key: grandchild, kind: "workflow", title: "Grandchild", state: "waiting" },
@@ -1558,6 +1559,7 @@ scenario("selected-downstream-visibility", async ({ ctx, start }) => {
       { key: unrelatedDispatch, kind: "activity", title: "Unrelated dispatch", state: "applied" },
     ],
     edges: [
+      { from: "work:other-parent", to: unrelated, relation: "prerequisite" },
       { from: root, to: child, relation: "prerequisite" },
       { from: child, to: grandchild, relation: "prerequisite" },
       { from: root, to: rootDispatch, relation: "dispatch" },
@@ -1674,6 +1676,7 @@ scenario("parallel-progress-and-animated-visibility", async ({ ctx, start }) => 
     ];
     const edges = [
       { from: "spec:current", to: progressBatch.key, relation: "triggered" },
+      { from: "spec:current", to: "spec:previous", relation: "prerequisite" },
       { from: "run:track-7", to: "evidence:result", relation: "produced" },
     ];
     for (const [i, state] of progressStates.entries()) {
@@ -1686,6 +1689,7 @@ scenario("parallel-progress-and-animated-visibility", async ({ ctx, start }) => 
       nodes.push(track, work);
       edges.push(
         { from: progressBatch.key, to: track.key, relation: "planned" },
+        { from: "spec:current", to: track.key, relation: "prerequisite" },
         { from: work.key, to: track.key, relation: "work" },
       );
       if (i >= 3 && i !== 7) continue;
@@ -1771,7 +1775,7 @@ scenario("parallel-progress-and-animated-visibility", async ({ ctx, start }) => 
   await filter("Cancelled").uncheck();
   await progressPage.locator('.node[data-key="spec:current"]').waitFor();
   assert.equal(await progressPage.locator('.node[data-key="spec:previous"]').count(), 0);
-  assert.equal(await progressPage.locator('.node[data-kind="workflow"]').count(), 4);
+  assert.equal(await progressPage.locator('.node[data-kind="workflow"]').count(), 5);
   await track(9).waitFor();
   assert.deepEqual(await progress.locator("span").allTextContents(), progressLabels);
   await filter("Show active").check();
@@ -1878,4 +1882,35 @@ scenario("pinned-revision-history-and-focus", async ({ ctx, start }) => {
   await historyPage.locator("#panel").getByText("First approved revision", { exact: true }).waitFor();
   assert.equal(decodeURIComponent(new URL(historyPage.url()).hash), "#" + firstSpec);
   await historyPage.close();
+});
+
+scenario("root-node-visibility", async ({ ctx, start }) => {
+  const page = await ctx.newPage();
+  let edges = [
+    { from: "brief:root", to: "work:child", relation: "prerequisite" },
+    { from: "work:parent", to: "spec:dependent", relation: "prerequisite" },
+    { from: "run:one", to: "brief:standalone", relation: "dispatch" },
+  ];
+  const nodes = [
+    { key: "brief:root", kind: "brief", title: "Root brief", state: "done" },
+    { key: "brief:standalone", kind: "brief", title: "Standalone brief", state: "done" },
+    { key: "work:child", kind: "work", title: "Child", state: "done" },
+    { key: "work:parent", kind: "work", title: "Parent", state: "done", historical: true },
+    { key: "spec:dependent", kind: "spec", title: "Dependent spec", state: "published" },
+    { key: "brief:old", kind: "brief", title: "Old brief", state: "done", historical: true },
+    { key: "run:one", kind: "run", title: "Run", state: "done" },
+    { key: "evidence:one", kind: "evidence", title: "Evidence", state: "done" },
+  ];
+  await page.route(graphUrl, route => route.fulfill({ json: { project: "root-visibility", nodes, edges } }));
+  await page.goto(await start());
+  await openCanvas(page);
+  await page.getByLabel("Completed", { exact: true }).uncheck();
+  const node = key => page.locator('.node[data-key="' + key + '"]');
+  await node("brief:root").waitFor();
+  await node("brief:standalone").waitFor();
+  for (const key of ["work:child", "work:parent", "spec:dependent", "brief:old", "run:one", "evidence:one"])
+    assert.equal(await node(key).count(), 0, key);
+  edges = edges.filter(edge => edge.to !== "work:child");
+  await page.reload();
+  await node("work:child").waitFor();
 });
