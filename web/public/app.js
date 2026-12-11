@@ -636,13 +636,19 @@ function nodeCategory(node, running, waiting) {
   if (node.kind === "workflow" && node.terminal === false) return "pending";
   return "";
 }
+function passesHardFilters(node, running, waiting) {
+  if (node.archived && (!visibility.history || !visibility.cancelled)) return false;
+  if (node.historical && !visibility.history) return false;
+  const category = nodeCategory(node, running, waiting);
+  return !["blocked", "completed", "cancelled"].includes(category) || visibility[category];
+}
 function nodeVisible(node, running, waiting, hasPrerequisite) {
-  if (node.archived) return visibility.history && visibility.cancelled;
+  if (node.key === selected && !node.archived) return true;
+  if (!passesHardFilters(node, running, waiting)) return false;
+  const category = nodeCategory(node, running, waiting);
+  if (category === "decision") return true;
   if (!node.historical && !executionKinds.has(node.kind) && node.kind !== "evidence"
       && !hasPrerequisite.has(node.key)) return true;
-  const category = nodeCategory(node, running, waiting);
-  if (node.key === selected || category === "decision") return true;
-  if (node.historical && !visibility.history) return false;
   if (executionKinds.has(node.kind)) {
     if (running.has(node.key)) return visibility.active;
     if (!visibility.activity) return false;
@@ -685,7 +691,7 @@ function visibleNodes(running, waiting) {
   const hasPrerequisite = new Set(graph.edges.filter((edge) => edge.relation === "prerequisite").map((edge) => edge.to));
   const keys = new Set(graph.nodes.filter((node) => nodeVisible(node, running, waiting, hasPrerequisite)).map((node) => node.key));
   for (const key of selectedDownstream())
-    if (key !== selected) keys.add(key);
+    if (key !== selected && passesHardFilters(index.get(key), running, waiting)) keys.add(key);
   const traces = new Map();
   for (const { from, to, relation } of graph.edges) {
     if (!keys.has(from) || !keys.has(to) || !executionKinds.has(index.get(to).kind)
