@@ -10,7 +10,7 @@ ServitorCLI coordinates AI coding agents on Linux. You can hand off a single tas
 
 - **CLI** — Install Git, Perl with its standard modules, and `sqlite3`.
 - **Scheduled execution** — Install `at` and start the `atd` service.
-- **Agents** — Ordinary interviews default to Codex. Put the Codex CLI on your `PATH` and configure it for unattended use. For GitHub Copilot, see [Copilot permissions and SDK setup](#copilot-permissions).
+- **Providers** — Add the executables you want Servitor to run to your project’s `.servitor/providers/` directory. Each filename becomes a provider name. See [Add a project provider](#add-a-project-provider).
 - **Web canvas** — Install Node.js 22 or later. The browser assets ship with the checkout.
 
 ```sh
@@ -24,6 +24,8 @@ Add the `export` line to your shell configuration to keep it across sessions. Up
 ## Telos project canvas
 
 For a first interview, use an empty directory outside any Git checkout. Inside a checkout, Servitor uses the Git project and its configuration.
+
+The bundled **Interview** workflow uses the provider name `codex` by default. In the demo directory, you can supply your own [structured provider](#executable-interface) under that name, [select a workflow with a different provider](docs/servitor.md#project-workflow-entry-points-and-publication-subscriptions), or use the bundled example with an authenticated Codex CLI on `PATH`.
 
 **Terminal 1** — Start the canvas and open the printed loopback URL.
 
@@ -86,9 +88,31 @@ A drain leaves the project paused. Independently scheduled jobs have their own l
 
 ## Providers
 
-A provider is an executable adapter. Put project adapters in `.servitor/providers/` at the Git checkout root or, for a plain directory, in the directory where you run Servitor. A project adapter takes precedence over a bundled adapter with the same name. The scheduler sends the assembled prompt on standard input and uses the adapter’s exit status to decide whether to invoke a fallback.
+A provider is an executable. You choose what runs for each task or workflow stage. A shell script can launch an agent CLI, call a remote API, run a local model, or perform a deterministic check without a model. Servitor uses the same interface for all of them.
 
-The bundled Codex adapters provide distinct execution strategies:
+### Add a project provider
+
+From the Git checkout root (or the project directory outside Git), install your executable under the name you want to use in Servitor. For example, if your adapter is in `./my-agent`:
+
+```sh
+install -Dm755 ./my-agent .servitor/providers/reviewer
+```
+
+Select it with `--provider reviewer` or set a workflow stage's `provider` to `reviewer`. Use lowercase ASCII letters or digits, optionally separated by single hyphens or underscores. Project providers take precedence over bundled providers of the same name.
+
+Servitor discovers providers before each submission and lists them in delegation instructions. For managed workspaces, the controller selects the provider from the project's configuration and runs it in the task workspace.
+
+### Executable interface
+
+- **Input** — Read the assembled prompt from standard input. The program must be able to run unattended.
+- **Completion** — Exit with zero on success. A nonzero exit can trigger a [configured fallback](#provider-failures).
+- **Structured results** — For workflow stages such as interviews, read the allowed outcomes and required references from the file named by `SERVITOR_RESULT_CONTRACT`. Write the matching JSON object to `SERVITOR_RESULT_FILE` or emit it on standard output. See the [executor contract](docs/servitor.md#policy-and-executor-contract) and [result format](#scheduled-dispatch-receipts).
+
+Fallback, resume, and reassignment use the same provider names. If a resume resolves to a different executable path, Servitor starts a fresh provider session with the supplied context.
+
+### Bundled examples
+
+The repository includes [Codex](providers/codex) and [GitHub Copilot](providers/copilot) adapters you can use directly or study when writing your own. See [Copilot permissions and SDK setup](#copilot-permissions) for the Copilot example. The following Codex examples illustrate how several provider names can select different settings for the same tool.
 
 | Provider | Model | Reasoning effort |
 | --- | --- | --- |
@@ -99,21 +123,12 @@ The bundled Codex adapters provide distinct execution strategies:
 
 Select an adapter with `--provider`, for example `--provider codex-sol-medium`. The adapters above inherit the native Codex sandbox and approval configuration. All GPT-6.2 adapters require Codex CLI 0.166.0 or later and access to the selected model.
 
-Use lowercase ASCII letters or digits in provider names, optionally separated by single hyphens or underscores. For example, save this as `.servitor/providers/reviewer` and mark it executable with `chmod +x .servitor/providers/reviewer`.
-
-```sh
-#!/bin/sh
-exec "$SERVITOR_BUILTIN_PROVIDERS/codex-sol-medium" "$@"
-```
-
-Select it with `servitor schedule --provider reviewer` or name it in a workflow's provider field. Servitor discovers providers before each submission and lists them in delegation instructions. Fallback, resume, and reassignment use the same names. If a resume resolves to a different adapter path, it starts a fresh provider session with the supplied context. When the controller dispatches into a managed workspace, the adapter comes from the controller's project configuration and runs in the task workspace.
-
 ## Use from any project
 
-To send one task directly to an agent, run these commands in the directory the agent should inspect. The scheduler uses `at` independently of the project controller.
+With the `reviewer` provider installed as above, run these commands in your project directory. The scheduler uses `at` independently of the project controller.
 
 ```sh
-servitor schedule --provider codex --generation 1 --countdown 0 \
+servitor schedule --provider reviewer --generation 1 --countdown 0 \
   --prompt "Summarize this directory"
 servitor monitor --watch
 ```
