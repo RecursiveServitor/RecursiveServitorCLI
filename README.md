@@ -1,8 +1,10 @@
 # ServitorCLI
 
-ServitorCLI coordinates AI coding agents on Linux. Start with a brief, refine it into a specification, and follow the work through implementation and verification. The `servitor` command and a local web canvas share the same project history.
+ServitorCLI coordinates AI coding agents on Linux. You can hand off a single task or run a project workflow that turns a brief into a reviewed specification, assigns work to agents, and verifies the combined changes before updating a local Git branch.
 
-Suppose you ask for a CSV export that respects the filters on a report. Does that mean the current page or every matching row? A **Telos interview** gives you a chance to settle that question before implementation. Each work item points to the exact specification revision it was given, so you can later check which behavior the agent was asked to deliver and inspect the evidence for it.
+**What did we agree to, what changed, and how do we know it works?** Servitor links each work item to the exact specification revision it implements. From the project canvas or CLI, you can follow that link back to the original decision or forward to the execution, evidence, and acceptance record.
+
+[Start a project](#telos-project-canvas) · [Schedule one task](#use-from-any-project) · [Operate the controller](#operating-a-project) · [Browse the guides](#guides-and-reference)
 
 ## Setup
 
@@ -34,15 +36,30 @@ servitor web
 **Terminal 2** — Start the controller in the same directory. It runs automatic workflow stages in the foreground. You can still inspect the canvas and record decisions while the controller is stopped.
 
 ```sh
+export PATH="$HOME/ServitorCLI/bin:$PATH"
 cd "$HOME/servitor-demo"
 servitor run
 ```
 
-1. In the canvas, choose the interview workflow beside **Send** and submit a brief such as “Add a CSV export that respects the active report filters.”
-2. Answer any clarifying questions. Review the proposal and request changes if the behavior is ambiguous.
-3. Approve the proposal to publish a specification. To revise it later, drag the spec onto the composer. **Show history** brings back the original brief and interview.
+The default **Interview** workflow helps you turn a brief into a specification. Try this in the composer and click **Send**.
 
-**To deliver code**, use a Git checkout and [configure the delivery workflow](docs/actualization.md) before publishing. The bundled workflow subscribes to eligible spec publications, runs independent work in parallel, and advances a local branch after combined verification. By default, it targets the local `delivery` branch. Create that branch first and leave it unchecked out in all worktrees.
+> Add a CSV export that respects the active report filters.
+
+1. Answer any questions on the canvas. For example, should the export include just the current page or every matching row?
+2. Check the proposal for a testable answer. If the report has 125 matches across five pages, how many data rows should the CSV contain? Request changes if the proposal leaves that open.
+3. Approve the proposal. The controller publishes the specification. Use **Show history** to revisit the brief and interview, or drag the spec onto the composer to start a revision.
+
+Prefer a terminal? The [interview CLI](docs/telos-interview.md) lets you submit a brief, inspect questions, and approve a specific draft from a script.
+
+### From specification to code
+
+The empty-directory demo ends at a published spec. For automated delivery, start in a Git checkout and follow the [delivery walkthrough](docs/actualization.md) **before approving a proposal**.
+
+- Pick an existing local branch that Servitor may advance. The default is `delivery`. Leave it unchecked out in all worktrees.
+- Select the delivery workflow in `.servitor/workflows.json` and start `servitor run` so the controller registers the subscription before publication.
+- Check the acceptance criteria and target branch in the proposal. For eligible revisions, the workflow runs independent work in parallel and verifies the combined changes before advancing the branch.
+
+Inspect the result on the published spec or run `servitor telos delivery list` to see the verified commit or a blocker.
 
 ## Operating a project
 
@@ -93,21 +110,51 @@ Select it with `servitor schedule --provider reviewer` or name it in a workflow'
 
 ## Use from any project
 
+To send one task directly to an agent, run these commands in the directory the agent should inspect. The scheduler uses `at` independently of the project controller.
+
 ```sh
-servitor schedule --provider codex --prompt "Summarize this directory" --generation 1 --countdown 0
+servitor schedule --provider codex --generation 1 --countdown 0 \
+  --prompt "Summarize this directory"
+servitor monitor --watch
 ```
 
-Use `--role roles/common.md --role roles/reviewer.md` to compose instruction files in the supplied order. The last role is the primary role and determines the default monitor name (`reviewer #1`). Role files can supply the entire task. Add `--prompt` when you have specific instructions. An explicit `--name` overrides the display name. The timeline in `monitor --run-id ID` records the primary role path as supplied, including on continuations that inherit the input. `schedule --reuse` carries the entire role list and advances the naming sequence. To switch roles while retaining task context, pass the complete replacement list, for example `schedule --reuse --role roles/common.md --role roles/other.md`. This starts a new naming sequence unless an explicit name is supplied.
+The receipt includes a run ID and a command to follow that run. By default it starts in about a minute. Watch live to read successful provider output. The monitor retains run metadata after completion.
 
-Add `--name "Review migrations"` to label an invocation in the monitor. An explicit name starts at `#1`. An unnamed child or job continuation inherits its parent’s name and advances the counter by one. Siblings can share a label and counter and have distinct run IDs. Setting `--name` again starts a fresh sequence. A fallback keeps the same name and counter. Recursion generation and countdown are independent of naming. Each successful submission prints `servitor monitor` with its full run ID alongside the `at` receipt.
+### Scheduling options
 
-This queues a single generation-1 leaf. Set the countdown to 2 to allow two generations of descendants. Omit the countdown for unlimited depth. Omit the starting generation to enter it interactively. Replace `codex` with the name of the provider you want to run. Repeat `--file PATH` to include more text files. `--role` and `--file` retain absolute paths resolved from the submitting directory; their current contents are read at execution time. A missing or unreadable file fails the turn before any job or provider runs.
+| Option | Effect |
+| --- | --- |
+| `--at "09:30 tomorrow"` | Choose a start time using Linux `at` syntax. The default is `"now + 1 minute"`. |
+| `--generation 1` | Start at generation 1. Omit it on a root submission to enter the generation interactively. |
+| `--countdown 0` | Run once without delegation. Use `2` for up to two generations of descendants. Omitting the root countdown allows unlimited depth. |
+| `--role PATH` | Compose instructions in argument order. Roles alone can define the task. |
+| `--file PATH` | Attach a text file. Repeat for more files. |
+| `--name "Review migrations"` | Set a monitor label and start a new numbering sequence at `#1`. |
 
-Inside an executor, `servitor schedule --reuse` inherits the provider, role list, ordinary file list, literal task input and immutable job results. Override the provider with `--provider`, replace the entire role list by supplying one or more `--role` arguments, or replace the entire ordinary file list by supplying one or more `--file` arguments in order. Omitting `--file` preserves the previous list, independently of the role list. Omitting `--role` preserves every inherited role, even when ordinary files are replaced. Append an instruction with `servitor schedule --reuse --prompt "Check the rollback next"`. New references follow the retained input and handoff. Legacy queued runs retain their original snapshots or untyped references; role/file replacement is rejected for those runs because the old role cannot reliably be distinguished from ordinary files. Start a fresh task to adopt replacement semantics. The child gets a fresh footer and follows the usual generation, countdown, and naming rules.
+Servitor resolves role and file paths from the submitting directory and reads their contents **when the run starts**. A missing or unreadable file fails the turn before the job or provider starts.
 
-Set the start time for an individual submission with `--at`. It accepts a quoted Linux `at` expression such as `"now + 5 minutes"` or `"09:30 tomorrow"`. The default is `"now + 1 minute"`.
+### Delegation and reuse
 
-Each executor can schedule multiple children with `servitor schedule --provider copilot --prompt "Review the changes"`. Children inherit the next generation. By default a child of an unbounded parent is unbounded, and a child of a finite parent has its countdown reduced by one. Use `--countdown N` to explicitly bound a child: any nonnegative integer for an unbounded parent, or a nonnegative integer strictly less than a finite parent's countdown. This also applies to `--reuse` and `--continue`. A finite parent cannot create an unbounded child. At zero the executor runs as a leaf and cannot schedule any children. Countdown limits depth, not the number of siblings.
+An executor can schedule children with a new prompt or pass on its task with `--reuse`. For example, inside a run with delegation remaining:
+
+```sh
+servitor schedule --provider copilot --prompt "Review the changes"
+servitor schedule --reuse --prompt "Check the rollback next"
+```
+
+Children inherit the next generation. A finite countdown decreases by one by default. An explicit child countdown must be nonnegative and strictly smaller than the parent's finite countdown. An unbounded parent can choose any nonnegative limit or leave its children unbounded. These rules also apply to `--reuse` and `--continue`. The limit controls depth, so siblings can still run independently.
+
+With `--reuse`, the child inherits the provider, ordered roles, attached files, literal task input, and immutable job results. A new prompt follows the retained input and handoff. Each child gets a fresh footer.
+
+- Use `--provider NAME` to switch adapters.
+- Supply the complete replacement role list with repeated `--role` options. Replace attachments independently with repeated `--file` options. Omitted lists carry over unchanged.
+- Legacy runs with snapshots or untyped references reject list replacement. Start a fresh task to use typed references.
+
+### Run names
+
+With `--role roles/common.md --role roles/reviewer.md`, the last role is primary and supplies the default label `reviewer #1`. The timeline preserves the supplied primary role path. Replacing roles starts a new naming sequence unless you specify a name.
+
+An unnamed child or job continuation inherits its parent's label and increments the counter. Fallbacks keep the same counter. Siblings can share a label and number, so use the run ID to distinguish them.
 
 ## Jobs and continuations
 
@@ -123,10 +170,6 @@ The command runs in the submitting directory at the requested time. When it exit
 
 ## Monitor runs
 
-In an interactive `monitor --watch`, use Up/Down to select a run, Left/Right to collapse or expand its branch, and Enter to inspect its timeline and live output. Up/Down scroll the inspector. Escape returns to the selected run and `q` quits. The `job_exit` event records the command status separately from provider completion.
-
-Jobs that write large logs to their own files can opt in to live display. The job receives `SERVITOR_JOB_LIVE_LOG`, a private registration path. Atomically publish two NUL-terminated fields there: the log's `stat -c '%d:%i'` identity and its absolute path. The monitor reads the final 8 KiB directly from that same regular file while the job runs. Invalid or unavailable registrations fall back to normal job output. This does not change the durable result or the continuation input; the runner removes the registration before starting the provider.
-
 Run `servitor monitor` in the same Git worktree (or the same submission directory outside Git). It groups queued and running invocations and unresolved outcomes under their root. Completed intermediate generations stay collapsed. Siblings have separate run IDs. Children inherit the root's project even if they change directories.
 
 - `servitor monitor --watch` refreshes every two seconds. From the main checkout it includes all registered worktrees of that repository. From a linked worktree it shows only chains rooted there. Add `--all` to include history.
@@ -134,6 +177,10 @@ Run `servitor monitor` in the same Git worktree (or the same submission director
 - `servitor monitor --run-id ID` shows an invocation's timeline, its parent and root, the last 8 KiB of available live output, and any recovery path. Full UUIDs resolve from any directory using the same runs database. In the main checkout, prefixes search all registered worktrees and must be unique. Combine with `--watch` to follow it.
 
 New submissions write local metadata to `${XDG_STATE_HOME:-$HOME/.local/state}/servitor/runs.sqlite3`. The monitor reads it on demand. A missing runner or queued job is shown with an unknown outcome. Runs submitted before this feature have no record. SQLite retains metadata after completion. Successful provider output is only available live.
+
+In an interactive `monitor --watch`, use Up/Down to select a run, Left/Right to collapse or expand its branch, and Enter to inspect its timeline and live output. Up/Down scroll the inspector. Escape returns to the selected run and `q` quits. The `job_exit` event records the command status separately from provider completion.
+
+Jobs that write large logs to their own files can opt in to live display. The job receives `SERVITOR_JOB_LIVE_LOG`, a private registration path. Atomically publish two NUL-terminated fields there: the log's `stat -c '%d:%i'` identity and its absolute path. The monitor reads the final 8 KiB directly from that same regular file while the job runs. Invalid or unavailable registrations fall back to normal job output. This does not change the durable result or the continuation input; the runner removes the registration before starting the provider.
 
 ### Subscribe to an existing job
 
@@ -163,7 +210,7 @@ If no fallback is configured or the fallback also fails, the runner prints a rec
 Install the pinned Copilot SDK into the ServitorCLI checkout once to use the bundled adapter for workflow stages with a result contract.
 
 ```sh
-npm ci --prefix lib/copilot-sdk
+npm ci --prefix "$HOME/ServitorCLI/lib/copilot-sdk"
 ```
 
 The SDK uses your installed, authenticated Copilot CLI. The SDK requires Node 20.19+ on Node 20, or Node 22.12+. To choose the model and reasoning for a contracted Copilot run, export `COPILOT_MODEL` and `SERVITOR_COPILOT_REASONING_EFFORT` before scheduling. Plain-text runs and `schedule --result-json` without a contract use the CLI directly.
