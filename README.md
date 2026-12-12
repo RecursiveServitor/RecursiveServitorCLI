@@ -1,25 +1,71 @@
 # ServitorCLI
 
-ServitorCLI is the Linux command-line interface for Servitor. Use `servitor` to develop a specification through a Telos interview, define workflows, dispatch executors, and trace the decisions that lead to publication. The bundled providers run Codex and GitHub Copilot.
+ServitorCLI coordinates AI coding agents on Linux. Start with a brief, refine it into a specification, and follow the work through implementation and verification. The `servitor` command and a local web canvas share the same project history.
 
-On Linux, install Perl with its standard modules, Git, `at`, and `sqlite3`. Start `atd` for scheduled execution. Put your provider CLI on PATH and configure it for unattended use.
+Suppose you ask for a CSV export that respects the filters on a report. Does that mean the current page or every matching row? A **Telos interview** gives you a chance to settle that question before implementation. Each work item points to the exact specification revision it was given, so you can later check which behavior the agent was asked to deliver and inspect the evidence for it.
 
 ## Setup
+
+- **CLI** — Install Git, Perl with its standard modules, and `sqlite3`.
+- **Scheduled execution** — Install `at` and start the `atd` service.
+- **Agents** — Ordinary interviews default to Codex. Put the Codex CLI on your `PATH` and configure it for unattended use. For GitHub Copilot, see [Copilot permissions and SDK setup](#copilot-permissions).
+- **Web canvas** — Install Node.js 22 or later. The browser assets ship with the checkout.
 
 ```sh
 git clone https://github.com/RecursiveServitor/ServitorCLI.git "$HOME/ServitorCLI"
 export PATH="$HOME/ServitorCLI/bin:$PATH"
+servitor --help
 ```
 
-Add the export line to your shell configuration to keep it across sessions. Update with `git -C "$HOME/ServitorCLI" pull --ff-only`.
-
-For a runnable multi-role workflow with semantic provider aliases, see the [example delivery team](docs/example-team/README.md).
+Add the `export` line to your shell configuration to keep it across sessions. Update with `git -C "$HOME/ServitorCLI" pull --ff-only`.
 
 ## Telos project canvas
 
-Run `servitor web` from your project directory and open the printed loopback URL. A plain directory works for the canvas and Telos interviews. If the directory belongs to a Git checkout, Servitor uses that checkout to identify the project. The canvas starts with a brief and grows as interviews, spec revisions, work and evidence are recorded. Run `servitor run` separately to process automatic workflow stages. The web command uses Node.js 22+ and checked-in browser assets. There is no package installation or build step. [Canvas guide](docs/telos-interview-web.md)
+For a first interview, use an empty directory outside any Git checkout. Inside a checkout, Servitor uses the Git project and its configuration.
 
-For a Git project, follow the [actualization walkthrough](docs/actualization.md) to plan from Telos obligations and deliver verified changes to a local branch. Without actualization configured for the spec, the canvas offers **Implement this revision** for a single-Work delivery.
+**Terminal 1** — Start the canvas and open the printed loopback URL.
+
+```sh
+mkdir -p "$HOME/servitor-demo"
+cd "$HOME/servitor-demo"
+servitor web
+```
+
+**Terminal 2** — Start the controller in the same directory. It runs automatic workflow stages in the foreground. You can still inspect the canvas and record decisions while the controller is stopped.
+
+```sh
+cd "$HOME/servitor-demo"
+servitor run
+```
+
+1. In the canvas, choose the interview workflow beside **Send** and submit a brief such as “Add a CSV export that respects the active report filters.”
+2. Answer any clarifying questions. Review the proposal and request changes if the behavior is ambiguous.
+3. Approve the proposal to publish a specification. To revise it later, drag the spec onto the composer. **Show history** brings back the original brief and interview.
+
+**To deliver code**, use a Git checkout and [configure the delivery workflow](docs/actualization.md) before publishing. The bundled workflow subscribes to eligible spec publications, runs independent work in parallel, and advances a local branch after combined verification. By default, it targets the local `delivery` branch. Create that branch first and leave it unchecked out in all worktrees.
+
+## Operating a project
+
+Run these commands from the project directory.
+
+| Command | When to use it |
+| --- | --- |
+| `servitor status` | Check controller state. |
+| `servitor project subscriptions` | Inspect which workflows respond to project events. |
+| `servitor monitor --watch` | Follow scheduled runs and inspect live output. |
+| `servitor pause` | Hold new launches and publication while existing work continues. |
+| `servitor drain` | Wait for work already dispatched by the controller, reconcile results, and stop the controller. |
+| `servitor resume` | Lift the pause. After a drain, also restart `servitor run`. |
+
+A drain leaves the project paused. Independently scheduled jobs have their own lifecycle. See [Stopping a branch](#stopping-a-branch) to stop a scheduled run and its descendants.
+
+## Guides and reference
+
+- **Specify a change** with the [canvas](docs/telos-interview-web.md) or the [non-interactive interview CLI](docs/telos-interview.md).
+- **Run a single task** with [direct scheduling](#use-from-any-project), then [monitor the run](#monitor-runs) or [continue after a job](#jobs-and-continuations).
+- **Configure a team** with [provider adapters](#providers) and the [multi-role delivery example](docs/example-team/README.md).
+- **Build a workflow** using [Telos records](#telos), the [project work queue](#project-work-queue), [workflow definitions](#workflow), and the [controller](#servitor).
+- **Investigate a failure** with the [retry and recovery guide](docs/servitor.md#workflow-retry-and-recovery).
 
 ## Providers
 
@@ -138,10 +184,6 @@ The adapter passes it as `--add-dir` to the CLI or as an additional session dire
 For narrower permissions, open Copilot interactively in the target project and choose **don't ask again in this repo** when approving a tool. Copilot saves location-specific approvals in `~/.copilot/permissions-config.json` by default. To allow a command for one Copilot invocation, use `--allow-tool` with its shell command pattern.
 
 [Copilot CLI permission guide](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/allowing-tools) · [CLI environment variables](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
-
-## License
-
-GNU Affero General Public License, version 3 or later (AGPL-3.0-or-later). See [LICENSE](LICENSE).
 
 ## Stopping a branch
 
@@ -340,3 +382,7 @@ and uses the continuation's checkout. Text-only and other providers can
 start fresh. The Codex adapter starts fresh if Codex confirms the saved
 session is missing before a turn starts. Other resume failures leave an
 inspectable failed run for the caller to handle.
+
+## License
+
+GNU Affero General Public License, version 3 or later (AGPL-3.0-or-later). See [LICENSE](LICENSE).
